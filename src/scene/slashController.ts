@@ -35,6 +35,8 @@ import {
   disposeWoundMeshSafely,
   getCachedSlashWoundMaterial,
 } from './woundMaterials';
+import type { SlashKatanaPose } from './weaponModelController';
+export type { SlashKatanaPose };
 
 export type QuickArcOrientation = 'horizontal' | 'diag_down' | 'diag_up';
 
@@ -87,6 +89,7 @@ export interface SlashControllerCallbacks {
   readonly onMessage?: (msg: string) => void;
   readonly onReplayStateChanged?: (state: ReplayScrubberState) => void;
   readonly onLiveProgress?: (progress01: number) => void;
+  readonly onKatanaPose?: (pose: SlashKatanaPose | null) => void;
   readonly withRestPose?: <T>(fn: () => T) => T;
 }
 
@@ -473,6 +476,7 @@ export class SlashController {
   private drawMode = false;
   private isAnimating = false;
   private xrayEnabled = false;
+  private externalKatanaEnabled = false;
   private dismembermentEnabled = true;
   private slashCounter = 0;
 
@@ -682,6 +686,24 @@ export class SlashController {
       this.ghostWeapon.dispose();
       this.ghostWeapon = null;
     }
+    if (!this.isAnimating) {
+      this.callbacks.onKatanaPose?.(null);
+    }
+  }
+
+  setExternalKatanaEnabled(enabled: boolean): void {
+    this.externalKatanaEnabled = enabled;
+    if (enabled) {
+      if (this.ghostWeapon && !this.ghostWeapon.root.isDisposed()) {
+        this.ghostWeapon.root.setEnabled(false);
+      }
+      if (this.replayWeapon && !this.replayWeapon.root.isDisposed()) {
+        this.replayWeapon.root.setEnabled(false);
+      }
+      if (this.enabled && this.resampledArc) {
+        this.updateGhostWeaponTransform();
+      }
+    }
   }
 
   setEnabled(enabled: boolean): void {
@@ -704,6 +726,7 @@ export class SlashController {
       this.quickArcAnchor = null;
       this.resampledArc = null;
       this.clearPreviewVisualsOnly();
+      this.callbacks.onKatanaPose?.(null);
     }
     this.emitState();
   }
@@ -951,6 +974,7 @@ export class SlashController {
     this.replayPlaying = false;
     this.replayStainApplied = false;
     this.setReplayWeaponVisible(false);
+    this.callbacks.onKatanaPose?.(null);
     if (prevSnap) {
       this.restoreSlashReplayVisuals(prevSnap);
     }
@@ -998,8 +1022,11 @@ export class SlashController {
 
   private setReplayWeaponVisible(visible: boolean): void {
     this.replayWeaponVisible = visible;
+    if (!visible) {
+      this.callbacks.onKatanaPose?.(null);
+    }
     if (!this.replayWeapon || this.replayWeapon.root.isDisposed()) return;
-    this.replayWeapon.root.setEnabled(visible);
+    this.replayWeapon.root.setEnabled(!this.externalKatanaEnabled && visible);
   }
 
   private disposeReplayWeapon(): void {
@@ -1145,6 +1172,16 @@ export class SlashController {
         snap.tangents[0],
         snap.bladeLengthWorld
       );
+      if (this.externalKatanaEnabled) {
+        this.callbacks.onKatanaPose?.({
+          phase: 'replay',
+          contactPoint: this.replayScratchTip,
+          cutDir: snap.cutDir,
+          tangent: snap.tangents[0],
+          arcSwingAngleRad: 0.34 - 0.16 * (u * u),
+          visible: true,
+        });
+      }
       // Reset blade bloodstain cleanly to 0 when rewinding Slow-Mo before contact
       if (this.replayStainApplied) {
         this.replayStainApplied = false;
@@ -1183,6 +1220,16 @@ export class SlashController {
         this.replayScratchTan,
         snap.bladeLengthWorld
       );
+      if (this.externalKatanaEnabled) {
+        this.callbacks.onKatanaPose?.({
+          phase: 'replay',
+          contactPoint: this.replayScratchTip,
+          cutDir: snap.cutDir,
+          tangent: this.replayScratchTan,
+          arcSwingAngleRad: 0.18 * (1 - 2 * u),
+          visible: true,
+        });
+      }
       this.replayStainApplied = true;
       weapon.applyBloodStain(
         snap.stainIntensity * Math.min(1, u * 1.2),
@@ -1229,6 +1276,16 @@ export class SlashController {
         snap.tangents[n - 1],
         snap.bladeLengthWorld
       );
+      if (this.externalKatanaEnabled) {
+        this.callbacks.onKatanaPose?.({
+          phase: 'replay',
+          contactPoint: this.replayScratchTip,
+          cutDir: snap.cutDir,
+          tangent: snap.tangents[n - 1],
+          arcSwingAngleRad: -0.18 - 0.26 * eased,
+          visible: true,
+        });
+      }
       this.replayStainApplied = true;
       weapon.applyBloodStain(snap.stainIntensity, snap.stainContactRatio);
 
@@ -1275,6 +1332,7 @@ export class SlashController {
     this.committedWounds.length = 0;
     this.latestCommitted = null;
     this.slashCounter = 0;
+    this.callbacks.onKatanaPose?.(null);
     this.emitState();
   }
 
@@ -1608,11 +1666,14 @@ export class SlashController {
     // 5. Realistic semi-transparent shaded preview weapon with crimson cutting-edge highlight
     this.ghostWeapon = buildSlashWeapon(preset, this.scene, SLASH_CM_TO_WORLD, { ghost: true, namePrefix: `slash_ghost_${preset.id}` });
     this.ghostWeapon.root.parent = this.previewRoot;
+    if (this.externalKatanaEnabled) {
+      this.ghostWeapon.root.setEnabled(false);
+    }
     this.updateGhostWeaponTransform();
   }
 
   private updateGhostWeaponTransform(): void {
-    if (!this.ghostWeapon || !this.resampledArc || !this.rawCameraViewDir) return;
+    if (!this.resampledArc || !this.rawCameraViewDir) return;
     const preset = getSlashWeaponPreset(this.presetId);
     const cutDir = computeUnifiedCutDirection(
       this.resampledArc.points, this.resampledArc.normals, this.resampledArc.tangents,
@@ -1621,13 +1682,25 @@ export class SlashController {
     if (!cutDir) return;
     const startNormal = this.resampledArc.normals[0];
     const hoverTipPoint = this.resampledArc.points[0].add(startNormal.scale(0.022));
-    alignSlashWeaponHiltAnchored(
-      this.ghostWeapon.root,
-      hoverTipPoint,
-      cutDir,
-      this.resampledArc.tangents[0],
-      preset.bladeLengthCm * SLASH_CM_TO_WORLD
-    );
+    if (this.ghostWeapon) {
+      alignSlashWeaponHiltAnchored(
+        this.ghostWeapon.root,
+        hoverTipPoint,
+        cutDir,
+        this.resampledArc.tangents[0],
+        preset.bladeLengthCm * SLASH_CM_TO_WORLD
+      );
+    }
+    if (this.externalKatanaEnabled) {
+      this.callbacks.onKatanaPose?.({
+        phase: 'preview',
+        contactPoint: hoverTipPoint,
+        cutDir,
+        tangent: this.resampledArc.tangents[0],
+        arcSwingAngleRad: 0.24,
+        visible: true,
+      });
+    }
   }
 
   // --- Pre-Computed Multi-Slash Execution, Incremental Z-Offset Stacking & Blood ---
@@ -1726,6 +1799,9 @@ export class SlashController {
     const { committed, weapon, trail } = this.runAtRestPose(() => {
       const builtCommitted = new CommittedSlashWound(this.scene, this.subjectRig, woundId, result, this.bloodSystem);
       const builtWeapon = buildSlashWeapon(preset, this.scene, SLASH_CM_TO_WORLD, { ghost: false, namePrefix: `slash_active_${slot.sequenceNumber}` });
+      if (this.externalKatanaEnabled) {
+        builtWeapon.root.setEnabled(false);
+      }
       const builtTrail = this.buildSwingTrailRibbon(slot.sequenceNumber, result);
       builtCommitted.setTransientSwingVisuals(builtWeapon, builtTrail.mesh);
 
@@ -2595,6 +2671,7 @@ export class SlashController {
         committed.disposeParticleSystem(blood.castOff);
       }
       committed.disposeTransientSwingVisuals();
+      this.callbacks.onKatanaPose?.(null);
       this.isAnimating = false;
       this.callbacks.onAnimationStateChanged?.(false);
       this.emitState();
@@ -2616,6 +2693,16 @@ export class SlashController {
     };
 
     alignSlashWeaponHiltAnchored(weapon.root, startLeadTip, result.cutDir, result.tangents[0], bladeLenW);
+    if (this.externalKatanaEnabled) {
+      this.callbacks.onKatanaPose?.({
+        phase: 'lead',
+        contactPoint: startLeadTip,
+        cutDir: result.cutDir,
+        tangent: result.tangents[0],
+        arcSwingAngleRad: 0.34,
+        visible: true,
+      });
+    }
     this.callbacks.onLiveProgress?.(0);
 
     // Weapon-specific swing whoosh right as the slash motion begins
@@ -2650,6 +2737,16 @@ export class SlashController {
         const u = Math.min(1, phaseTime / leadDur);
         const tip = Vector3.Lerp(startLeadTip, result.bottomPoints[0], u * u);
         alignSlashWeaponHiltAnchored(weapon.root, tip, result.cutDir, result.tangents[0], bladeLenW);
+        if (this.externalKatanaEnabled) {
+          this.callbacks.onKatanaPose?.({
+            phase: 'lead',
+            contactPoint: tip,
+            cutDir: result.cutDir,
+            tangent: result.tangents[0],
+            arcSwingAngleRad: 0.34 - 0.16 * (u * u),
+            visible: true,
+          });
+        }
         pushTrail(tip, result.tangents[0]);
         if (u >= 1) {
           phase = 'cut';
@@ -2682,7 +2779,20 @@ export class SlashController {
         if (hitStopRem > 0) {
           hitStopRem = Math.max(0, hitStopRem - dt);
           const jitter = Math.sin(clock * 360) * 0.0026 * (hitStopRem / 0.05);
-          alignSlashWeaponHiltAnchored(weapon.root, sampleVec(result.bottomPoints, cutProgress), result.cutDir, sampleVec(result.tangents, cutProgress).normalize(), bladeLenW, jitter);
+          const jitterTip = sampleVec(result.bottomPoints, cutProgress);
+          const jitterTan = sampleVec(result.tangents, cutProgress).normalize();
+          alignSlashWeaponHiltAnchored(weapon.root, jitterTip, result.cutDir, jitterTan, bladeLenW, jitter);
+          if (this.externalKatanaEnabled) {
+            this.callbacks.onKatanaPose?.({
+              phase: 'cut',
+              contactPoint: jitterTip,
+              cutDir: result.cutDir,
+              tangent: jitterTan,
+              arcSwingAngleRad: 0.18 * (1 - 2 * cutProgress),
+              lateralJitterWorld: jitter,
+              visible: true,
+            });
+          }
           return;
         }
         phaseTime += dt;
@@ -2738,6 +2848,16 @@ export class SlashController {
         const norm = sampleVec(result.arcNormals, cutProgress).normalize();
         const tan = sampleVec(result.tangents, cutProgress).normalize();
         alignSlashWeaponHiltAnchored(weapon.root, tip, result.cutDir, tan, bladeLenW);
+        if (this.externalKatanaEnabled) {
+          this.callbacks.onKatanaPose?.({
+            phase: 'cut',
+            contactPoint: tip,
+            cutDir: result.cutDir,
+            tangent: tan,
+            arcSwingAngleRad: 0.18 * (1 - 2 * cutProgress),
+            visible: true,
+          });
+        }
         pushTrail(tip, tan);
 
         blood.castOffEmitterPos.copyFrom(skinPt.add(norm.scale(0.004)));
@@ -2759,11 +2879,22 @@ export class SlashController {
         const u = Math.min(1, phaseTime / followDur);
         const tip = Vector3.Lerp(result.bottomPoints[n - 1], endFollowTip, 1 - Math.pow(1 - u, 2.2));
         alignSlashWeaponHiltAnchored(weapon.root, tip, result.cutDir, result.tangents[n - 1], bladeLenW);
+        if (this.externalKatanaEnabled) {
+          this.callbacks.onKatanaPose?.({
+            phase: 'follow',
+            contactPoint: tip,
+            cutDir: result.cutDir,
+            tangent: result.tangents[n - 1],
+            arcSwingAngleRad: -0.18 - 0.26 * u,
+            visible: true,
+          });
+        }
         pushTrail(tip, result.tangents[n - 1]);
         trail.mat.alpha = 0.36 * (1 - u * 0.5);
         this.callbacks.onLiveProgress?.(0.75 + u * 0.25);
         if (u >= 1) {
           phase = 'post';
+          this.callbacks.onKatanaPose?.(null);
           if (!completionEmitted) {
             completionEmitted = true;
             this.isAnimating = false;
@@ -2793,6 +2924,7 @@ export class SlashController {
           committed.disposeParticleSystem(blood.castOff);
         }
         committed.disposeTransientSwingVisuals();
+        this.callbacks.onKatanaPose?.(null);
         if (!executedSeverResult) {
           this.attachPersistentBloodObserver(committed, blood);
         } else {

@@ -1421,8 +1421,11 @@ export class BallisticsEngine {
       weapon.pelletCount > 1 && primaryEntryPt
         ? primaryEntryPt.subtract(baseDir.scale(airFlightDist))
         : null;
-    // Keep unused optional muzzleOrigin cleanly referenced for API compatibility
-    void muzzleOrigin;
+    const hasValidMuzzle =
+      muzzleOrigin !== undefined &&
+      Number.isFinite(muzzleOrigin.x) &&
+      Number.isFinite(muzzleOrigin.y) &&
+      Number.isFinite(muzzleOrigin.z);
 
     const rangeTier = report.forensic.rangeTier;
     const isSupersonic = report.ballistics.impactVelocityMs > 343;
@@ -1459,11 +1462,14 @@ export class BallisticsEngine {
           ? Math.max(0.12, Math.min(0.82, ((weapon.yawDepthCm ?? 10.5) / 100) / channelLength))
           : 1.5;
 
-      // Zero-Kink launch point: strictly collinear along -tissueDir for single projectiles,
-      // or bundled at sightline apex for shotgun pellets so the 3D cone spreads straight into entry wounds!
-      const startMuzzle = shotgunApex
-        ? shotgunApex.clone()
-        : entry.subtract(tissueDir.scale(airFlightDist));
+      // Launch bullet & air tracer directly from the 3D weapon muzzle_point when valid
+      const useMuzzleOrigin =
+        hasValidMuzzle && Vector3.DistanceSquared(muzzleOrigin!, entry) > 0.0016;
+      const startMuzzle = useMuzzleOrigin
+        ? muzzleOrigin!.clone()
+        : shotgunApex
+          ? shotgunApex.clone()
+          : entry.subtract(tissueDir.scale(airFlightDist));
       const airVec = entry.subtract(startMuzzle);
       const airDir = airVec.lengthSquared() > 1e-6 ? airVec.normalize() : tissueDir.clone();
       const exitOut = end.add(seg2Dir.scale(0.36));

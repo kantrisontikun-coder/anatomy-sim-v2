@@ -72,6 +72,7 @@ import type { SlashTraumaReport } from './slashEngine';
 import { createProceduralStudioEnvironment } from './studioEnvironment';
 import { TraumaRegistry } from './traumaRegistry';
 import { WeaponRigController } from './weaponBuilder';
+import { WeaponModelController } from './weaponModelController';
 
 export function getDefaultCalibration(charId: CharacterId = 'char1'): CalibrationConfig {
   return JSON.parse(JSON.stringify(CHARACTER_PROFILES[charId].calibration)) as CalibrationConfig;
@@ -178,6 +179,8 @@ export class BallisticsSceneManager {
   private organPhysics: OrganPhysicsController | null = null;
   private landmarksRig: AnatomicalLandmarksRig | null = null;
   private weaponRig: WeaponRigController | null = null;
+  private weaponModels: WeaponModelController | null = null;
+  private lastHoverAimMs = 0;
   private stabController: StabController | null = null;
   private slashController: SlashController | null = null;
   private dismembermentController: DismembermentController | null = null;
@@ -425,6 +428,24 @@ export class BallisticsSceneManager {
 
     this.canvas.addEventListener('pointermove', (ev) => {
       if (this.simulatorMode !== 'firearm') return;
+      const nowMs = performance.now();
+      if (this.weaponModels?.isPistolReady() && nowMs - this.lastHoverAimMs >= 32) {
+        this.lastHoverAimMs = nowMs;
+        const rect = this.canvas.getBoundingClientRect();
+        const x = ev.clientX - rect.left;
+        const y = ev.clientY - rect.top;
+        const hoverRay = this.scene.createPickingRay(x, y, null, this.camera, false);
+        const camFwd = this.camera.getForwardRay(1).direction.normalize();
+        const denom = Vector3.Dot(hoverRay.direction, camFwd);
+        if (Math.abs(denom) > 1e-4) {
+          const planeDist =
+            Vector3.Dot(this.camera.target.subtract(hoverRay.origin), camFwd) / denom;
+          const clampedT = Math.max(0.5, Math.min(4.0, planeDist));
+          this.weaponModels.setPistolAimTarget(
+            hoverRay.origin.add(hoverRay.direction.scale(clampedT))
+          );
+        }
+      }
       if (!activePointers.has(ev.pointerId)) return;
       activePointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
 
@@ -506,6 +527,9 @@ export class BallisticsSceneManager {
     const profile = CHARACTER_PROFILES[this.activeCharacterId];
     this.calibration = loadStoredCalibration(this.activeCharacterId);
 
+    this.weaponModels = new WeaponModelController(this.scene, this.subjectRig);
+    const weaponLoadPromise = this.weaponModels.loadAll();
+
     this.character = await loadCharacterModel(
       this.scene,
       profile,
@@ -577,7 +601,7 @@ export class BallisticsSceneManager {
     );
     this.weaponRig = new WeaponRigController(this.scene);
     this.weaponRig.setWeapon(this.activeWeaponId);
-    this.weaponRig.setVisible(this.interactionMode === 'aim');
+    this.weaponRig.setVisible(false);
 
     this.stabController = new StabController(
       this.scene,
@@ -777,6 +801,9 @@ export class BallisticsSceneManager {
         },
         onLiveProgress: (progress01) => {
           this.impactRecoil.onScrub(progress01);
+        },
+        onKatanaPose: (pose) => {
+          this.weaponModels?.setKatanaStabPose(pose);
         },
         withRestPose: (fn) => this.impactRecoil.withRestPose(fn),
       },
@@ -1084,6 +1111,9 @@ export class BallisticsSceneManager {
         onLiveProgress: (progress01) => {
           this.impactRecoil.onScrub(progress01);
         },
+        onKatanaPose: (pose) => {
+          this.weaponModels?.setKatanaSlashPose(pose);
+        },
         withRestPose: (fn) => this.impactRecoil.withRestPose(fn),
       },
       this.traumaRegistry,
@@ -1093,6 +1123,25 @@ export class BallisticsSceneManager {
     this.slashController.setReplaySpeed(this.meleeSlowMoSpeed);
 
     this.applyCalibration(this.calibration, false);
+
+    this.weaponModels.setCharacterHeight(this.character.worldBounds.size.y);
+    this.weaponModels.setSimulatorMode(this.simulatorMode);
+
+    void weaponLoadPromise.then(({ pistolLoaded, katanaLoaded }) => {
+      if (pistolLoaded) {
+        this.weaponRig?.setVisible(false);
+      } else {
+        this.weaponRig?.setVisible(
+          this.simulatorMode === 'firearm' && this.interactionMode === 'aim'
+        );
+      }
+      if (katanaLoaded) {
+        this.stabController?.setExternalKatanaEnabled(true);
+        this.slashController?.setExternalKatanaEnabled(true);
+      }
+      this.weaponModels?.setCharacterHeight(this.character?.worldBounds.size.y ?? 1.65);
+      this.weaponModels?.setSimulatorMode(this.simulatorMode);
+    });
   }
 
   private resolveSurfaceType(meshName: string): SurfaceType {
@@ -1151,6 +1200,7 @@ export class BallisticsSceneManager {
     );
 
     this.applyCalibration(this.calibration, false);
+    this.weaponModels?.setCharacterHeight(this.character.worldBounds.size.y);
     this.callbacks.onXRayChanged?.(prevXRay.enabled, prevXRay.opacity);
     this.callbacks.onCharacterChanged?.(charId);
   }
@@ -1300,6 +1350,7 @@ export class BallisticsSceneManager {
 
       const liveVitals = this.vitals.computeAtContinuousMinutes(this.timeLapseMinutes);
       this.weaponRig?.update(this.camera, dt, this.camera.target);
+      this.weaponModels?.update(this.camera, dt, this.camera.target);
       this.ballistics?.update(dt, this.elapsedTotalSec);
       this.bloodSystem?.update(dt, liveVitals);
       this.orificeBleeding?.update(dt, liveVitals);
@@ -1354,7 +1405,11 @@ export class BallisticsSceneManager {
     } else {
       this.camera.detachControl();
     }
-    this.weaponRig?.setVisible(mode === 'aim');
+    this.weaponRig?.setVisible(
+      !this.weaponModels?.isPistolReady() &&
+        this.simulatorMode === 'firearm' &&
+        mode === 'aim'
+    );
     this.callbacks.onModeChanged?.(mode);
   }
 
@@ -1402,6 +1457,7 @@ export class BallisticsSceneManager {
       this.setInteractionMode(this.savedFirearmInteractionMode);
     }
 
+    this.weaponModels?.setSimulatorMode(mode);
     this.callbacks.onSimulatorModeChanged?.(mode);
     this.callbacks.onScrubberChanged?.(this.getScrubberState());
   }
@@ -1466,12 +1522,27 @@ export class BallisticsSceneManager {
     const x = clientX - rect.left;
     const y = clientY - rect.top;
 
-    // Ensure 3D weapon transform is fresh right before reading its barrel muzzle position
-    this.weaponRig?.update(this.camera, 0, this.camera.target);
-    const muzzleOrigin = this.weaponRig?.getMuzzleWorldPosition(this.camera);
-
     // Create picking ray from camera through exact screen coordinates (works on HiDPI/mobile too)
     const ray = this.scene.createPickingRay(x, y, null, this.camera, false);
+
+    // Snap 3D pistol aim to exact target point and read muzzle_point world origin
+    const bodyPick = this.scene.pickWithRay(
+      ray,
+      (m) => Boolean(m.metadata?.isCharacterBody) && m.isVisible
+    );
+    const aimPoint =
+      bodyPick?.hit && bodyPick.pickedPoint
+        ? bodyPick.pickedPoint.clone()
+        : ray.origin.add(ray.direction.scale(Math.max(0.8, this.camera.radius)));
+
+    let muzzleOrigin: Vector3 | undefined;
+    if (this.weaponModels?.isPistolReady()) {
+      muzzleOrigin = this.weaponModels.snapPistolAimAndGetMuzzle(this.camera, aimPoint) ?? undefined;
+    } else {
+      this.weaponRig?.update(this.camera, 0, this.camera.target);
+      muzzleOrigin = this.weaponRig?.getMuzzleWorldPosition(this.camera);
+    }
+
     const weapon = this.getEffectiveWeaponSpec();
 
     const report = this.impactRecoil.withRestPose(() =>
@@ -1533,7 +1604,11 @@ export class BallisticsSceneManager {
       );
       const speed = this.getSlowMoSpeed();
       const slowMoFactor = speed === 'ultra' ? 2.6 : speed === 'slow' ? 1.6 : 1.0;
-      this.weaponRig?.triggerFire(hitPos, slowMoFactor);
+      if (this.weaponModels?.isPistolReady()) {
+        this.weaponModels.triggerPistolFire(hitPos, slowMoFactor);
+      } else {
+        this.weaponRig?.triggerFire(hitPos, slowMoFactor);
+      }
     }
 
     // Update mobile debug telemetry
@@ -1797,7 +1872,7 @@ export class BallisticsSceneManager {
     if (ok) {
       const latest = this.ballistics?.getLatestReport();
       this.audio.playShot(latest?.weapon ?? this.getEffectiveWeaponSpec(), this.firingDistanceMeters);
-      if (latest?.primaryHitWorldPos && this.weaponRig?.isVisible()) {
+      if (latest?.primaryHitWorldPos) {
         const hitPos = new Vector3(
           latest.primaryHitWorldPos.x,
           latest.primaryHitWorldPos.y,
@@ -1805,7 +1880,11 @@ export class BallisticsSceneManager {
         );
         const speed = this.getSlowMoSpeed();
         const slowMoFactor = speed === 'ultra' ? 2.6 : speed === 'slow' ? 1.6 : 1.0;
-        this.weaponRig.triggerFire(hitPos, slowMoFactor);
+        if (this.weaponModels?.isPistolReady()) {
+          this.weaponModels.triggerPistolFire(hitPos, slowMoFactor);
+        } else if (this.weaponRig?.isVisible()) {
+          this.weaponRig.triggerFire(hitPos, slowMoFactor);
+        }
       }
     }
     return ok;
@@ -1835,6 +1914,7 @@ export class BallisticsSceneManager {
     this.prevRigPos.copyFrom(this.subjectRig.position);
     this.prevRigRot.copyFrom(this.subjectRig.rotation);
     this.weaponRig?.clearShells();
+    this.weaponModels?.reset();
     this.vitals.reset();
     this.timeLapseMinutes = 0;
     this.timeLapsePlaying = false;
@@ -2083,6 +2163,8 @@ export class BallisticsSceneManager {
     this.stabController = null;
     this.slashController?.dispose();
     this.slashController = null;
+    this.weaponModels?.dispose();
+    this.weaponModels = null;
     this.orificeBleeding?.dispose();
     this.orificeBleeding = null;
     this.dismembermentController?.dispose();

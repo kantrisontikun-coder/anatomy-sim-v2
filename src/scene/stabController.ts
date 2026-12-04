@@ -42,6 +42,8 @@ import {
   type StabReplaySnapshot,
 } from './meleeReplayTypes';
 import type { CommittedOrganDamage, TraumaRegistry } from './traumaRegistry';
+import type { StabKatanaPose } from './weaponModelController';
+export type { StabKatanaPose };
 
 export type StabAimDirectionMode = 'camera' | 'normal';
 
@@ -78,6 +80,7 @@ export interface StabControllerCallbacks {
   readonly onAutoXRayRequest?: () => void;
   readonly onReplayStateChanged?: (state: ReplayScrubberState) => void;
   readonly onLiveProgress?: (progress01: number) => void;
+  readonly onKatanaPose?: (pose: StabKatanaPose | null) => void;
   readonly withRestPose?: <T>(fn: () => T) => T;
 }
 
@@ -229,6 +232,7 @@ export class StabController {
   private isAnimating = false;
   private stabCounter = 0;
   private xrayEnabled = false;
+  private externalKatanaEnabled = false;
 
   // Transient aim preview only (bullseye ring + dotted trajectory line + shaded preview blade)
   private readonly previewRoot: TransformNode;
@@ -316,6 +320,12 @@ export class StabController {
     }
     this.previewGuideMeshes.length = 0;
     this.clearTrajectoryOnly();
+    if (
+      !this.isAnimating &&
+      !(this.latestCommitted && this.latestCommitted.isEmbedded && !this.latestCommitted.withdrawn)
+    ) {
+      this.callbacks.onKatanaPose?.(null);
+    }
   }
 
   private resetPointerTracking(): void {
@@ -323,6 +333,19 @@ export class StabController {
     this.primaryPointerId = null;
     this.hadMultiTouch = false;
     this.dragExceeded = false;
+  }
+
+  setExternalKatanaEnabled(enabled: boolean): void {
+    this.externalKatanaEnabled = enabled;
+    if (enabled) {
+      this.ghostAssembly?.setVisible(false);
+      for (const w of this.committedWounds) {
+        w.blade.setVisible(false);
+      }
+      if (this.enabled && this.currentAimTarget) {
+        this.updateGhostTransform();
+      }
+    }
   }
 
   setEnabled(enabled: boolean): void {
@@ -340,6 +363,7 @@ export class StabController {
       // Clear ONLY transient aim target and ghost blade; committed stab wounds & embedded blades PERSIST
       this.currentAimTarget = null;
       this.clearPreviewOnly();
+      this.callbacks.onKatanaPose?.(null);
       this.callbacks.onAimChanged?.(false);
     }
   }
@@ -565,15 +589,25 @@ export class StabController {
     if (restoreFinalPose && prevSnap && prevWound && !prevWound.isDisposed()) {
       this.restoreStabReplayVisuals(prevSnap, prevWound);
       if (prevWound.isEmbedded && !prevWound.withdrawn) {
-        prevWound.blade.setVisible(true);
+        prevWound.blade.setVisible(!this.externalKatanaEnabled);
         this.applyBladeTransformZeroAlloc(
           prevWound.blade.root,
           prevSnap,
           prevSnap.clampedEmbedDepthWorld
         );
+        if (this.enabled) {
+          this.callbacks.onKatanaPose?.({
+            phase: 'embedded',
+            entryPoint: prevWound.result.entryPoint,
+            basis: prevWound.result.basis,
+            embedDepthWorld: prevSnap.clampedEmbedDepthWorld,
+            visible: true,
+          });
+        }
       } else {
         // Keep withdrawn blades permanently hidden (never re-embed) while wound/bruise/blood stay visible
         prevWound.blade.setVisible(false);
+        this.callbacks.onKatanaPose?.(null);
       }
     }
 
@@ -801,7 +835,18 @@ export class StabController {
       wound.blade.applyBloodStain(snap.stainTarget, snap.maxDepthRatio);
     }
 
-    wound.blade.setVisible(showBlade);
+    wound.blade.setVisible(!this.externalKatanaEnabled && showBlade);
+    this.callbacks.onKatanaPose?.(
+      showBlade
+        ? {
+            phase: 'replay',
+            entryPoint: wound.result.entryPoint,
+            basis: wound.result.basis,
+            embedDepthWorld,
+            visible: true,
+          }
+        : null
+    );
     this.bloodSystem?.syncStabReplayProgress(
       snap.woundId,
       progress01,
@@ -828,6 +873,7 @@ export class StabController {
     this.committedWounds.length = 0;
     this.latestCommitted = null;
     this.stabCounter = 0;
+    this.callbacks.onKatanaPose?.(null);
     this.callbacks.onAimChanged?.(false);
   }
 
@@ -994,6 +1040,9 @@ export class StabController {
     const preset = getBladePreset(this.presetId);
     const ghost = buildBladeAssembly(this.scene, preset, true, `stab_ghost_${preset.id}`);
     ghost.root.parent = this.previewRoot;
+    if (this.externalKatanaEnabled) {
+      ghost.setVisible(false);
+    }
     this.ghostAssembly = ghost;
 
     // Build crisp red/white target bullseye ring aligned flush to the skin surface normal
@@ -1110,6 +1159,15 @@ export class StabController {
     );
     alignNodeToBladeBasis(this.ghostAssembly.root, hoverHiltPos, basis);
     this.rebuildDottedTrajectory(basis, bladeLenWorld);
+    if (this.externalKatanaEnabled) {
+      this.callbacks.onKatanaPose?.({
+        phase: 'aim',
+        entryPoint: this.currentAimTarget.entryPoint,
+        basis,
+        embedDepthWorld: -GHOST_HOVER_OFFSET_WORLD,
+        visible: true,
+      });
+    }
   }
 
   private isValidatedExitWound(result: StabSimulationResult): boolean {
@@ -1211,6 +1269,9 @@ export class StabController {
       alignNodeToBladeBasis(builtBlade.root, result.entryPoint, result.basis);
       builtBlade.root.computeWorldMatrix(true);
       const bladeImpactWorldMatrix = builtBlade.root.getWorldMatrix().clone();
+      if (this.externalKatanaEnabled) {
+        builtBlade.setVisible(false);
+      }
 
       // Build X-Ray wound channel (revealed progressively during thrust)
       const builtChannel = buildWoundChannelMesh(
@@ -1443,7 +1504,11 @@ export class StabController {
     let withdrawAudioPlayed = false;
     let recordedSnapshot: StabReplaySnapshot | null = null;
 
-    const placeAtEmbedDepth = (embedDepthWorld: number, lateralJitterWorld = 0) => {
+    const placeAtEmbedDepth = (
+      embedDepthWorld: number,
+      lateralJitterWorld = 0,
+      phase: StabKatanaPose['phase'] = 'thrust'
+    ) => {
       const hiltPos = computeHiltPosForEmbedDepth(
         result.entryPoint,
         result.basis.forward,
@@ -1451,6 +1516,16 @@ export class StabController {
         embedDepthWorld
       ).add(result.basis.thicknessAxis.scale(lateralJitterWorld));
       alignNodeToBladeBasis(blade.root, hiltPos, result.basis);
+      if (this.externalKatanaEnabled) {
+        this.callbacks.onKatanaPose?.({
+          phase,
+          entryPoint: result.entryPoint,
+          basis: result.basis,
+          embedDepthWorld,
+          lateralJitterWorld,
+          visible: true,
+        });
+      }
     };
 
     const emitPunctureOnce = (withAudio: boolean) => {
@@ -1540,9 +1615,10 @@ export class StabController {
         triggerWithdrawalAudioOnce(false);
         // Hide withdrawn blade cleanly at t >= 0.99, leaving gaping wound, bruise & ×2 blood permanently visible
         blade.setVisible(false);
+        this.callbacks.onKatanaPose?.(null);
       } else {
-        blade.setVisible(true);
-        placeAtEmbedDepth(targetVisualEmbedWorld);
+        blade.setVisible(!this.externalKatanaEnabled);
+        placeAtEmbedDepth(targetVisualEmbedWorld, 0, 'embedded');
       }
       this.callbacks.onLiveProgress?.(1);
       wound.clearActiveAnimation();
@@ -1558,7 +1634,7 @@ export class StabController {
       }
     };
 
-    placeAtEmbedDepth(-THRUST_PULLBACK_WORLD);
+    placeAtEmbedDepth(-0.04, 0, 'windup');
     this.callbacks.onLiveProgress?.(0);
     meleeAudioEngine.playSwing(result.preset.id, result.report.thrustForceN * 0.72);
 
@@ -1568,9 +1644,16 @@ export class StabController {
 
       if (elapsed < approachDuration) {
         const t = elapsed / approachDuration;
-        const eased = t * t;
-        const depth = -THRUST_PULLBACK_WORLD * (1 - eased);
-        placeAtEmbedDepth(depth);
+        let depth: number;
+        if (t < 0.38) {
+          const w = t / 0.38;
+          const easeOut = 1 - (1 - w) * (1 - w);
+          depth = -0.04 - 0.13 * easeOut;
+        } else {
+          const s = (t - 0.38) / 0.62;
+          depth = -0.17 * (1 - s * s);
+        }
+        placeAtEmbedDepth(depth, 0, 'windup');
         this.callbacks.onLiveProgress?.(t * 0.25);
         return;
       }
@@ -1581,7 +1664,7 @@ export class StabController {
         const eased = 1 - Math.pow(1 - u, 2.6);
         const visualDepth = targetVisualEmbedWorld * eased;
         const internalDepth = targetInternalReachWorld * eased;
-        placeAtEmbedDepth(visualDepth);
+        placeAtEmbedDepth(visualDepth, 0, 'thrust');
 
         if (!entryShown && visualDepth >= 0.002) {
           entryShown = true;
@@ -1639,7 +1722,7 @@ export class StabController {
         const decay = Math.exp(-recoilT / 0.022);
         const bounceBack = -0.0045 * decay * Math.sin((recoilT / recoilDuration) * Math.PI * 2.5);
         const lateralVib = 0.0018 * decay * Math.sin(recoilT * 310);
-        placeAtEmbedDepth(Math.max(0, targetVisualEmbedWorld + bounceBack), lateralVib);
+        placeAtEmbedDepth(Math.max(0, targetVisualEmbedWorld + bounceBack), lateralVib, 'thrust');
         this.callbacks.onLiveProgress?.(penEndT);
         return;
       }
@@ -1648,7 +1731,7 @@ export class StabController {
       const postT = recoilT - recoilDuration;
       if (immediateWithdraw) {
         if (postT < holdBeforeWithdraw) {
-          placeAtEmbedDepth(targetVisualEmbedWorld);
+          placeAtEmbedDepth(targetVisualEmbedWorld, 0, 'embedded');
           this.callbacks.onLiveProgress?.(penEndT);
           return;
         }
@@ -1658,7 +1741,7 @@ export class StabController {
           const u = wT / withdrawDuration;
           const eased = u * u * (3 - 2 * u);
           const depth = targetVisualEmbedWorld * (1 - eased) - THRUST_PULLBACK_WORLD * 1.15 * eased;
-          placeAtEmbedDepth(depth);
+          placeAtEmbedDepth(depth, 0, 'withdraw');
           this.callbacks.onLiveProgress?.(penEndT + u * (1.0 - penEndT));
           return;
         }
@@ -1715,6 +1798,7 @@ export class StabController {
     const finalize = () => {
       // Hide withdrawn blade cleanly (never leaves a floating knife or re-embeds)
       wound.blade.setVisible(false);
+      this.callbacks.onKatanaPose?.(null);
       this.callbacks.onLiveProgress?.(1);
       wound.clearActiveAnimation();
       this.isAnimating = false;
@@ -1734,6 +1818,15 @@ export class StabController {
         depth
       );
       alignNodeToBladeBasis(wound.blade.root, hiltPos, wound.result.basis);
+      if (this.externalKatanaEnabled) {
+        this.callbacks.onKatanaPose?.({
+          phase: 'withdraw',
+          entryPoint: wound.result.entryPoint,
+          basis: wound.result.basis,
+          embedDepthWorld: depth,
+          visible: true,
+        });
+      }
       this.callbacks.onLiveProgress?.(0.7 + u * 0.3);
 
       if (u >= 1) {
