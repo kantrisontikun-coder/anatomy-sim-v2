@@ -72,9 +72,31 @@ function isFiniteVec3(v: Vector3 | null | undefined): v is Vector3 {
   );
 }
 
-function tagWeaponMeshIsolated(mesh: AbstractMesh): void {
+function clearMaterialClipPlanes(mat: unknown): void {
+  if (!mat || typeof mat !== 'object') return;
+  const clippable = mat as {
+    clipPlane?: unknown;
+    clipPlane2?: unknown;
+    clipPlane3?: unknown;
+    clipPlane4?: unknown;
+    subMaterials?: unknown[];
+  };
+  clippable.clipPlane = null;
+  clippable.clipPlane2 = null;
+  clippable.clipPlane3 = null;
+  clippable.clipPlane4 = null;
+  if (Array.isArray(clippable.subMaterials)) {
+    for (const sub of clippable.subMaterials) {
+      clearMaterialClipPlanes(sub);
+    }
+  }
+}
+
+function applyWeaponIsolation(mesh: AbstractMesh): void {
   mesh.isPickable = false;
   mesh.receiveShadows = false;
+  mesh.alwaysSelectAsActiveMesh = true;
+  mesh.visibility = 1;
   const prevMeta =
     typeof mesh.metadata === 'object' && mesh.metadata !== null
       ? (mesh.metadata as Record<string, unknown>)
@@ -86,19 +108,13 @@ function tagWeaponMeshIsolated(mesh: AbstractMesh): void {
     excludeFromXRay: true,
     excludeFromClipPlanes: true,
   };
+  clearMaterialClipPlanes(mesh.material);
+}
 
-  if (mesh.material) {
-    const mat = mesh.material as unknown as {
-      clipPlane?: unknown;
-      clipPlane2?: unknown;
-      clipPlane3?: unknown;
-      clipPlane4?: unknown;
-    };
-    mat.clipPlane = null;
-    mat.clipPlane2 = null;
-    mat.clipPlane3 = null;
-    mat.clipPlane4 = null;
-  }
+function tagWeaponMeshIsolated(mesh: AbstractMesh): void {
+  applyWeaponIsolation(mesh);
+  mesh.isVisible = true;
+  mesh.setEnabled(true);
 }
 
 function findNodeByName(
@@ -361,7 +377,10 @@ export class WeaponModelController {
       this.pistol = pistolRes.value;
       this.pistolLoaded = true;
     } else {
-      console.warn('[WeaponModelController] Failed to load weapon_pistol.glb:', pistolRes.reason);
+      console.error(
+        `[WeaponModelController] Failed to load ${modelsRootUrl}weapon_pistol.glb:`,
+        pistolRes.reason
+      );
       this.pistolLoaded = false;
     }
 
@@ -369,11 +388,15 @@ export class WeaponModelController {
       this.katana = katanaRes.value;
       this.katanaLoaded = true;
     } else {
-      console.warn('[WeaponModelController] Failed to load weapon_katana.glb:', katanaRes.reason);
+      console.error(
+        `[WeaponModelController] Failed to load ${modelsRootUrl}weapon_katana.glb:`,
+        katanaRes.reason
+      );
       this.katanaLoaded = false;
     }
 
     this.applyNormalizedScales();
+    this.ensureIsolation();
     this.syncVisibility();
     return { pistolLoaded: this.pistolLoaded, katanaLoaded: this.katanaLoaded };
   }
@@ -407,13 +430,28 @@ export class WeaponModelController {
 
     const gltfRoot = result.meshes[0] ?? new TransformNode(`weapon_glb_${label}_gltf_root`, this.scene);
     gltfRoot.parent = pivot;
+    gltfRoot.setEnabled(true);
+
+    for (const tn of result.transformNodes) {
+      tn.setEnabled(true);
+      if (tn !== gltfRoot && !tn.parent) {
+        tn.parent = pivot;
+      }
+    }
 
     const weaponMeshes: AbstractMesh[] = [];
     for (const m of result.meshes) {
+      if (m !== gltfRoot && !m.parent) {
+        m.parent = pivot;
+      }
       tagWeaponMeshIsolated(m);
       if (m.getTotalVertices() > 0 && m.name !== '__root__') {
         weaponMeshes.push(m);
       }
+    }
+
+    if (weaponMeshes.length === 0) {
+      throw new Error(`No renderable meshes in ${modelsRootUrl}${fileName}`);
     }
 
     // Measure raw bounds and derive true grip -> marker direction at identity rig transforms
@@ -448,7 +486,7 @@ export class WeaponModelController {
     const spanX = Number.isFinite(minX) ? maxX - minX : 0.2;
     const spanY = Number.isFinite(minY) ? maxY - minY : 0.2;
     const spanZ = Number.isFinite(minZ) ? maxZ - minZ : 0.2;
-    const rawMaxSpan = Math.max(1e-4, spanX, spanY, spanZ);
+    const rawMaxSpan = Math.max(1e-3, spanX, spanY, spanZ);
 
     const exactMain = result.meshes.find((m) => m.name === mainMeshName) ?? null;
     const patternMain =
@@ -464,21 +502,35 @@ export class WeaponModelController {
     if (patternMain) patternMain.computeWorldMatrix(true);
     if (markerNode) markerNode.computeWorldMatrix(true);
 
-    const gripPos = patternMain ? patternMain.getAbsolutePosition().clone() : Vector3.Zero();
+    const patternPos = patternMain ? patternMain.getAbsolutePosition().clone() : Vector3.Zero();
     let tipPos: Vector3;
     if (markerNode) {
       tipPos = markerNode.getAbsolutePosition().clone();
     } else {
       // Fallback if marker node is absent: choose dominant bounding box axis endpoint
       if (spanZ >= spanX && spanZ >= spanY) {
-        tipPos = new Vector3(gripPos.x, gripPos.y, Math.abs(maxZ - gripPos.z) >= Math.abs(minZ - gripPos.z) ? maxZ : minZ);
+        tipPos = new Vector3(
+          patternPos.x,
+          patternPos.y,
+          Math.abs(maxZ - patternPos.z) >= Math.abs(minZ - patternPos.z) ? maxZ : minZ
+        );
       } else if (spanX >= spanY) {
-        tipPos = new Vector3(Math.abs(maxX - gripPos.x) >= Math.abs(minX - gripPos.x) ? maxX : minX, gripPos.y, gripPos.z);
+        tipPos = new Vector3(
+          Math.abs(maxX - patternPos.x) >= Math.abs(minX - patternPos.x) ? maxX : minX,
+          patternPos.y,
+          patternPos.z
+        );
       } else {
-        tipPos = new Vector3(gripPos.x, Math.abs(maxY - gripPos.y) >= Math.abs(minY - gripPos.y) ? maxY : minY, gripPos.z);
+        tipPos = new Vector3(
+          patternPos.x,
+          Math.abs(maxY - patternPos.y) >= Math.abs(minY - patternPos.y) ? maxY : minY,
+          patternPos.z
+        );
       }
     }
 
+    const useOriginAsGrip = markerNode !== null && tipPos.length() >= rawMaxSpan * 0.35;
+    const gripPos = useOriginAsGrip ? Vector3.Zero() : patternPos;
     const rawVec = tipPos.subtract(gripPos);
     const rawGripToTip = Math.max(1e-4, rawVec.length());
 
@@ -526,7 +578,12 @@ export class WeaponModelController {
     if (patternMain) patternMain.computeWorldMatrix(true);
 
     // Center grip origin cleanly at (0,0,0) in animNode space
-    const rotatedGrip = patternMain ? patternMain.getAbsolutePosition().clone() : Vector3.Zero();
+    const rotatedGrip = new Vector3();
+    if (useOriginAsGrip) {
+      gripPos.rotateByQuaternionToRef(calQuat, rotatedGrip);
+    } else if (patternMain) {
+      rotatedGrip.copyFrom(patternMain.getAbsolutePosition());
+    }
     pivot.position.copyFrom(rotatedGrip).scaleInPlace(-1);
 
     root.computeWorldMatrix(true);
@@ -564,17 +621,17 @@ export class WeaponModelController {
 
     if (this.pistol) {
       const targetLen = PISTOL_REFERENCE_LENGTH_M * heightRatio;
-      this.pistolNormScale = targetLen / Math.max(1e-4, this.pistol.rawMaxSpan);
+      this.pistolNormScale = Math.max(0.05, targetLen / Math.max(1e-3, this.pistol.rawMaxSpan));
       this.pistol.root.scaling.setAll(this.pistolNormScale);
       this.pistolBoreHeightWorld = this.pistol.calibratedBoreHeightLocal * this.pistolNormScale;
     }
 
     if (this.katana) {
       const targetLen = KATANA_REFERENCE_LENGTH_M * heightRatio;
-      this.katanaNormScale = targetLen / Math.max(1e-4, this.katana.rawMaxSpan);
+      this.katanaNormScale = Math.max(0.05, targetLen / Math.max(1e-3, this.katana.rawMaxSpan));
       this.katana.root.scaling.setAll(this.katanaNormScale);
       this.katanaGripToTipWorld = this.katana.rawGripToTip * this.katanaNormScale;
-      this.katanaMaxEmbedWorld = Math.min(0.68 * targetLen, 0.78 * this.katanaGripToTipWorld);
+      this.katanaMaxEmbedWorld = Math.min(0.68 * targetLen, 0.82 * this.katanaGripToTipWorld);
     }
   }
 
@@ -602,6 +659,14 @@ export class WeaponModelController {
     if (this.pistol) {
       const showPistol = !this.disposed && this.simulatorMode === 'firearm';
       this.pistol.root.setEnabled(showPistol);
+      this.pistol.animNode.setEnabled(showPistol);
+      this.pistol.pivot.setEnabled(showPistol);
+      this.pistol.gltfRoot.setEnabled(showPistol);
+      for (const m of this.pistol.meshes) {
+        m.setEnabled(showPistol);
+        m.isVisible = showPistol;
+        m.visibility = 1;
+      }
       if (!showPistol) {
         this.muzzleFlashRoot.setEnabled(false);
         this.muzzleLight.intensity = 0;
@@ -611,7 +676,30 @@ export class WeaponModelController {
       const showKatana =
         !this.disposed && (this.simulatorMode === 'stab' || this.simulatorMode === 'slash');
       this.katana.root.setEnabled(showKatana);
+      this.katana.animNode.setEnabled(showKatana);
+      this.katana.pivot.setEnabled(showKatana);
+      this.katana.gltfRoot.setEnabled(showKatana);
+      for (const m of this.katana.meshes) {
+        m.setEnabled(showKatana);
+        m.isVisible = showKatana;
+        m.visibility = 1;
+      }
     }
+  }
+
+  ensureIsolation(): void {
+    if (this.disposed) return;
+    if (this.pistol) {
+      for (const m of this.pistol.meshes) {
+        applyWeaponIsolation(m);
+      }
+    }
+    if (this.katana) {
+      for (const m of this.katana.meshes) {
+        applyWeaponIsolation(m);
+      }
+    }
+    clearMaterialClipPlanes(this.muzzleFlashMat);
   }
 
   private cancelTransientAnimations(): void {
@@ -1140,17 +1228,7 @@ export class WeaponModelController {
     this.activeStabPose = null;
     this.activeSlashPose = null;
 
-    if (this.pistol) {
-      for (const m of this.pistol.meshes) {
-        tagWeaponMeshIsolated(m);
-      }
-    }
-    if (this.katana) {
-      for (const m of this.katana.meshes) {
-        tagWeaponMeshIsolated(m);
-      }
-    }
-
+    this.ensureIsolation();
     this.syncVisibility();
   }
 

@@ -476,7 +476,7 @@ export class SlashController {
   private drawMode = false;
   private isAnimating = false;
   private xrayEnabled = false;
-  private externalKatanaEnabled = false;
+  private externalKatanaEnabled = true;
   private dismembermentEnabled = true;
   private slashCounter = 0;
 

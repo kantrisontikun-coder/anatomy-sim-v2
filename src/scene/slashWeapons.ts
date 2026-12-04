@@ -1,20 +1,4 @@
-import {
-  Color3,
-  Mesh,
-  MeshBuilder,
-  PBRMaterial,
-  Scene,
-  StandardMaterial,
-  TransformNode,
-  Vector3,
-} from '@babylonjs/core';
-import {
-  buildHDWeaponMesh,
-  disposeHDWeaponMesh,
-  HD_WEAPON_DIMENSIONS_M,
-  type HDWeaponArchetype,
-  setWeaponBloodStain,
-} from '../hdWeaponMeshes';
+import { Mesh, Scene, TransformNode } from '@babylonjs/core';
 
 export type SlashWeaponId = 'box_cutter' | 'chef_knife' | 'machete' | 'meat_cleaver' | 'katana' | 'hatchet';
 export type SlashWoundClass = 'incised' | 'mixed' | 'chop';
@@ -109,194 +93,33 @@ export function getSlashWeaponPreset(id: SlashWeaponId): SlashWeaponPreset {
 
 export interface BuiltSlashWeapon {
   readonly root: TransformNode;
-  readonly bladeMesh: Mesh;
+  readonly bladeMesh: Mesh | null;
   readonly meshes: Mesh[];
   readonly applyBloodStain: (intensity01: number, contactRatio01?: number) => void;
   readonly dispose: () => void;
 }
 
-function markSlashVisual(mesh: Mesh): void {
-  mesh.isPickable = false;
-  const prevMeta =
-    typeof mesh.metadata === 'object' && mesh.metadata !== null
-      ? (mesh.metadata as Record<string, unknown>)
-      : {};
-  mesh.metadata = { ...prevMeta, isSlashVisual: true };
-}
-
 /**
- * High-detail 3D builder for all 6 slash/chop archetypes via `hdWeaponMeshes.ts`.
- * LOCKED LOCAL AXES (Babylon LH):
- * - Origin (0,0,0) = hilt/guard base (butt for hatchet reach), +Z = bladeLength to tip,
- *   -Y = sharp cutting edge aligned near y = 0, ±X = blade flat thickness.
- * Ghost previews use crisp semi-transparent real PBR materials (alpha 0.80–0.85) + a thin crimson-red cutting-edge highlight.
+ * Transform-only anchor for slash arc/swing alignment (`weapon_katana.glb`
+ * renders the real 3D katana via WeaponModelController; zero procedural meshes are built).
  */
 export function buildSlashWeapon(
   preset: SlashWeaponPreset,
   scene: Scene,
-  unitScale = 0.01,
+  _unitScale = 0.01,
   options?: { ghost?: boolean; namePrefix?: string }
 ): BuiltSlashWeapon {
-  const ghost = options?.ghost ?? false;
   const prefix = options?.namePrefix ?? `slash_wpn_${preset.id}`;
   const root = new TransformNode(`${prefix}_root`, scene);
-
-  const archetype = preset.id as HDWeaponArchetype;
-  const bladeLenWorld = preset.bladeLengthCm * unitScale;
-
-  // Hatchet: Slash mode measures bladeLengthCm = 36 cm (full reach from butt to axe bit),
-  // whereas HD hatchet splits [-25.5 cm haft, 0, +10.5 cm axe head]. Shift forward by haft length.
-  let targetHdBladeCm = preset.bladeLengthCm;
-  let hdZOffset = 0;
-  if (preset.isAxeHead) {
-    const dim = HD_WEAPON_DIMENSIONS_M.hatchet;
-    const scaleRatio = preset.bladeLengthCm / (dim.totalLengthM * 100);
-    targetHdBladeCm = dim.bladeLengthM * 100 * scaleRatio;
-    hdZOffset = dim.handleLengthM * 100 * scaleRatio * unitScale;
-  }
-
-  const hdRoot = buildHDWeaponMesh(archetype, scene, targetHdBladeCm, unitScale);
-  hdRoot.position.z = hdZOffset;
-  hdRoot.parent = root;
-
-  const meshes: Mesh[] = [];
-  const accentMeshes: Mesh[] = [];
-  let edgeHighlightMat: StandardMaterial | null = null;
-  let bladeMesh: Mesh | null = null;
-  const seenPbrMats = new Set<PBRMaterial>();
-
-  // Measure lowest -Y point along the cutting blade so the razor edge aligns directly to y = 0
-  hdRoot.computeWorldMatrix(true);
-  let bladeMinY = Infinity;
-  const zThreshold = hdZOffset + 0.002 * (unitScale / 0.01);
-
-  const childMeshes = hdRoot.getChildMeshes(false);
-  for (const child of childMeshes) {
-    if (!(child instanceof Mesh)) continue;
-    markSlashVisual(child);
-
-    const isBloodOverlay = child.name.endsWith('_blood_coat');
-    if (isBloodOverlay) continue;
-
-    meshes.push(child);
-
-    if (
-      !bladeMesh &&
-      (child.name.includes('_blade_') ||
-        child.name.includes('_razor_') ||
-        child.name.includes('_cleaver_') ||
-        child.name.includes('_axe_head_') ||
-        child.name.includes('_axe_bit_'))
-    ) {
-      bladeMesh = child;
-    }
-
-    child.computeWorldMatrix(true);
-    const bb = child.getBoundingInfo().boundingBox;
-    if (bb.maximumWorld.z > zThreshold) {
-      bladeMinY = Math.min(bladeMinY, bb.minimumWorld.y);
-    }
-
-    if (ghost && child.material instanceof PBRMaterial) {
-      if (!seenPbrMats.has(child.material)) {
-        seenPbrMats.add(child.material);
-        const isMetallic = (child.material.metallic ?? 0) >= 0.35;
-        child.material.alpha = isMetallic ? 0.80 : 0.85;
-        child.material.transparencyMode = PBRMaterial.PBRMATERIAL_ALPHABLEND;
-        child.material.needDepthPrePass = true;
-        child.material.environmentIntensity = Math.max(child.material.environmentIntensity, 1.35);
+  return {
+    root,
+    bladeMesh: null,
+    meshes: [],
+    applyBloodStain: () => {},
+    dispose: () => {
+      if (!root.isDisposed()) {
+        root.dispose(false, false);
       }
-    }
-  }
-
-  if (Number.isFinite(bladeMinY)) {
-    hdRoot.position.y = -bladeMinY;
-  }
-
-  // Fallback bladeMesh reference (guaranteed non-null)
-  const resolvedBladeMesh =
-    bladeMesh ??
-    meshes[0] ??
-    MeshBuilder.CreateBox(`${prefix}_fallback`, { size: 0.001 }, scene);
-
-  // Crisp crimson-red highlight strictly along the -Y cutting edge & tip for ghost aim previews
-  if (ghost) {
-    edgeHighlightMat = new StandardMaterial(`${prefix}_edge_highlight_mat`, scene);
-    edgeHighlightMat.emissiveColor = new Color3(0.96, 0.10, 0.16);
-    edgeHighlightMat.diffuseColor = new Color3(1.0, 0.16, 0.20);
-    edgeHighlightMat.disableLighting = true;
-    edgeHighlightMat.alpha = 0.96;
-
-    const edgeStartZ = preset.isAxeHead ? hdZOffset : 0;
-    const edgeSpanZ = Math.max(0.01, bladeLenWorld - edgeStartZ);
-    const slices = preset.id === 'katana' ? 18 : 10;
-    const edgeHighlightPts: Vector3[] = [];
-
-    for (let i = 0; i <= slices; i++) {
-      const u = i / slices;
-      const z = edgeStartZ + u * edgeSpanZ;
-      const curveY = preset.isAxeHead
-        ? 0.005 * (1 - Math.sin(u * Math.PI))
-        : preset.curveAmount * bladeLenWorld * 0.16 * u * u;
-      edgeHighlightPts.push(new Vector3(0, curveY - 0.001, z));
-    }
-
-    const edgeTube = MeshBuilder.CreateTube(
-      `${prefix}_edge_highlight`,
-      { path: edgeHighlightPts, radius: 0.0012, tessellation: 6 },
-      scene
-    );
-    edgeTube.material = edgeHighlightMat;
-    edgeTube.parent = root;
-    markSlashVisual(edgeTube);
-    accentMeshes.push(edgeTube);
-    meshes.push(edgeTube);
-
-    const tipPt = edgeHighlightPts[edgeHighlightPts.length - 1];
-    const tipDot = MeshBuilder.CreateSphere(
-      `${prefix}_tip_highlight`,
-      { diameter: 0.0045, segments: 8 },
-      scene
-    );
-    tipDot.position.copyFrom(tipPt);
-    tipDot.material = edgeHighlightMat;
-    tipDot.parent = root;
-    markSlashVisual(tipDot);
-    accentMeshes.push(tipDot);
-    meshes.push(tipDot);
-  }
-
-  let disposed = false;
-
-  const applyBloodStain = (intensity01: number, contactRatio01 = 0.85): void => {
-    if (ghost || disposed || hdRoot.isDisposed()) return;
-    const clampedIntensity = Math.max(0, Math.min(1, Number.isFinite(intensity01) ? intensity01 : 0));
-    const clampedContact = Math.max(0.15, Math.min(1, Number.isFinite(contactRatio01) ? contactRatio01 : 0.85));
-    setWeaponBloodStain(hdRoot, clampedContact, clampedIntensity);
+    },
   };
-
-  const dispose = (): void => {
-    if (disposed) return;
-    disposed = true;
-    for (const m of accentMeshes) {
-      if (!m.isDisposed()) {
-        m.material = null;
-        m.dispose(false, false);
-      }
-    }
-    accentMeshes.length = 0;
-    if (edgeHighlightMat) {
-      edgeHighlightMat.dispose(false, false);
-      edgeHighlightMat = null;
-    }
-    if (!hdRoot.isDisposed()) {
-      disposeHDWeaponMesh(hdRoot);
-    }
-    meshes.length = 0;
-    if (!root.isDisposed()) {
-      root.dispose(false, false);
-    }
-  };
-
-  return { root, bladeMesh: resolvedBladeMesh, meshes, applyBloodStain, dispose };
 }

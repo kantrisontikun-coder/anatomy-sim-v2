@@ -232,7 +232,7 @@ export class StabController {
   private isAnimating = false;
   private stabCounter = 0;
   private xrayEnabled = false;
-  private externalKatanaEnabled = false;
+  private externalKatanaEnabled = true;
 
   // Transient aim preview only (bullseye ring + dotted trajectory line + shaded preview blade)
   private readonly previewRoot: TransformNode;

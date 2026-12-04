@@ -4,19 +4,12 @@ import {
   Matrix,
   Mesh,
   MeshBuilder,
-  PBRMaterial,
   Quaternion,
   Scene,
   StandardMaterial,
   TransformNode,
   Vector3,
 } from '@babylonjs/core';
-import {
-  buildHDWeaponMesh,
-  disposeHDWeaponMesh,
-  type HDWeaponArchetype,
-  setWeaponBloodStain,
-} from '../hdWeaponMeshes';
 import type { BladeEdgeType, BladePreset } from './bladePresets';
 import { type BladeBasis, CM_TO_WORLD, isFiniteVector3 } from './stabEngine';
 import {
@@ -240,202 +233,27 @@ export interface BuiltBladeAssembly {
 }
 
 /**
- * Generates high-detail 3D blade + guard + hilt geometry via `hdWeaponMeshes.ts`.
- * STRICT CANONICAL LOCAL FRAME (calibrated to organBuilder.ts 1 unit = 1 m = 100 cm):
- * - z = 0 is the guard / ricasso (base of the blade — handles never clip inside body)
- * - +Z: penetration axis (blade spans strictly [0, +bladeLength], handle spans [-handleLength, 0])
- * - +Y: blade width axis (spine +Y, cutting edge -Y, long axis of wound slit)
- * - +X: blade thickness normal (blade flats)
- * All created meshes are strictly non-pickable (`isPickable = false`).
+ * Transform-only anchor for stab trajectory & wound decal alignment (`weapon_katana.glb`
+ * renders the real 3D katana via WeaponModelController; zero procedural blade meshes are built).
  */
 export function buildBladeAssembly(
   scene: Scene,
-  preset: BladePreset,
-  ghost: boolean,
+  _preset: BladePreset,
+  _ghost: boolean,
   namePrefix: string
 ): BuiltBladeAssembly {
   const root = new TransformNode(`${namePrefix}_root`, scene);
-  const hdRoot = buildHDWeaponMesh(
-    preset.id as HDWeaponArchetype,
-    scene,
-    preset.bladeLengthCm,
-    CM_TO_WORLD
-  );
-  // Keep canonical HD coordinate frame untouched (+Z tip, ±Y width, ±X thickness)
-  hdRoot.parent = root;
-
-  const bladeLen = preset.bladeLengthCm * CM_TO_WORLD;
-  const maxW = preset.maxWidthCm * CM_TO_WORLD;
-
-  const meshes: Mesh[] = [];
-  const accentMeshes: Mesh[] = [];
-  let accentMat: StandardMaterial | null = null;
-  const seenPbrMats = new Set<PBRMaterial>();
-
-  const childMeshes = hdRoot.getChildMeshes(false);
-  for (const child of childMeshes) {
-    if (!(child instanceof Mesh)) continue;
-    child.isPickable = false;
-    child.renderingGroupId = 0;
-    const prevMeta =
-      typeof child.metadata === 'object' && child.metadata !== null
-        ? (child.metadata as Record<string, unknown>)
-        : {};
-    child.metadata = { ...prevMeta, isStabVisual: true };
-
-    const isBloodOverlay = child.name.endsWith('_blood_coat');
-    if (!isBloodOverlay) {
-      meshes.push(child);
-    }
-
-    if (ghost && !isBloodOverlay && child.material instanceof PBRMaterial) {
-      if (!seenPbrMats.has(child.material)) {
-        seenPbrMats.add(child.material);
-        const isMetallic = (child.material.metallic ?? 0) >= 0.35;
-        child.material.alpha = isMetallic ? 0.80 : 0.85;
-        child.material.transparencyMode = PBRMaterial.PBRMATERIAL_ALPHABLEND;
-        child.material.needDepthPrePass = true;
-        child.material.environmentIntensity = Math.max(child.material.environmentIntensity, 1.35);
+  return {
+    root,
+    meshes: [],
+    applyBloodStain: () => {},
+    setVisible: () => {},
+    dispose: () => {
+      if (!root.isDisposed()) {
+        root.dispose(false, false);
       }
-    }
-  }
-
-  // Crisp semi-transparent preview: thin crimson-red cutting-edge highlight + tip dot (never solid glowing cyan)
-  if (ghost) {
-    accentMat = new StandardMaterial(`${namePrefix}_mat_edge_accent`, scene);
-    accentMat.diffuseColor = new Color3(0.95, 0.14, 0.22);
-    accentMat.emissiveColor = new Color3(0.90, 0.10, 0.18);
-    accentMat.specularColor = new Color3(0.2, 0.05, 0.05);
-    accentMat.alpha = 0.94;
-    accentMat.disableLighting = true;
-
-    const registerAccent = (m: Mesh): void => {
-      m.material = accentMat;
-      m.parent = root;
-      m.renderingGroupId = 0;
-      tagNonPickable(m);
-      accentMeshes.push(m);
-      meshes.push(m);
-    };
-
-    if (preset.edgeType === 'round') {
-      const tipLen = Math.min(0.028, bladeLen * 0.22);
-      const shaftLen = Math.max(0.02, bladeLen - tipLen);
-      const radius = Math.max(0.0018, maxW * 0.5);
-      const tipAccent = MeshBuilder.CreateCylinder(
-        `${namePrefix}_tip_accent`,
-        { height: tipLen * 0.95, diameterTop: 0.0006, diameterBottom: radius * 2.2, tessellation: 12 },
-        scene
-      );
-      tipAccent.rotation.x = Math.PI / 2;
-      tipAccent.position.z = shaftLen + tipLen * 0.52;
-      registerAccent(tipAccent);
-    } else {
-      // Measure canonical ±Y blade width extents along z in root local space (-Y = cutting edge, +Y = spine/top edge)
-      hdRoot.computeWorldMatrix(true);
-      let bladeMaxY = maxW * 0.5;
-      let bladeMinY = -maxW * 0.5;
-      for (const m of meshes) {
-        if (m.isDisposed()) continue;
-        m.computeWorldMatrix(true);
-        const bb = m.getBoundingInfo().boundingBox;
-        if (bb.maximumWorld.z > 0.002) {
-          bladeMaxY = Math.max(bladeMaxY, bb.maximumWorld.y);
-          bladeMinY = Math.min(bladeMinY, bb.minimumWorld.y);
-        }
-      }
-
-      const steps = preset.id === 'katana' ? 20 : 14;
-      const taperSpan = Math.max(0.18, preset.taperRatio);
-      const primaryEdgePath: Vector3[] = [];
-      const secondaryEdgePath: Vector3[] = [];
-
-      for (let i = 0; i <= steps; i++) {
-        const u = i / steps; // 0 = tip (+bladeLen), 1 = guard (0)
-        const z = (1 - u) * bladeLen;
-        const taperU = Math.min(1, u / taperSpan);
-        const widthScale = u === 0 ? 0.02 : 0.06 + 0.94 * Math.pow(taperU, 0.72);
-        const soriOffset = preset.id === 'katana' ? 0.015 * Math.sin(u * Math.PI) : 0;
-        const edgeY = bladeMinY * widthScale + soriOffset - 0.0008;
-        primaryEdgePath.push(new Vector3(0, edgeY, z));
-
-        if (preset.edgeType === 'double') {
-          const secY = bladeMaxY * widthScale + soriOffset + 0.0008;
-          secondaryEdgePath.push(new Vector3(0, secY, z));
-        }
-      }
-
-      const edgeTube = MeshBuilder.CreateTube(
-        `${namePrefix}_edge_accent`,
-        { path: primaryEdgePath, radius: 0.001, tessellation: 6 },
-        scene
-      );
-      registerAccent(edgeTube);
-
-      if (secondaryEdgePath.length >= 2) {
-        const edgeTube2 = MeshBuilder.CreateTube(
-          `${namePrefix}_edge_accent_2`,
-          { path: secondaryEdgePath, radius: 0.001, tessellation: 6 },
-          scene
-        );
-        registerAccent(edgeTube2);
-      }
-
-      const tipGlow = MeshBuilder.CreateSphere(
-        `${namePrefix}_tip_accent`,
-        { diameter: 0.0044, segments: 8 },
-        scene
-      );
-      tipGlow.position.set(0, 0, bladeLen);
-      registerAccent(tipGlow);
-    }
-  }
-
-  let disposed = false;
-
-  const applyBloodStain = (intensity01: number, depthRatio01 = 0.85): void => {
-    if (ghost || disposed || hdRoot.isDisposed()) return;
-    const clampedIntensity = Math.max(0, Math.min(1, Number.isFinite(intensity01) ? intensity01 : 0));
-    const clampedDepth = Math.max(0.08, Math.min(1, Number.isFinite(depthRatio01) ? depthRatio01 : 0.85));
-    setWeaponBloodStain(hdRoot, clampedDepth, clampedIntensity);
+    },
   };
-
-  const setVisible = (visible: boolean): void => {
-    if (disposed) return;
-    if (!hdRoot.isDisposed()) {
-      hdRoot.setEnabled(visible);
-    }
-    for (const m of accentMeshes) {
-      if (!m.isDisposed()) {
-        m.setEnabled(visible);
-      }
-    }
-  };
-
-  const dispose = (): void => {
-    if (disposed) return;
-    disposed = true;
-    for (const m of accentMeshes) {
-      if (!m.isDisposed()) {
-        m.material = null;
-        m.dispose(false, false);
-      }
-    }
-    accentMeshes.length = 0;
-    if (accentMat) {
-      accentMat.dispose(false, false);
-      accentMat = null;
-    }
-    if (!hdRoot.isDisposed()) {
-      disposeHDWeaponMesh(hdRoot);
-    }
-    meshes.length = 0;
-    if (!root.isDisposed()) {
-      root.dispose(false, false);
-    }
-  };
-
-  return { root, meshes, applyBloodStain, setVisible, dispose };
 }
 
 /**
