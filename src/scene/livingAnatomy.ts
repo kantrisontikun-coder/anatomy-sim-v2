@@ -103,6 +103,8 @@ export class LivingAnatomyController {
   private readonly leftLungMesh: Mesh | null;
   private readonly rightLungBasePos: Vector3;
   private readonly leftLungBasePos: Vector3;
+  private readonly rightLungBaseScale: Vector3;
+  private readonly leftLungBaseScale: Vector3;
   private readonly heartBasePos: Vector3;
   private readonly ribcageBasePos: Vector3;
   private readonly heartBaseScale: Vector3;
@@ -151,6 +153,8 @@ export class LivingAnatomyController {
       ) ?? null;
     this.rightLungBasePos = this.rightLungMesh?.position.clone() ?? Vector3.Zero();
     this.leftLungBasePos = this.leftLungMesh?.position.clone() ?? Vector3.Zero();
+    this.rightLungBaseScale = this.rightLungMesh?.scaling.clone() ?? Vector3.One();
+    this.leftLungBaseScale = this.leftLungMesh?.scaling.clone() ?? Vector3.One();
     this.heartBasePos = organsRig.organGroups.heart.position.clone();
     this.ribcageBasePos = organsRig.organGroups.ribcage.position.clone();
     this.heartBaseScale = organsRig.organGroups.heart.scaling.clone();
@@ -401,34 +405,36 @@ export class LivingAnatomyController {
     }
     // Natural inhalation curve: smooth expansion, gentle exhale pause
     const breathWave = rr > 0 ? 0.5 + 0.5 * Math.sin(this.breathPhase) : 0;
-    const ribBreathScale = 1 + breathWave * 0.018;
     const lungBreathScale = 1 + breathWave * 0.028;
 
-    // Apply subtle chest ribcage expansion around thoracic center
-    const ribGroup = this.organsRig.organGroups.ribcage;
-    if (this.organsRig.isEmbeddedAnatomy) {
-      const sXZ = 1 + breathWave * 0.006;
-      const sY = 1 + breathWave * 0.002;
-      const sx = this.ribcageBaseScale.x * sXZ;
-      const sy = this.ribcageBaseScale.y * sY;
-      const sz = this.ribcageBaseScale.z * sXZ;
-      ribGroup.scaling.set(sx, sy, sz);
-      ribGroup.position.set(
-        this.ribcageBasePos.x + this.ribcagePivotLocal.x * (this.ribcageBaseScale.x - sx),
-        this.ribcageBasePos.y + this.ribcagePivotLocal.y * (this.ribcageBaseScale.y - sy),
-        this.ribcageBasePos.z + this.ribcagePivotLocal.z * (this.ribcageBaseScale.z - sz)
-      );
-    } else {
-      ribGroup.scaling.set(
-        this.ribcageBaseScale.x * ribBreathScale,
-        this.ribcageBaseScale.y * (1 + breathWave * 0.01),
-        this.ribcageBaseScale.z * ribBreathScale
-      );
-      ribGroup.position.set(
-        this.ribcageBasePos.x,
-        this.ribcageBasePos.y + breathWave * 0.002,
-        this.ribcageBasePos.z
-      );
+    // Apply subtle chest ribcage expansion around thoracic center (skipped when external organ vitality/kinematics owns ribcage)
+    if (!externalOrganKinematics && !this.upperThoraxSevered) {
+      const ribGroup = this.organsRig.organGroups.ribcage;
+      if (this.organsRig.isEmbeddedAnatomy) {
+        const sXZ = 1 + breathWave * 0.006;
+        const sY = 1 + breathWave * 0.002;
+        const sx = this.ribcageBaseScale.x * sXZ;
+        const sy = this.ribcageBaseScale.y * sY;
+        const sz = this.ribcageBaseScale.z * sXZ;
+        ribGroup.scaling.set(sx, sy, sz);
+        ribGroup.position.set(
+          this.ribcageBasePos.x + this.ribcagePivotLocal.x * (this.ribcageBaseScale.x - sx),
+          this.ribcageBasePos.y + this.ribcagePivotLocal.y * (this.ribcageBaseScale.y - sy),
+          this.ribcageBasePos.z + this.ribcagePivotLocal.z * (this.ribcageBaseScale.z - sz)
+        );
+      } else {
+        const ribBreathScale = 1 + breathWave * 0.018;
+        ribGroup.scaling.set(
+          this.ribcageBaseScale.x * ribBreathScale,
+          this.ribcageBaseScale.y * (1 + breathWave * 0.01),
+          this.ribcageBaseScale.z * ribBreathScale
+        );
+        ribGroup.position.set(
+          this.ribcageBasePos.x,
+          this.ribcageBasePos.y + breathWave * 0.002,
+          this.ribcageBasePos.z
+        );
+      }
     }
 
     // Apply per-lung pleural fluid FX (and lung transform only when OrganPhysicsController is inactive)
@@ -589,11 +595,11 @@ export class LivingAnatomyController {
 
     // Restore lungs, heart, ribcage to crisp baseline transforms
     if (this.rightLungMesh) {
-      this.rightLungMesh.scaling.set(1, 1, 1);
+      this.rightLungMesh.scaling.copyFrom(this.rightLungBaseScale);
       this.rightLungMesh.position.copyFrom(this.rightLungBasePos);
     }
     if (this.leftLungMesh) {
-      this.leftLungMesh.scaling.set(1, 1, 1);
+      this.leftLungMesh.scaling.copyFrom(this.leftLungBaseScale);
       this.leftLungMesh.position.copyFrom(this.leftLungBasePos);
     }
     this.organsRig.organGroups.heart.scaling.copyFrom(this.heartBaseScale);

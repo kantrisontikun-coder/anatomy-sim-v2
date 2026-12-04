@@ -77,6 +77,20 @@ export interface ResolvedPhysiologySnapshot {
 }
 
 /**
+ * External procedural vitality offset source (e.g. {@link OrganVitalityController})
+ * that owns physiological rhythms so {@link OrganPhysicsController} layers recoil springs cleanly on top.
+ */
+export interface ExternalVitalitySource {
+  readMeshVitalityOffset(
+    mesh: AbstractMesh,
+    outPos: Vector3,
+    outScale: Vector3,
+    outRot: Vector3
+  ): boolean;
+  getBreathWave(): number;
+}
+
+/**
  * Configuration options for {@link OrganPhysicsController}.
  */
 export interface OrganPhysicsOptions {
@@ -88,6 +102,8 @@ export interface OrganPhysicsOptions {
   includeAuxiliarySoftOrgans?: boolean;
   /** Duration in seconds of ventricular fibrillation before full arrest after fatal heart trauma (default `6.0`). */
   fatalFibrillationDurationSec?: number;
+  /** Optional external vitality controller providing base physiological offsets per mesh. */
+  externalVitality?: ExternalVitalitySource | null;
 }
 
 interface TissuePhysicsProfile {
@@ -604,6 +620,7 @@ export class OrganPhysicsController {
   private readonly worldUnitsPerCm: number;
   private readonly globalMaxDisplacementCm: number;
   private readonly fatalFibrillationDurationSec: number;
+  private readonly externalVitality: ExternalVitalitySource | null;
 
   private readonly state: OrganPhysiologyState = {
     bloodLossMl: 0,
@@ -655,6 +672,9 @@ export class OrganPhysicsController {
   private readonly tmpLinearAccel = new Vector3();
   private readonly tmpAngularAccel = new Vector3();
   private readonly tmpTangential = new Vector3();
+  private readonly tmpVitalityPos = new Vector3();
+  private readonly tmpVitalityScale = new Vector3(1, 1, 1);
+  private readonly tmpVitalityRot = new Vector3();
 
   constructor(
     target: TransformNode | Node | readonly AbstractMesh[],
@@ -680,6 +700,8 @@ export class OrganPhysicsController {
       options.fatalFibrillationDurationSec >= 0
         ? options.fatalFibrillationDurationSec
         : 6.0;
+
+    this.externalVitality = options?.externalVitality ?? null;
 
     const includeAuxiliary = options?.includeAuxiliarySoftOrgans ?? true;
     const candidates = this.collectCandidateMeshes(target);
@@ -1158,6 +1180,23 @@ export class OrganPhysicsController {
 
     const clampedDt = Math.min(dt, MAX_DT_SEC);
 
+    // Sub-step spring integration when dt > 0.025s for rock-solid unconditional stability
+    const subSteps = clampedDt > 0.025 ? 2 : 1;
+    const subDt = clampedDt / subSteps;
+
+    if (this.externalVitality) {
+      this.lastBreathWave = this.upperThoraxSevered ? 0 : this.externalVitality.getBreathWave();
+      for (let i = 0; i < this.entries.length; i++) {
+        const entry = this.entries[i];
+        if (entry.mesh.isDisposed()) continue;
+        if (!entry.mesh.isVisible || this.suspendedMeshes.has(entry.mesh)) continue;
+
+        this.stepOrganSpring(entry, subDt, subSteps);
+        this.applyCombinedTransform(entry, 0, 0, 0, this.lastBreathWave);
+      }
+      return;
+    }
+
     const bloodLossPct = this.computeEffectiveBloodLossPct();
     const { bpm, mode } = this.computeCardiacMetrics(bloodLossPct);
     const rr = this.computeRespiratoryRate(bloodLossPct, mode);
@@ -1217,10 +1256,6 @@ export class OrganPhysicsController {
     // Respiratory cycle wave (0 = end expiration, 1 = peak inspiration); halted when upper thorax is severed
     const breathWave = !this.upperThoraxSevered && rr > 0 ? evaluateRespirationCurve(this.breathPhase01) : 0;
     this.lastBreathWave = breathWave;
-
-    // Sub-step spring integration when dt > 0.025s for rock-solid unconditional stability
-    const subSteps = clampedDt > 0.025 ? 2 : 1;
-    const subDt = clampedDt / subSteps;
 
     for (let i = 0; i < this.entries.length; i++) {
       const entry = this.entries[i];
@@ -1347,118 +1382,136 @@ export class OrganPhysicsController {
 
     const cm = this.worldUnitsPerCm;
 
-    switch (entry.category) {
-      case 'heart': {
-        // Ventricular systolic radial squeeze + slight apical-basal shortening + subtle torsion
-        const radialContract = -0.048 * cardiacSystole;
-        const axialContract = -0.026 * cardiacSystole;
-        physScaleX = 1 + radialContract;
-        physScaleY = 1 + axialContract;
-        physScaleZ = 1 + radialContract * 0.9;
-        physRotY = cardiacTwistRad;
-        physRotZ = -cardiacTwistRad * 0.45;
-        // Slight apical recoil beat impulse
-        physPosZ = 0.08 * cm * cardiacSystole;
-        break;
-      }
-
-      case 'lung_left':
-      case 'lung_right': {
-        const isLeft = entry.category === 'lung_left';
-        const collapse = isLeft ? this.leftCollapseSmooth : this.rightCollapseSmooth;
-        // Excursion diminishes dramatically as pleural air collapses the lung
-        const excursionFactor = 1 - 0.84 * collapse;
-        const expandLateral = 0.036 * breathWave * excursionFactor;
-        const expandVertical = 0.044 * breathWave * excursionFactor;
-        const expandAP = 0.032 * breathWave * excursionFactor;
-
-        // Progressive collapse shrinks volume smoothly down toward ~52% around medial hilum
-        const collapseScale = 1 - 0.46 * collapse;
-        physScaleX = collapseScale * (1 + expandLateral);
-        physScaleY = (1 - 0.34 * collapse) * (1 + expandVertical);
-        physScaleZ = collapseScale * (1 + expandAP);
-
-        // Medial hilum pull on collapse (right lung is +X so pulls toward -X; left lung is -X so pulls toward +X)
-        const medialSign = isLeft ? 1 : -1;
-        physPosX = medialSign * 0.95 * cm * collapse;
-        physPosY = 0.45 * cm * collapse - 0.14 * cm * breathWave * excursionFactor;
-        physPosZ = -0.25 * cm * collapse;
-        break;
-      }
-
-      case 'diaphragm': {
-        // Diaphragm dome descends on inhalation and flattens slightly
-        const avgCollapse = 0.5 * (this.leftCollapseSmooth + this.rightCollapseSmooth);
-        const effBreath = breathWave * (1 - 0.55 * avgCollapse);
-        physPosY = -0.45 * cm * effBreath;
-        physScaleY = 1 - 0.08 * effBreath;
-        physScaleX = 1 + 0.025 * effBreath;
-        physScaleZ = 1 + 0.025 * effBreath;
-        // Unilateral pneumothorax tilts the diaphragm asymmetrically
-        physRotZ = (this.rightCollapseSmooth - this.leftCollapseSmooth) * 0.045;
-        break;
-      }
-
-      case 'liver': {
-        // Subtle downward respiratory piston motion coupled to right hemidiaphragm
-        const rightExcursion = 1 - 0.65 * this.rightCollapseSmooth;
-        physPosY = -0.18 * cm * breathWave * rightExcursion;
-        physRotX = 0.012 * breathWave * rightExcursion;
-        break;
-      }
-
-      case 'stomach': {
-        // Gentle sub-diaphragmatic respiratory motion + slow gastric peristaltic undulation (~3.3/min)
-        const leftExcursion = 1 - 0.65 * this.leftCollapseSmooth;
-        physPosY = -0.14 * cm * breathWave * leftExcursion;
-        if (this.state.peristalsisEnabled) {
-          const t = this.elapsedSec;
-          const pWave = Math.sin(t * 0.35 + entry.phaseSeed);
-          const pHarmonic = Math.sin(t * 0.72 + entry.phaseSeed * 1.7);
-          physScaleX = 1 + 0.018 * pWave;
-          physScaleY = 1 - 0.014 * pWave + 0.008 * pHarmonic;
-          physScaleZ = 1 + 0.016 * pHarmonic;
-          physRotZ = 0.015 * pWave;
+    if (this.externalVitality) {
+      this.externalVitality.readMeshVitalityOffset(
+        entry.mesh,
+        this.tmpVitalityPos,
+        this.tmpVitalityScale,
+        this.tmpVitalityRot
+      );
+      physPosX = this.tmpVitalityPos.x;
+      physPosY = this.tmpVitalityPos.y;
+      physPosZ = this.tmpVitalityPos.z;
+      physScaleX = this.tmpVitalityScale.x;
+      physScaleY = this.tmpVitalityScale.y;
+      physScaleZ = this.tmpVitalityScale.z;
+      physRotX = this.tmpVitalityRot.x;
+      physRotY = this.tmpVitalityRot.y;
+      physRotZ = this.tmpVitalityRot.z;
+    } else {
+      switch (entry.category) {
+        case 'heart': {
+          // Ventricular systolic radial squeeze + slight apical-basal shortening + subtle torsion
+          const radialContract = -0.048 * cardiacSystole;
+          const axialContract = -0.026 * cardiacSystole;
+          physScaleX = 1 + radialContract;
+          physScaleY = 1 + axialContract;
+          physScaleZ = 1 + radialContract * 0.9;
+          physRotY = cardiacTwistRad;
+          physRotZ = -cardiacTwistRad * 0.45;
+          // Slight apical recoil beat impulse
+          physPosZ = 0.08 * cm * cardiacSystole;
+          break;
         }
-        break;
-      }
 
-      case 'intestines': {
-        if (this.state.peristalsisEnabled) {
-          const t = this.elapsedSec;
-          const slowWave = Math.sin(t * 0.58 + entry.phaseSeed);
-          const travelWave = Math.cos(t * 0.96 + entry.phaseSeed * 1.4);
-          physScaleX = 1 + 0.016 * slowWave;
-          physScaleY = 1 - 0.012 * travelWave;
-          physScaleZ = 1 + 0.015 * travelWave;
-          physPosX = 0.05 * cm * slowWave;
-          physPosY = 0.04 * cm * travelWave;
-          physRotY = 0.014 * slowWave;
-          physRotX = 0.01 * travelWave;
+        case 'lung_left':
+        case 'lung_right': {
+          const isLeft = entry.category === 'lung_left';
+          const collapse = isLeft ? this.leftCollapseSmooth : this.rightCollapseSmooth;
+          // Excursion diminishes dramatically as pleural air collapses the lung
+          const excursionFactor = 1 - 0.84 * collapse;
+          const expandLateral = 0.036 * breathWave * excursionFactor;
+          const expandVertical = 0.044 * breathWave * excursionFactor;
+          const expandAP = 0.032 * breathWave * excursionFactor;
+
+          // Progressive collapse shrinks volume smoothly down toward ~52% around medial hilum
+          const collapseScale = 1 - 0.46 * collapse;
+          physScaleX = collapseScale * (1 + expandLateral);
+          physScaleY = (1 - 0.34 * collapse) * (1 + expandVertical);
+          physScaleZ = collapseScale * (1 + expandAP);
+
+          // Medial hilum pull on collapse (right lung is +X so pulls toward -X; left lung is -X so pulls toward +X)
+          const medialSign = isLeft ? 1 : -1;
+          physPosX = medialSign * 0.95 * cm * collapse;
+          physPosY = 0.45 * cm * collapse - 0.14 * cm * breathWave * excursionFactor;
+          physPosZ = -0.25 * cm * collapse;
+          break;
         }
-        break;
-      }
 
-      case 'spleen': {
-        const leftExcursion = 1 - 0.65 * this.leftCollapseSmooth;
-        physPosY = -0.12 * cm * breathWave * leftExcursion;
-        break;
-      }
+        case 'diaphragm': {
+          // Diaphragm dome descends on inhalation and flattens slightly
+          const avgCollapse = 0.5 * (this.leftCollapseSmooth + this.rightCollapseSmooth);
+          const effBreath = breathWave * (1 - 0.55 * avgCollapse);
+          physPosY = -0.45 * cm * effBreath;
+          physScaleY = 1 - 0.08 * effBreath;
+          physScaleX = 1 + 0.025 * effBreath;
+          physScaleZ = 1 + 0.025 * effBreath;
+          // Unilateral pneumothorax tilts the diaphragm asymmetrically
+          physRotZ = (this.rightCollapseSmooth - this.leftCollapseSmooth) * 0.045;
+          break;
+        }
 
-      case 'vessels': {
-        // Subtle arterial radial distension synced to delayed systolic pressure wave
-        const pulseExpand = 0.032 * arterialPulse;
-        physScaleX = 1 + pulseExpand;
-        physScaleZ = 1 + pulseExpand;
-        break;
-      }
+        case 'liver': {
+          // Subtle downward respiratory piston motion coupled to right hemidiaphragm
+          const rightExcursion = 1 - 0.65 * this.rightCollapseSmooth;
+          physPosY = -0.18 * cm * breathWave * rightExcursion;
+          physRotX = 0.012 * breathWave * rightExcursion;
+          break;
+        }
 
-      case 'kidney_left':
-      case 'kidney_right':
-      case 'other': {
-        // Minimal retroperitoneal / visceral respiratory coupling
-        physPosY = -0.06 * cm * breathWave;
-        break;
+        case 'stomach': {
+          // Gentle sub-diaphragmatic respiratory motion + slow gastric peristaltic undulation (~3.3/min)
+          const leftExcursion = 1 - 0.65 * this.leftCollapseSmooth;
+          physPosY = -0.14 * cm * breathWave * leftExcursion;
+          if (this.state.peristalsisEnabled) {
+            const t = this.elapsedSec;
+            const pWave = Math.sin(t * 0.35 + entry.phaseSeed);
+            const pHarmonic = Math.sin(t * 0.72 + entry.phaseSeed * 1.7);
+            physScaleX = 1 + 0.018 * pWave;
+            physScaleY = 1 - 0.014 * pWave + 0.008 * pHarmonic;
+            physScaleZ = 1 + 0.016 * pHarmonic;
+            physRotZ = 0.015 * pWave;
+          }
+          break;
+        }
+
+        case 'intestines': {
+          if (this.state.peristalsisEnabled) {
+            const t = this.elapsedSec;
+            const slowWave = Math.sin(t * 0.58 + entry.phaseSeed);
+            const travelWave = Math.cos(t * 0.96 + entry.phaseSeed * 1.4);
+            physScaleX = 1 + 0.016 * slowWave;
+            physScaleY = 1 - 0.012 * travelWave;
+            physScaleZ = 1 + 0.015 * travelWave;
+            physPosX = 0.05 * cm * slowWave;
+            physPosY = 0.04 * cm * travelWave;
+            physRotY = 0.014 * slowWave;
+            physRotX = 0.01 * travelWave;
+          }
+          break;
+        }
+
+        case 'spleen': {
+          const leftExcursion = 1 - 0.65 * this.leftCollapseSmooth;
+          physPosY = -0.12 * cm * breathWave * leftExcursion;
+          break;
+        }
+
+        case 'vessels': {
+          // Subtle arterial radial distension synced to delayed systolic pressure wave
+          const pulseExpand = 0.032 * arterialPulse;
+          physScaleX = 1 + pulseExpand;
+          physScaleZ = 1 + pulseExpand;
+          break;
+        }
+
+        case 'kidney_left':
+        case 'kidney_right':
+        case 'other': {
+          // Minimal retroperitoneal / visceral respiratory coupling
+          physPosY = -0.06 * cm * breathWave;
+          break;
+        }
       }
     }
 
@@ -1480,11 +1533,19 @@ export class OrganPhysicsController {
 
     // Combine physiological + spring rotations around the organ's own centroid
     const rotDamp = this.xrayVisible ? 1.0 : 0.2;
-    this.tmpDynRot.set(
-      (physRotX + entry.rotDisp.x) * rotDamp,
-      (physRotY + entry.rotDisp.y) * rotDamp,
-      (physRotZ + entry.rotDisp.z) * rotDamp
-    );
+    if (this.externalVitality) {
+      this.tmpDynRot.set(
+        physRotX + entry.rotDisp.x * rotDamp,
+        physRotY + entry.rotDisp.y * rotDamp,
+        physRotZ + entry.rotDisp.z * rotDamp
+      );
+    } else {
+      this.tmpDynRot.set(
+        (physRotX + entry.rotDisp.x) * rotDamp,
+        (physRotY + entry.rotDisp.y) * rotDamp,
+        (physRotZ + entry.rotDisp.z) * rotDamp
+      );
+    }
 
     Quaternion.RotationYawPitchRollToRef(
       this.tmpDynRot.y,
@@ -1496,11 +1557,19 @@ export class OrganPhysicsController {
 
     // Combine physiological + spring linear displacement, respecting strict torso clamp when X-Ray is OFF
     const posDamp = this.xrayVisible ? 1.0 : 0.15;
-    this.tmpDynPos.set(
-      (physPosX + entry.disp.x) * posDamp,
-      (physPosY + entry.disp.y) * posDamp,
-      (physPosZ + entry.disp.z) * posDamp
-    );
+    if (this.externalVitality) {
+      this.tmpDynPos.set(
+        physPosX + entry.disp.x * posDamp,
+        physPosY + entry.disp.y * posDamp,
+        physPosZ + entry.disp.z * posDamp
+      );
+    } else {
+      this.tmpDynPos.set(
+        (physPosX + entry.disp.x) * posDamp,
+        (physPosY + entry.disp.y) * posDamp,
+        (physPosZ + entry.disp.z) * posDamp
+      );
+    }
 
     // Pivot-compensated position so scaling/rotation happen around `localCentroid`, NOT mesh origin (0,0,0)
     this.tmpScaledCentroid.set(

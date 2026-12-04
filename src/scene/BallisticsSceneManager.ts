@@ -28,6 +28,10 @@ import { ImpactRecoilController } from '../impactRecoilController';
 import { CumulativeVitalsSimulator } from '../medical/vitalsSimulator';
 import { type MeleeAudioEngine, meleeAudioEngine } from '../meleeAudioEngine';
 import { OrganPhysicsController } from '../organPhysics';
+import {
+  OrganVitalityController,
+  type PhysiologyState,
+} from '../organVitalityController';
 import { OrificeBleedingEngine } from '../orificeBleedingEngine';
 import { VisceralPhysicsEngine } from '../visceralPhysicsEngine';
 import type {
@@ -57,6 +61,7 @@ import type {
 import { BallisticsEngine } from './ballisticsEngine';
 import { BloodSimulationSystem } from './bloodSystem';
 import { loadCharacterModel, type LoadedCharacter } from './characterLoader';
+import { EMBEDDED_ORGAN_MAP } from './embeddedOrganMapper';
 import { AnatomicalLandmarksRig } from './landmarks';
 import { LivingAnatomyController } from './livingAnatomy';
 import { buildFullBodyOrgansRig, type BuiltOrgansRig } from './organBuilder';
@@ -169,6 +174,7 @@ export class BallisticsSceneManager {
   private ballistics: BallisticsEngine | null = null;
   private bloodSystem: BloodSimulationSystem | null = null;
   private livingAnatomy: LivingAnatomyController | null = null;
+  private organVitality: OrganVitalityController | null = null;
   private organPhysics: OrganPhysicsController | null = null;
   private landmarksRig: AnatomicalLandmarksRig | null = null;
   private weaponRig: WeaponRigController | null = null;
@@ -204,7 +210,23 @@ export class BallisticsSceneManager {
   private rightLungTrauma = false;
   private heartFatalTrauma = false;
   private heartTamponadeLevel = 0;
+  private upperThoraxSevered = false;
   private readonly stabImpulseMap = new Map<string, { point: Vector3; dir: Vector3 }>();
+  private readonly physiologyStateScratch: PhysiologyState = {
+    bloodLossMl: 0,
+    bloodLossPct: 0,
+    heartRateBpm: 72,
+    respiratoryRate: 15,
+    heartPunctured: false,
+    cardiacArrest: false,
+    cardiacTamponade: 0,
+    leftLungPunctured: 0,
+    rightLungPunctured: 0,
+    isDead: false,
+    upperThoraxSevered: false,
+    timeLapseMinutes: 0,
+    paused: false,
+  };
 
   // Pre-allocated scratch vectors for zero per-frame allocations in the render loop
   private readonly prevRigPos = Vector3.Zero();
@@ -539,10 +561,14 @@ export class BallisticsSceneManager {
       this.organsRig,
       this.subjectRig
     );
+    this.organVitality = new OrganVitalityController(this.organsRig, {
+      isEmbeddedAnatomy: this.organsRig.isEmbeddedAnatomy === true,
+    });
     this.organPhysics = new OrganPhysicsController(this.organsRig.organRoot, {
       worldUnitsPerCm: 0.01,
       maxDisplacementCm: this.organsRig.isEmbeddedAnatomy ? 0.45 : 1.1,
       includeAuxiliarySoftOrgans: true,
+      externalVitality: this.organVitality,
     });
     this.landmarksRig = new AnatomicalLandmarksRig(
       this.scene,
@@ -626,9 +652,12 @@ export class BallisticsSceneManager {
             if (s.organId) stabOrganIds.add(s.organId);
             const lower = (s.name + ' ' + s.meshName).toLowerCase();
             if (s.organId === 'lungs' || s.tissueClass === 'lung') {
-              if (lower.includes('left')) stabLeftLung = true;
+              const mappedSide = EMBEDDED_ORGAN_MAP[s.meshName]?.organSide;
+              if (mappedSide === 'left') stabLeftLung = true;
+              else if (mappedSide === 'right') stabRightLung = true;
+              else if (lower.includes('left')) stabLeftLung = true;
               else if (lower.includes('right')) stabRightLung = true;
-              else if (ev.result.entryPoint.x >= 0) stabRightLung = true;
+              else if (ev.result.entryPoint.x >= this.subjectRig.position.x) stabRightLung = true;
               else stabLeftLung = true;
             } else if (s.organId === 'heart') {
               stabHeartHit = true;
@@ -850,6 +879,13 @@ export class BallisticsSceneManager {
 
           // Pause upward breathing drift & spring updates on hidden/severed upper organs immediately
           if (severResult.hiddenOrganMeshes.length > 0 || severResult.zone === 'torso_waist') {
+            if (severResult.zone === 'torso_waist') {
+              this.upperThoraxSevered = true;
+            }
+            this.organVitality?.suspendOrgans(
+              severResult.hiddenOrganMeshes,
+              severResult.zone === 'torso_waist'
+            );
             this.organPhysics?.suspendOrgans(
               severResult.hiddenOrganMeshes,
               severResult.zone === 'torso_waist'
@@ -977,7 +1013,7 @@ export class BallisticsSceneManager {
             if (s.organId === 'lungs' || s.tissueClass === 'lung') {
               if (lower.includes('left')) slashLeftLung = true;
               else if (lower.includes('right')) slashRightLung = true;
-              else if (midPt && midPt.x >= 0) slashRightLung = true;
+              else if (midPt && midPt.x >= this.subjectRig.position.x) slashRightLung = true;
               else slashLeftLung = true;
             } else if (s.organId === 'heart') {
               slashHeartHit = true;
@@ -1176,20 +1212,41 @@ export class BallisticsSceneManager {
   };
 
   private syncOrganPhysicsState(liveVitals: VitalsSnapshot): void {
-    if (!this.organPhysics) return;
+    if (!this.organPhysics && !this.organVitality) return;
     const tProgress = Math.pow(Math.min(1, this.timeLapseMinutes / 30), 0.58);
     const collapseLevel = 0.35 + 0.52 * tProgress;
-    const st = this.organPhysStateScratch;
-    st.bloodLossMl = liveVitals.bloodLossMl;
-    st.bloodLossPct = liveVitals.bloodLossPct;
-    st.heartRateBpm = liveVitals.hrBpm;
-    st.respiratoryRate = liveVitals.rrPerMin;
-    st.heartFatalTrauma = this.heartFatalTrauma;
-    st.cardiacArrest = liveVitals.hrBpm <= 0;
-    st.cardiacTamponade = this.heartTamponadeLevel;
-    st.leftLungPneumothorax = this.leftLungTrauma ? collapseLevel : 0;
-    st.rightLungPneumothorax = this.rightLungTrauma ? collapseLevel : 0;
-    this.organPhysics.setPhysiologyState(st);
+    const vitalityCollapseLevel = 0.68 + 0.24 * tProgress;
+
+    const phys = this.physiologyStateScratch;
+    phys.bloodLossMl = liveVitals.bloodLossMl;
+    phys.bloodLossPct = liveVitals.bloodLossPct;
+    phys.heartRateBpm = liveVitals.totalShotsAccumulated === 0 ? 72 : liveVitals.hrBpm;
+    phys.respiratoryRate = liveVitals.totalShotsAccumulated === 0 ? 15 : liveVitals.rrPerMin;
+    phys.heartPunctured = this.heartFatalTrauma;
+    phys.cardiacArrest = liveVitals.hrBpm <= 0 || this.upperThoraxSevered;
+    phys.cardiacTamponade = this.heartTamponadeLevel;
+    phys.leftLungPunctured = this.leftLungTrauma ? vitalityCollapseLevel : 0;
+    phys.rightLungPunctured = this.rightLungTrauma ? vitalityCollapseLevel : 0;
+    phys.isDead =
+      liveVitals.statusColor === 'black' || liveVitals.hrBpm <= 0 || this.upperThoraxSevered;
+    phys.upperThoraxSevered = this.upperThoraxSevered;
+    phys.timeLapseMinutes = this.timeLapseMinutes;
+    phys.paused = false;
+    this.organVitality?.setPhysiologyState(phys);
+
+    if (this.organPhysics) {
+      const st = this.organPhysStateScratch;
+      st.bloodLossMl = liveVitals.bloodLossMl;
+      st.bloodLossPct = liveVitals.bloodLossPct;
+      st.heartRateBpm = liveVitals.hrBpm;
+      st.respiratoryRate = liveVitals.rrPerMin;
+      st.heartFatalTrauma = this.heartFatalTrauma;
+      st.cardiacArrest = liveVitals.hrBpm <= 0;
+      st.cardiacTamponade = this.heartTamponadeLevel;
+      st.leftLungPneumothorax = this.leftLungTrauma ? collapseLevel : 0;
+      st.rightLungPneumothorax = this.rightLungTrauma ? collapseLevel : 0;
+      this.organPhysics.setPhysiologyState(st);
+    }
   }
 
   startRenderLoop(): void {
@@ -1248,23 +1305,26 @@ export class BallisticsSceneManager {
       this.orificeBleeding?.update(dt, liveVitals);
       this.dismembermentController?.update(physDt);
 
-      if (this.organPhysics) {
-        this.subjectRig.position.subtractToRef(this.prevRigPos, this.scratchRigPosDelta);
-        this.subjectRig.rotation.subtractToRef(this.prevRigRot, this.scratchRigRotDelta);
-        if (
-          this.scratchRigPosDelta.lengthSquared() > 1e-10 ||
-          this.scratchRigRotDelta.lengthSquared() > 1e-10
-        ) {
-          this.organPhysics.applyModelMotion(
-            this.scratchRigPosDelta,
-            this.scratchRigRotDelta,
-            physDt
-          );
-        }
-        this.prevRigPos.copyFrom(this.subjectRig.position);
-        this.prevRigRot.copyFrom(this.subjectRig.rotation);
+      if (this.organPhysics || this.organVitality) {
         this.syncOrganPhysicsState(liveVitals);
-        this.organPhysics.update(physDt);
+        this.organVitality?.update(physDt);
+        if (this.organPhysics) {
+          this.subjectRig.position.subtractToRef(this.prevRigPos, this.scratchRigPosDelta);
+          this.subjectRig.rotation.subtractToRef(this.prevRigRot, this.scratchRigRotDelta);
+          if (
+            this.scratchRigPosDelta.lengthSquared() > 1e-10 ||
+            this.scratchRigRotDelta.lengthSquared() > 1e-10
+          ) {
+            this.organPhysics.applyModelMotion(
+              this.scratchRigPosDelta,
+              this.scratchRigRotDelta,
+              physDt
+            );
+          }
+          this.prevRigPos.copyFrom(this.subjectRig.position);
+          this.prevRigRot.copyFrom(this.subjectRig.rotation);
+          this.organPhysics.update(physDt);
+        }
       }
       this.visceralPhysics?.update(physDt);
 
@@ -1272,7 +1332,7 @@ export class BallisticsSceneManager {
         const { recommendedSkinPallor } = this.livingAnatomy.update(
           dt,
           liveVitals,
-          this.organPhysics !== null
+          this.organVitality !== null || this.organPhysics !== null
         );
         if (this.bloodSystem?.hasBoundSkinMaterials()) {
           this.bloodSystem.updateSkinPallor(liveVitals);
@@ -1448,7 +1508,7 @@ export class BallisticsSceneManager {
       for (const oh of proj.organHits) {
         if (oh.hitType !== 'direct' && oh.hitType !== 'fragment') continue;
         if (oh.organId === 'lungs') {
-          if (oh.entryPoint.x >= 0) this.rightLungTrauma = true;
+          if (oh.entryPoint.x >= this.subjectRig.position.x) this.rightLungTrauma = true;
           else this.leftLungTrauma = true;
         } else if (oh.organId === 'heart') {
           this.heartFatalTrauma = true;
@@ -1540,15 +1600,16 @@ export class BallisticsSceneManager {
     const liveVitals = this.vitals.computeAtContinuousMinutes(this.timeLapseMinutes);
     this.bloodSystem?.update(0.5, liveVitals);
     this.orificeBleeding?.update(0.5, liveVitals, true);
-    if (this.organPhysics) {
+    if (this.organPhysics || this.organVitality) {
       this.syncOrganPhysicsState(liveVitals);
-      this.organPhysics.update(0.016);
+      this.organVitality?.update(0.016);
+      this.organPhysics?.update(0.016);
     }
     if (this.livingAnatomy) {
       const { recommendedSkinPallor } = this.livingAnatomy.update(
         0.016,
         liveVitals,
-        this.organPhysics !== null
+        this.organVitality !== null || this.organPhysics !== null
       );
       if (this.bloodSystem?.hasBoundSkinMaterials()) {
         this.bloodSystem.updateSkinPallor(liveVitals);
@@ -1756,6 +1817,7 @@ export class BallisticsSceneManager {
     this.rightLungTrauma = false;
     this.heartFatalTrauma = false;
     this.heartTamponadeLevel = 0;
+    this.upperThoraxSevered = false;
     this.stabImpulseMap.clear();
     this.traumaRegistry.resetAll();
     this.ballistics?.clearAllShots();
@@ -1766,6 +1828,7 @@ export class BallisticsSceneManager {
     this.visceralPhysics?.reset();
     this.bloodSystem?.clearAll();
     this.livingAnatomy?.reset();
+    this.organVitality?.reset();
     this.organPhysics?.reset();
     this.character?.setSkinPallor(0);
     this.impactRecoil.reset();
@@ -1840,6 +1903,7 @@ export class BallisticsSceneManager {
     this.ballistics?.setXRayMode(st.enabled);
     this.organsRig?.setXRayVisible(st.enabled);
     this.livingAnatomy?.setXRayVisible(st.enabled);
+    this.organVitality?.setXRayVisible(st.enabled);
     this.organPhysics?.setXRayVisible(st.enabled);
     this.stabController?.setXRayState(st.enabled, st.opacity);
     this.slashController?.setXRayMode(st.enabled);
@@ -1937,6 +2001,8 @@ export class BallisticsSceneManager {
     }
     if (!this.organsRig) return;
 
+    this.organVitality?.restoreRestTransforms();
+
     if (!this.organsRig.isEmbeddedAnatomy) {
       const { position, rotation, scale } = this.calibration.organRoot;
       this.organsRig.organRoot.position.set(position.x, position.y, position.z);
@@ -1961,6 +2027,7 @@ export class BallisticsSceneManager {
     );
     this.livingAnatomy?.syncBasePositionsFromCalibration();
     this.organPhysics?.recaptureRestTransforms();
+    this.organVitality?.recaptureRestTransforms();
   }
 
   resetCalibration(): CalibrationConfig {
@@ -2010,6 +2077,8 @@ export class BallisticsSceneManager {
     this.traumaRegistry.resetAll();
     this.organPhysics?.dispose();
     this.organPhysics = null;
+    this.organVitality?.dispose();
+    this.organVitality = null;
     this.stabController?.dispose();
     this.stabController = null;
     this.slashController?.dispose();
