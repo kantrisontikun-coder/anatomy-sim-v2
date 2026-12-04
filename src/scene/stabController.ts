@@ -1313,10 +1313,11 @@ export class StabController {
           hitType: s.isBoneStopImpact ? 'shockwave' : 'direct',
         });
       }
+      const lowerName = s.name.toLowerCase();
       const lowerMesh = s.meshName.toLowerCase();
       if (s.organId === 'lungs' || s.tissueClass === 'lung') {
-        if (lowerMesh.includes('left')) organKeySet.add('lung_left');
-        else if (lowerMesh.includes('right')) organKeySet.add('lung_right');
+        if (lowerName.includes('left') || lowerMesh.includes('left')) organKeySet.add('lung_left');
+        else if (lowerName.includes('right') || lowerMesh.includes('right')) organKeySet.add('lung_right');
         else organKeySet.add(result.entryPoint.x >= 0 ? 'lung_right' : 'lung_left');
       } else if (s.organId === 'aorta' || s.tissueClass === 'vessel') {
         vesselSet.add(s.organId ?? 'aorta');
@@ -1340,6 +1341,20 @@ export class StabController {
       if (boneSet.size === 0) boneSet.add('ribcage');
     }
 
+    const entryY = result.entryPoint.y;
+    const entryZone =
+      entryY >= 1.4
+        ? 'head'
+        : entryY >= 1.28
+          ? 'neck'
+          : entryY >= 1.05
+            ? 'thorax'
+            : entryY >= 0.82
+              ? 'abdomen'
+              : entryY >= 0.72
+                ? 'pelvis'
+                : 'limb';
+
     this.traumaRegistry?.registerWound({
       id: woundId,
       sequenceNumber: slot.sequenceNumber,
@@ -1358,6 +1373,7 @@ export class StabController {
       isPerforating: result.isPerforating,
       isEmbedded: !immediateWithdraw,
       withdrawn: immediateWithdraw,
+      entryZone,
       damagedOrganKeys: Array.from(organKeySet),
       damagedVessels: Array.from(vesselSet),
       damagedBones: Array.from(boneSet),

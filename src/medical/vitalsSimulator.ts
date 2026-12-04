@@ -69,6 +69,25 @@ export interface CumulativeWoundCounts {
   readonly embeddedBlades: number;
 }
 
+const ORGAN_ACUTE_BURST_ML: Record<OrganId, number> = {
+  aorta: 520,
+  heart: 520,
+  liver: 380,
+  spleen: 380,
+  lungs: 320,
+  kidneys: 320,
+  brain: 320,
+  stomach: 260,
+  esophagus: 260,
+  pancreas: 260,
+  duodenum: 260,
+  smallIntestine: 260,
+  largeIntestine: 260,
+  gallbladder: 260,
+  spine: 120,
+  ribcage: 120,
+};
+
 /**
  * Cumulative ATLS Hemorrhagic Shock & Physiological Vitals Simulator.
  * Accumulates injuries across Firearm, Stab (with Tamponade effect), and Slash modes
@@ -106,6 +125,8 @@ export class CumulativeVitalsSimulator {
   private addOrganPhysiology(organId: OrganId, typeMult: number): void {
     if (organId === 'lungs') {
       this.pulmonaryImpairment = Math.min(1, this.pulmonaryImpairment + 0.42 * typeMult);
+    } else if (organId === 'esophagus') {
+      this.pulmonaryImpairment = Math.min(1, this.pulmonaryImpairment + 0.16 * typeMult);
     } else if (organId === 'ribcage') {
       this.pulmonaryImpairment = Math.min(1, this.pulmonaryImpairment + 0.14 * typeMult);
     } else if (organId === 'brain') {
@@ -180,6 +201,7 @@ export class CumulativeVitalsSimulator {
     const bladeWidthFactor = Math.max(0.55, Math.min(1.45, 0.65 + report.entrySlitWidthCm * 0.18));
     const perfMult = report.woundType === 'Perforating' ? 1.35 : 1.0;
     let baseRate = 0;
+    let acuteOrganBurstMl = 0;
 
     const hitOrgans = new Set<OrganId>();
     for (const s of report.penetratedStructures) {
@@ -188,25 +210,34 @@ export class CumulativeVitalsSimulator {
       }
     }
 
+    const effectiveInitialMult = isEmbedded
+      ? STAB_TAMPONADE_BLEED_FACTOR
+      : STAB_WITHDRAWN_BLEED_FACTOR;
+
     if (hitOrgans.size > 0) {
+      const depthFactor = Math.max(0.85, Math.min(1.65, report.actualDepthCm / 10));
       for (const organId of hitOrgans) {
         const prevCount = this.organHitCounts.get(organId) ?? 0;
         this.organHitCounts.set(organId, prevCount + 1);
         const repeatMult = prevCount === 0 ? 1.0 : Math.pow(0.6, prevCount);
-        baseRate += ORGAN_BLEED_RATE_ML_MIN[organId] * 0.85 * bladeWidthFactor * perfMult * repeatMult;
+        baseRate +=
+          ORGAN_BLEED_RATE_ML_MIN[organId] *
+          0.85 *
+          bladeWidthFactor *
+          perfMult *
+          depthFactor *
+          repeatMult;
+        acuteOrganBurstMl += ORGAN_ACUTE_BURST_ML[organId] * repeatMult;
         this.addOrganPhysiology(organId, 0.9);
       }
+      acuteOrganBurstMl = Math.min(1400, acuteOrganBurstMl);
+      this.immediateBurstLossMl += Math.max(baseRate * 0.38, acuteOrganBurstMl) * effectiveInitialMult;
     } else {
       // Soft-tissue stab scaled by depth & width
       const depthFactor = Math.max(0.35, Math.min(2.2, report.actualDepthCm / 8));
       baseRate = (38 + depthFactor * 48) * bladeWidthFactor * perfMult;
+      this.immediateBurstLossMl += baseRate * 0.18 * effectiveInitialMult;
     }
-
-    // Immediate puncture blood loss: 1.0x while embedded (tamponade), 2.0x when withdrawn immediately
-    const effectiveInitialMult = isEmbedded
-      ? STAB_TAMPONADE_BLEED_FACTOR
-      : STAB_WITHDRAWN_BLEED_FACTOR;
-    this.immediateBurstLossMl += baseRate * 0.18 * effectiveInitialMult;
 
     this.stabEntries.set(woundId, {
       woundId,
@@ -253,7 +284,9 @@ export class CumulativeVitalsSimulator {
     }
 
     let slashRate = 0;
+    let acuteOrganBurstMl = 0;
     if (hitOrgans.size > 0) {
+      const burstScale = Math.min(1.2, depthFactor);
       for (const organId of hitOrgans) {
         const prevCount = this.organHitCounts.get(organId) ?? 0;
         this.organHitCounts.set(organId, prevCount + 1);
@@ -261,22 +294,37 @@ export class CumulativeVitalsSimulator {
         const organMult =
           organId === 'heart' || organId === 'aorta' ? 0.95 : 0.72 * Math.min(1.35, depthFactor);
         slashRate += ORGAN_BLEED_RATE_ML_MIN[organId] * organMult * chopMult * repeatMult;
+        acuteOrganBurstMl += ORGAN_ACUTE_BURST_ML[organId] * burstScale * repeatMult;
         this.addOrganPhysiology(organId, organId === 'heart' || organId === 'aorta' ? 0.95 : 0.75);
       }
+      acuteOrganBurstMl = Math.min(1400, acuteOrganBurstMl);
     }
 
     // Incised / chop skin & muscular vascular bed contribution
     const muscularBleed = (34 + 52 * lengthFactor * depthFactor) * chopMult;
     const totalAddedRate = slashRate + muscularBleed;
     this.nonStabBleedRateMlPerMin += totalAddedRate;
-    this.immediateBurstLossMl += totalAddedRate * 0.2;
+    this.immediateBurstLossMl +=
+      hitOrgans.size > 0
+        ? Math.max(totalAddedRate * 0.2, acuteOrganBurstMl + muscularBleed * 0.2)
+        : totalAddedRate * 0.2;
   }
 
   /**
    * Records a complete biomechanical dismemberment (limb amputation, decapitation, or torso bisection)
    * driving immediate Class III–IV hemorrhagic shock or instant fatal cardiac/aortic arrest.
    */
-  recordDismemberment(zone: 'left_arm' | 'right_arm' | 'left_leg' | 'right_leg' | 'torso_waist' | 'neck_head'): void {
+  recordDismemberment(
+    zone: 'left_arm' | 'right_arm' | 'left_leg' | 'right_leg' | 'torso_waist' | 'neck_head',
+    severedOrganIds?: readonly OrganId[]
+  ): void {
+    if (severedOrganIds && severedOrganIds.length > 0) {
+      for (const organId of severedOrganIds) {
+        const prevCount = this.organHitCounts.get(organId) ?? 0;
+        this.organHitCounts.set(organId, prevCount + 1);
+        this.addOrganPhysiology(organId, 1.0);
+      }
+    }
     if (zone === 'torso_waist') {
       this.nonStabBleedRateMlPerMin += 2400;
       this.immediateBurstLossMl += 2850;

@@ -1835,7 +1835,7 @@ export class OrificeBleedingEngine {
       if (region === 'neck') earliestDepthRatio = Math.min(earliestDepthRatio, 0.15);
     }
 
-    // 3. Upper GI (Esophagus / Stomach / Duodenum) -> Venous Hematemesis
+    // 3. Upper GI / Deep Abdominal Viscera -> Venous Hematemesis (mouth bleeding)
     if (hitOrgans.has('esophagus') || hitOrgans.has('stomach') || hitOrgans.has('duodenum')) {
       const base = Math.min(1, 0.82 * severityScale);
       addOrificeContrib(contributions, 'mouth_center', base * 0.86, 'venous_gi');
@@ -1843,10 +1843,38 @@ export class OrificeBleedingEngine {
       addOrificeContrib(contributions, 'mouth_right', base * 0.78, 'venous_gi');
       syndromeSet.add('hematemesis');
     } else if (hitOrgans.has('liver') || hitOrgans.has('spleen')) {
-      const base = Math.min(0.60, 0.48 * severityScale);
-      addOrificeContrib(contributions, 'mouth_left', base * leftBias, 'venous_gi');
-      addOrificeContrib(contributions, 'mouth_right', base * rightBias, 'venous_gi');
+      const base = Math.min(0.84, 0.68 * severityScale);
+      addOrificeContrib(contributions, 'mouth_center', base * 0.80, 'venous_gi');
+      addOrificeContrib(contributions, 'mouth_left', base * 0.76 * leftBias, 'venous_gi');
+      addOrificeContrib(contributions, 'mouth_right', base * 0.76 * rightBias, 'venous_gi');
       syndromeSet.add('hematemesis');
+    } else if (
+      result.actualDepthCm >= 5.5 &&
+      (hitOrgans.has('pancreas') ||
+        hitOrgans.has('gallbladder') ||
+        hitOrgans.has('smallIntestine') ||
+        hitOrgans.has('largeIntestine'))
+    ) {
+      const base = Math.min(0.76, 0.60 * severityScale);
+      addOrificeContrib(contributions, 'mouth_center', base * 0.74, 'venous_gi');
+      addOrificeContrib(contributions, 'mouth_left', base * 0.70 * leftBias, 'venous_gi');
+      addOrificeContrib(contributions, 'mouth_right', base * 0.70 * rightBias, 'venous_gi');
+      syndromeSet.add('hematemesis');
+    }
+
+    // 4. Deep thoracic torso stab (ribcage / thoracic wall >= 6 cm without direct lung mesh hit) -> Hemoptysis
+    if (
+      (hitOrgans.has('ribcage') || (region === 'torso' && result.entryPoint.y >= 1.05)) &&
+      result.actualDepthCm >= 6.0 &&
+      !hitOrgans.has('lungs') &&
+      !hitOrgans.has('heart') &&
+      !hitOrgans.has('aorta')
+    ) {
+      const base = Math.min(0.72, 0.58 * severityScale);
+      addOrificeContrib(contributions, 'mouth_center', base * 0.82, 'frothy');
+      addOrificeContrib(contributions, 'mouth_left', base * 0.72 * leftBias, 'frothy');
+      addOrificeContrib(contributions, 'mouth_right', base * 0.72 * rightBias, 'frothy');
+      syndromeSet.add('hemoptysis');
     }
 
     if (Object.keys(contributions).length === 0) {
@@ -1984,7 +2012,7 @@ export class OrificeBleedingEngine {
       syndromeSet.add('hemoptysis');
     }
 
-    // 3. Deep Upper-GI Slash (Esophagus / Stomach / Duodenum / Massive Liver-Spleen) -> Hematemesis
+    // 3. Deep Upper-GI / Abdominal Viscera Slash -> Hematemesis (mouth bleeding)
     if (hitOrgans.has('esophagus') || hitOrgans.has('stomach') || hitOrgans.has('duodenum')) {
       const base = Math.min(1, 0.84 * severityScale);
       addOrificeContrib(contributions, 'mouth_center', base * 0.86, 'venous_gi');
@@ -1992,9 +2020,22 @@ export class OrificeBleedingEngine {
       addOrificeContrib(contributions, 'mouth_right', base * 0.78, 'venous_gi');
       syndromeSet.add('hematemesis');
     } else if ((hitOrgans.has('liver') || hitOrgans.has('spleen')) && result.maxDepthCm >= 3.0) {
-      const base = Math.min(0.62, 0.50 * severityScale);
-      addOrificeContrib(contributions, 'mouth_left', base * leftBias, 'venous_gi');
-      addOrificeContrib(contributions, 'mouth_right', base * rightBias, 'venous_gi');
+      const base = Math.min(0.84, 0.70 * severityScale);
+      addOrificeContrib(contributions, 'mouth_center', base * 0.80, 'venous_gi');
+      addOrificeContrib(contributions, 'mouth_left', base * 0.76 * leftBias, 'venous_gi');
+      addOrificeContrib(contributions, 'mouth_right', base * 0.76 * rightBias, 'venous_gi');
+      syndromeSet.add('hematemesis');
+    } else if (
+      result.maxDepthCm >= 3.5 &&
+      (hitOrgans.has('pancreas') ||
+        hitOrgans.has('gallbladder') ||
+        hitOrgans.has('smallIntestine') ||
+        hitOrgans.has('largeIntestine'))
+    ) {
+      const base = Math.min(0.76, 0.62 * severityScale);
+      addOrificeContrib(contributions, 'mouth_center', base * 0.74, 'venous_gi');
+      addOrificeContrib(contributions, 'mouth_left', base * 0.70 * leftBias, 'venous_gi');
+      addOrificeContrib(contributions, 'mouth_right', base * 0.70 * rightBias, 'venous_gi');
       syndromeSet.add('hematemesis');
     }
 
@@ -2042,7 +2083,8 @@ export class OrificeBleedingEngine {
   recordDismemberment(
     zone: SeverableZoneId,
     severedNode?: TransformNode | null,
-    woundId?: string
+    woundId?: string,
+    severedOrganIds?: readonly OrganId[]
   ): void {
     if (zone !== 'neck_head' && zone !== 'torso_waist') return;
 
@@ -2067,6 +2109,8 @@ export class OrificeBleedingEngine {
       this.attachedSeverZone = null;
     }
 
+    const severOrgans = new Set<OrganId>(severedOrganIds ?? []);
+
     if (zone === 'torso_waist' && this.attachedSeveredNode) {
       // Trigger severe Hemoptysis + Hematemesis (mouth) + Epistaxis (nose) automatically on bisection
       this.finalizePreviousEventsInMode('slash');
@@ -2081,6 +2125,23 @@ export class OrificeBleedingEngine {
       addOrificeContrib(contributions, 'nostril_left', 0.86, 'arterial');
       addOrificeContrib(contributions, 'nostril_right', 0.86, 'arterial');
 
+      const syndromes = new Set<OrificeSyndromeId>(['hemoptysis', 'hematemesis', 'epistaxis']);
+      if (severOrgans.has('lungs') || severOrgans.has('esophagus')) {
+        addOrificeContrib(contributions, 'mouth_center', 1.0, 'frothy');
+        syndromes.add('hemoptysis');
+      }
+      if (
+        severOrgans.has('stomach') ||
+        severOrgans.has('liver') ||
+        severOrgans.has('spleen') ||
+        severOrgans.has('smallIntestine') ||
+        severOrgans.has('largeIntestine')
+      ) {
+        addOrificeContrib(contributions, 'mouth_left', 0.96, 'venous_gi');
+        addOrificeContrib(contributions, 'mouth_right', 0.96, 'venous_gi');
+        syndromes.add('hematemesis');
+      }
+
       const evId = woundId ?? `torso_bisection_orifice_${++this.eventSeq}`;
       this.bisectionEventId = evId;
 
@@ -2094,16 +2155,30 @@ export class OrificeBleedingEngine {
         withdrawalSurgeRemainingSec: 0,
         liveGrowthProgress: 0.68,
         contributions,
-        syndromes: ['hemoptysis', 'hematemesis', 'epistaxis'],
+        syndromes: Array.from(syndromes),
         pendingBurst: null,
       });
-    } else if (zone === 'neck_head' && this.attachedSeveredNode && this.events.length === 0) {
-      // Modest dark oral/nasal ooze on severed head if no prior facial bleeding existed
+    } else if (zone === 'neck_head' && this.attachedSeveredNode && (this.events.length === 0 || severOrgans.size > 0)) {
+      // Oral/nasal bleeding on severed head reinforced by severed real 3D organs
       const contributions: Partial<Record<FacialOrificeId, OrificeContribution>> = {};
-      addOrificeContrib(contributions, 'mouth_left', 0.72, 'arterial');
-      addOrificeContrib(contributions, 'mouth_right', 0.72, 'arterial');
-      addOrificeContrib(contributions, 'nostril_left', 0.58, 'arterial');
-      addOrificeContrib(contributions, 'nostril_right', 0.58, 'arterial');
+      addOrificeContrib(contributions, 'mouth_center', 0.84, 'frothy');
+      addOrificeContrib(contributions, 'mouth_left', 0.78, 'arterial');
+      addOrificeContrib(contributions, 'mouth_right', 0.78, 'arterial');
+      addOrificeContrib(contributions, 'nostril_left', 0.68, 'arterial');
+      addOrificeContrib(contributions, 'nostril_right', 0.68, 'arterial');
+
+      const syndromes = new Set<OrificeSyndromeId>(['epistaxis', 'hemoptysis']);
+      if (severOrgans.has('brain')) {
+        addOrificeContrib(contributions, 'ear_left', 0.78, 'arterial');
+        addOrificeContrib(contributions, 'ear_right', 0.78, 'arterial');
+        addOrificeContrib(contributions, 'eye_left', 0.56, 'arterial');
+        addOrificeContrib(contributions, 'eye_right', 0.56, 'arterial');
+        syndromes.add('otorrhagia');
+        syndromes.add('hemolacria');
+      }
+      if (severOrgans.has('esophagus')) {
+        syndromes.add('hematemesis');
+      }
 
       const evId = woundId ?? `neck_sever_orifice_${++this.eventSeq}`;
       this.bisectionEventId = evId;
@@ -2117,7 +2192,7 @@ export class OrificeBleedingEngine {
         withdrawalSurgeRemainingSec: 0,
         liveGrowthProgress: 0.58,
         contributions,
-        syndromes: ['epistaxis', 'hemoptysis'],
+        syndromes: Array.from(syndromes),
         pendingBurst: null,
       });
     }

@@ -53,6 +53,7 @@ const TENDON_NODES = 6;
 const ARTERIAL_ARC_NODES = 12;
 
 const COLLIDER_CLEARANCE_MARGIN = 0.035; // Clears belt, shorts, and outer skin with ZERO clipping
+const ENABLE_LEGACY_MELEE_VISCERAL_PROPS: boolean = false;
 
 // Thai forensic findings (deduplicated into CumulativeTraumaAnalyzer)
 const FINDING_TORSO_BISECTION_TH =
@@ -990,6 +991,8 @@ export class VisceralPhysicsEngine {
    * Always queries actual live stump position/normal from `dismembermentController`.
    */
   public handleDismemberment(trigger: VisceralDismembermentTrigger): void {
+    // Disabled V1 fake procedural organ tubes/ribbons; Sever uses real clipped 3D organMeshes.
+    if (!ENABLE_LEGACY_MELEE_VISCERAL_PROPS) return;
     if (this.disposed) return;
     this.commitLatestToFinal();
 
@@ -1038,6 +1041,8 @@ export class VisceralPhysicsEngine {
    * 7 (Deep Neck Slash), and 8 (Deep Cranial Slash). Non-severing slashes only.
    */
   public handleSlash(trigger: VisceralSlashTrigger): void {
+    // Disabled V1 fake procedural organ tubes/ribbons on slash.
+    if (!ENABLE_LEGACY_MELEE_VISCERAL_PROPS) return;
     if (this.disposed) return;
     this.commitLatestToFinal();
 
@@ -1136,6 +1141,8 @@ export class VisceralPhysicsEngine {
    * While embedded (`isEmbedded === true`), spawns NOTHING and records wound for later manual withdraw.
    */
   public handleStabPuncture(trigger: VisceralStabTrigger): void {
+    // Disabled V1 protruding pale-yellow omentum loop on stab; use flush slit + dark blood.
+    if (!ENABLE_LEGACY_MELEE_VISCERAL_PROPS) return;
     if (this.disposed) return;
     this.commitLatestToFinal();
 
@@ -1190,6 +1197,8 @@ export class VisceralPhysicsEngine {
    * Plays baked `0 -> 1` omentum protrusion smoothly over `0.7s` in `update(dt)`.
    */
   public handleStabManualWithdraw(woundId: string): void {
+    // Disabled V1 protruding pale-yellow omentum loop on stab withdrawal.
+    if (!ENABLE_LEGACY_MELEE_VISCERAL_PROPS) return;
     if (this.disposed) return;
     const pending = this.pendingAbdominalStabs.get(woundId);
     if (!pending || pending.spawned) return;

@@ -138,6 +138,7 @@ interface MeshMetaLike {
   organSide?: 'left' | 'right';
   isOrgan?: boolean;
   isSkeleton?: boolean;
+  isCompositeCranialThoracic?: boolean;
   isCharacterBody?: boolean;
   isSlashVisual?: boolean;
   isStabVisual?: boolean;
@@ -161,7 +162,9 @@ function round2(n: number): number {
 function classifySlashTissue(mesh: AbstractMesh, hitWorldY?: number): TissueInfo {
   const meta = readMeta(mesh);
   const low = mesh.name.toLowerCase();
-  const resolvedId = resolveOrganIdAtWorldPoint(mesh, hitWorldY) ?? meta.organId;
+  const resolvedId = meta.isCompositeCranialThoracic
+    ? resolveOrganIdAtWorldPoint(mesh, hitWorldY)
+    : (resolveOrganIdAtWorldPoint(mesh, hitWorldY) ?? meta.organId);
 
   if (resolvedId && ORGAN_MEDICAL_DATA[resolvedId]) {
     const id = resolvedId;
@@ -373,6 +376,10 @@ function collectStepIntervals(
   const firstHitYByMesh = new Map<AbstractMesh, number>();
   for (const h of fwdHits) {
     if (!h.hit || !h.pickedMesh || !Number.isFinite(h.distance)) continue;
+    const meta = readMeta(h.pickedMesh);
+    if (meta.isCompositeCranialThoracic && resolveOrganIdAtWorldPoint(h.pickedMesh, h.pickedPoint?.y) === null) {
+      continue;
+    }
     const depthCm = Math.max(0, h.distance * SLASH_WORLD_TO_CM - SURFACE_EPSILON_CM);
     if (depthCm > maxProbeCm) continue;
     const arr = forwardByMesh.get(h.pickedMesh) ?? [];
@@ -617,18 +624,25 @@ export function simulateSlash(input: SlashSimulationInput): SlashSimulationResul
   const organMeshSet = new Set<AbstractMesh>();
   if (organsRig) {
     organsRig.organRoot.computeWorldMatrix(true);
-    for (const m of organsRig.allOrganMeshes) {
-      m.computeWorldMatrix(true);
-      m.refreshBoundingInfo(false, false);
-      organMeshSet.add(m);
+    for (const meshes of Object.values(organsRig.organMeshes)) {
+      for (const m of meshes) {
+        if (!m || m.isDisposed()) continue;
+        m.computeWorldMatrix(true);
+        m.refreshBoundingInfo(false, false);
+        organMeshSet.add(m);
+      }
     }
   }
 
-  // Includes organBuilder.ts anatomical meshes EVEN WHEN isVisible === false (X-Ray OFF)
+  // Includes real 3D organMeshes EVEN WHEN layerMask hides them from camera (X-Ray OFF)
   const organPredicate = (mesh: AbstractMesh): boolean => {
-    if (mesh.getTotalVertices() <= 0) return false;
+    if (!mesh.isEnabled() || mesh.getTotalVertices() <= 0) return false;
     const meta = readMeta(mesh);
-    return !meta.isSlashVisual && !meta.isStabVisual && (Boolean(meta.isOrgan) || organMeshSet.has(mesh));
+    if (meta.isSlashVisual || meta.isStabVisual) return false;
+    if (organMeshSet.size > 0) {
+      return organMeshSet.has(mesh);
+    }
+    return Boolean(meta.isOrgan);
   };
   const bodyExitPredicate = (mesh: AbstractMesh): boolean => {
     if (mesh.getTotalVertices() <= 0 || !mesh.isVisible) return false;

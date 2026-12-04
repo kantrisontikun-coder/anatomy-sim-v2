@@ -750,6 +750,22 @@ export function analyzeCumulativeTrauma(
     !isCardiacArrest &&
     ((hasHeart && bloodLossPct >= 35) || (bloodLossPct >= 46 && bloodLossPct < 52));
 
+  const hasVisceralOrganTrauma =
+    hasBrain ||
+    hasHeart ||
+    hasMajorVessels ||
+    hasAnyLung ||
+    hasLiver ||
+    hasSpleen ||
+    hasStomach ||
+    hasIntestines ||
+    hasKidneys ||
+    hasSpine ||
+    allOrgans.has('esophagus') ||
+    allOrgans.has('pancreas') ||
+    allOrgans.has('gallbladder') ||
+    hasEmbeddedBlade;
+
   // 1. ATLS Shock Class
   let shockClass: ShockClassCode;
   let shockClassLabelTh: string;
@@ -767,6 +783,9 @@ export function analyzeCumulativeTrauma(
   } else if (bloodLossPct >= 5) {
     shockClass = 'class_1';
     shockClassLabelTh = 'ช็อกจากการเสียเลือดระดับ 1 (ATLS Class I — ระยะชดเชย)';
+  } else if (hasVisceralOrganTrauma) {
+    shockClass = 'class_1';
+    shockClassLabelTh = 'ช็อกจากการเสียเลือดระดับ 1 (ATLS Class I — บาดเจ็บอวัยวะภายใน)';
   } else {
     shockClass = 'normal';
     shockClassLabelTh = 'ปกติ (การเสียเลือดน้อยกว่า 5%)';
@@ -1319,9 +1338,16 @@ export function analyzeCumulativeTrauma(
   } else if (
     shockClass === 'class_3' ||
     shockClass === 'class_4' ||
+    bloodLossPct >= 20 ||
     hasHeart ||
     hasMajorVessels ||
     hasBilateralLungs ||
+    hasLiver ||
+    hasSpleen ||
+    (hasAnyLung && deepestTrackCm >= 6) ||
+    ((hasStomach || hasIntestines) && deepestTrackCm >= 8) ||
+    (perforatingCount > 0 && allOrgans.size > 0) ||
+    allOrgans.size >= 2 ||
     (hasAnyLung && (hasLiver || hasSpleen))
   ) {
     severityTier = 'critical';

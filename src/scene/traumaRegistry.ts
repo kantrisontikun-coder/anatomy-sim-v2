@@ -127,6 +127,46 @@ export class TraumaRegistry {
     return true;
   }
 
+  /** Appends newly severed real 3D organs onto an existing committed slash/sever wound entry. */
+  appendWoundOrganDamage(woundId: string, organIds: readonly OrganId[]): void {
+    if (organIds.length === 0) return;
+    const idx = this.entries.findIndex((e) => e.id === woundId);
+    if (idx < 0) return;
+
+    const entry = this.entries[idx];
+    const nextOrgans: CommittedOrganDamage[] = [...entry.damagedOrgans];
+    const existingOrganSet = new Set(nextOrgans.map((o) => o.organId));
+    const organKeySet = new Set<string>(entry.damagedOrganKeys ?? []);
+    const vesselSet = new Set<string>(entry.damagedVessels ?? []);
+    const boneSet = new Set<string>(entry.damagedBones ?? []);
+
+    for (const organId of organIds) {
+      if (!existingOrganSet.has(organId)) {
+        existingOrganSet.add(organId);
+        nextOrgans.push({ organId, hitType: 'direct' });
+      }
+      if (VESSEL_ORGAN_IDS.has(organId)) {
+        vesselSet.add(organId);
+      } else if (BONE_ORGAN_IDS.has(organId)) {
+        boneSet.add(organId);
+      } else if (organId === 'lungs') {
+        if (!organKeySet.has('lung_left') && !organKeySet.has('lung_right')) {
+          organKeySet.add('lungs');
+        }
+      } else {
+        organKeySet.add(organId);
+      }
+    }
+
+    this.entries[idx] = {
+      ...entry,
+      damagedOrgans: nextOrgans,
+      damagedOrganKeys: Array.from(organKeySet),
+      damagedVessels: Array.from(vesselSet),
+      damagedBones: Array.from(boneSet),
+    };
+  }
+
   /** Adapts all committed wounds across Firearm, Stab, and Slash into CumulativeWoundInput[] */
   toCumulativeWoundInputs(): CumulativeWoundInput[] {
     return this.entries.map((entry, idx) => {

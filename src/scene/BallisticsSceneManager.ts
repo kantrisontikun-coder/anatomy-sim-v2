@@ -620,9 +620,11 @@ export class BallisticsSceneManager {
           let stabLeftLung = false;
           let stabHeartHit = false;
           let stabAbdHit = false;
+          const stabOrganIds = new Set<string>();
           for (const s of ev.result.report.penetratedStructures) {
             if (s.isBoneStopImpact) continue;
-            const lower = s.meshName.toLowerCase();
+            if (s.organId) stabOrganIds.add(s.organId);
+            const lower = (s.name + ' ' + s.meshName).toLowerCase();
             if (s.organId === 'lungs' || s.tissueClass === 'lung') {
               if (lower.includes('left')) stabLeftLung = true;
               else if (lower.includes('right')) stabRightLung = true;
@@ -636,7 +638,11 @@ export class BallisticsSceneManager {
               s.organId === 'stomach' ||
               s.organId === 'smallIntestine' ||
               s.organId === 'largeIntestine' ||
-              s.organId === 'kidneys'
+              s.organId === 'kidneys' ||
+              s.organId === 'pancreas' ||
+              s.organId === 'gallbladder' ||
+              s.organId === 'duodenum' ||
+              s.organId === 'esophagus'
             ) {
               stabAbdHit = true;
             }
@@ -656,13 +662,11 @@ export class BallisticsSceneManager {
             });
           }
 
-          this.visceralPhysics?.handleStabPuncture({
-            woundId: ev.woundId,
-            result: ev.result,
-            isEmbedded: ev.isEmbedded,
-          });
-
           this.debugState.totalShots = this.vitals.getTotalWounds();
+          this.debugState.lastMeshName = ev.result.entryMesh.name || '-';
+          this.debugState.lastOrganId =
+            stabOrganIds.size > 0 ? Array.from(stabOrganIds).join(', ') : '-';
+          this.debugState.lastWorldPoint = `(${ev.result.entryPoint.x.toFixed(3)}, ${ev.result.entryPoint.y.toFixed(3)}, ${ev.result.entryPoint.z.toFixed(3)})`;
           this.debugState.lastHitSummary = `แทง: ${ev.result.preset.shortNameTh} ลึก ${ev.result.actualDepthCm.toFixed(1)} ซม.`;
           this.callbacks.onDebugUpdated?.({ ...this.debugState });
           this.emitTimeLapseState();
@@ -716,7 +720,6 @@ export class BallisticsSceneManager {
               this.scratchImpactDir.copyFrom(saved.dir).scaleInPlace(-1);
               this.organPhysics?.applyImpactImpulse(saved.point, this.scratchImpactDir, 65, 11);
             }
-            this.visceralPhysics?.handleStabManualWithdraw(woundId);
           }
 
           this.emitTimeLapseState();
@@ -827,7 +830,7 @@ export class BallisticsSceneManager {
         },
         onSeverExecuted: (ev) => {
           const { severResult, slashResult } = ev;
-          this.vitals.recordDismemberment(severResult.zone);
+          this.vitals.recordDismemberment(severResult.zone, severResult.severedOrganIds);
           this.bloodSystem?.recordDismembermentStumpBlood({
             woundId: ev.woundId,
             zone: severResult.zone,
@@ -841,7 +844,8 @@ export class BallisticsSceneManager {
           this.orificeBleeding?.recordDismemberment(
             severResult.zone,
             severResult.severedPartRoot,
-            ev.woundId
+            ev.woundId,
+            severResult.severedOrganIds
           );
 
           // Pause upward breathing drift & spring updates on hidden/severed upper organs immediately
@@ -865,6 +869,24 @@ export class BallisticsSceneManager {
           // Dismemberment Guard: freeze & skip post-sever root motion so it never fights severedUpperNode fall physics
           this.impactRecoil.setDismembered(true);
 
+          if (severResult.severedOrganIds.includes('lungs')) {
+            this.rightLungTrauma = true;
+            this.leftLungTrauma = true;
+          }
+          const severHasAbd = severResult.severedOrganIds.some(
+            (id) =>
+              id === 'liver' ||
+              id === 'spleen' ||
+              id === 'stomach' ||
+              id === 'smallIntestine' ||
+              id === 'largeIntestine' ||
+              id === 'kidneys' ||
+              id === 'pancreas' ||
+              id === 'gallbladder' ||
+              id === 'duodenum' ||
+              id === 'esophagus'
+          );
+
           if (severResult.zone === 'torso_waist') {
             this.heartFatalTrauma = true;
             this.heartTamponadeLevel = 1.0;
@@ -875,6 +897,8 @@ export class BallisticsSceneManager {
               severResult.cutPlaneNormal
             );
             this.livingAnatomy?.recordExternalOrganTrauma({
+              rightLungInjured: this.rightLungTrauma,
+              leftLungInjured: this.leftLungTrauma,
               hemoperitoneumBoost: 1.0,
             });
           } else if (severResult.zone === 'neck_head') {
@@ -882,21 +906,21 @@ export class BallisticsSceneManager {
             this.heartTamponadeLevel = 1.0;
             this.livingAnatomy?.recordExternalOrganTrauma({
               heartTamponadeBoost: 0.65,
-              hemoperitoneumBoost: 0.35,
+              hemoperitoneumBoost: severHasAbd ? 0.55 : 0.35,
+            });
+          } else if (severHasAbd || severResult.severedOrganIds.includes('lungs')) {
+            this.livingAnatomy?.recordExternalOrganTrauma({
+              rightLungInjured: this.rightLungTrauma,
+              leftLungInjured: this.leftLungTrauma,
+              hemoperitoneumBoost: severHasAbd ? 0.55 : 0,
             });
           }
 
-          this.visceralPhysics?.handleDismemberment({
-            woundId: ev.woundId,
-            severResult,
-            slashResult,
-            cutY: severResult.cutPlanePoint.y,
-            swingForceN: slashResult.report.swingForceN,
-            slashDir: slashResult.cutDir,
-            severedUpperNode: severResult.severedPartRoot,
-          });
-
           this.debugState.totalShots = this.vitals.getTotalWounds();
+          this.debugState.lastOrganId =
+            severResult.severedOrganIds.length > 0
+              ? severResult.severedOrganIds.join(', ')
+              : severResult.zone;
           this.debugState.lastHitSummary = `ตัดขาด: ${slashResult.preset.shortNameTh} (${severResult.zone})`;
           this.callbacks.onDebugUpdated?.({ ...this.debugState });
           this.emitTimeLapseState();
@@ -946,7 +970,9 @@ export class BallisticsSceneManager {
           let slashLeftLung = false;
           let slashHeartHit = false;
           let slashAbdHit = false;
+          const slashOrganIds = new Set<string>();
           for (const s of ev.result.report.damagedStructures) {
+            if (s.organId) slashOrganIds.add(s.organId);
             const lower = s.organName.toLowerCase();
             if (s.organId === 'lungs' || s.tissueClass === 'lung') {
               if (lower.includes('left')) slashLeftLung = true;
@@ -961,7 +987,11 @@ export class BallisticsSceneManager {
               s.organId === 'stomach' ||
               s.organId === 'smallIntestine' ||
               s.organId === 'largeIntestine' ||
-              s.organId === 'kidneys'
+              s.organId === 'kidneys' ||
+              s.organId === 'pancreas' ||
+              s.organId === 'gallbladder' ||
+              s.organId === 'duodenum' ||
+              s.organId === 'esophagus'
             ) {
               slashAbdHit = true;
             }
@@ -981,16 +1011,11 @@ export class BallisticsSceneManager {
             });
           }
 
-          if (!ev.severResult) {
-            this.visceralPhysics?.handleSlash({
-              woundId: ev.woundId,
-              result: ev.result,
-              wrappedContourPoints: ev.wrappedContourPoints,
-              wrappedContourNormals: ev.wrappedContourNormals,
-            });
-          }
-
           this.debugState.totalShots = this.vitals.getTotalWounds();
+          if (!ev.severResult) {
+            this.debugState.lastOrganId =
+              slashOrganIds.size > 0 ? Array.from(slashOrganIds).join(', ') : '-';
+          }
           this.debugState.lastHitSummary = ev.severResult
             ? `ตัดขาด: ${ev.result.preset.shortNameTh} (${ev.severResult.zone})`
             : `ฟัน: ${ev.result.preset.shortNameTh} ${ev.result.incisionLengthCm.toFixed(1)}×${ev.result.maxDepthCm.toFixed(1)} ซม.`;

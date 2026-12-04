@@ -27,6 +27,7 @@ export interface BuiltOrgansRig {
   setSkeletonVisible: (visible: boolean) => void;
   isSkeletonVisible: () => boolean;
   setXRayVisible: (visible: boolean) => void;
+  setSeverRevealOverride?: (enabled: boolean) => void;
   setOrganDamageState: (organId: OrganId, level: OrganDamageLevel) => void;
   clearAllDamageHighlights: () => void;
   updateDamagePulse: (timeSec: number) => void;

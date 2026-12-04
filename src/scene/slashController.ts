@@ -2471,7 +2471,13 @@ export class SlashController {
 
       if (severRes) {
         executedSeverResult = severRes;
-        // Hide surface wound ribbon & slice ribbon — the real 3D mesh split & stump caps replace them cleanly
+        if (severRes.severedOrganIds.length > 0) {
+          this.traumaRegistry?.appendWoundOrganDamage(committed.woundId, severRes.severedOrganIds);
+          if (this.organsRig) {
+            this.traumaRegistry?.syncAllOrganHighlights(this.organsRig);
+          }
+        }
+        // Hide surface wound ribbon & slice ribbon — the real 3D mesh split & clipped organs replace them cleanly
         if (woundRibbon && !woundRibbon.isDisposed()) {
           woundRibbon.isVisible = false;
         }

@@ -92,16 +92,16 @@ function buildWetWoundPBRMaterial(
   mat.useAlphaFromAlbedoTexture = true;
   mat.transparencyMode = PBRMaterial.PBRMATERIAL_ALPHABLEND;
   mat.metallic = 0.02;
-  mat.roughness = tier === 'superficial' ? 0.26 : tier === 'moderate' ? 0.19 : 0.15;
+  mat.roughness = tier === 'superficial' ? 0.22 : tier === 'moderate' ? 0.16 : 0.13;
   mat.clearCoat.isEnabled = true;
-  mat.clearCoat.intensity = tier === 'superficial' ? 0.65 : tier === 'moderate' ? 0.88 : 0.96;
-  mat.clearCoat.roughness = tier === 'superficial' ? 0.14 : 0.08;
+  mat.clearCoat.intensity = tier === 'superficial' ? 0.85 : tier === 'moderate' ? 0.92 : 0.96;
+  mat.clearCoat.roughness = tier === 'superficial' ? 0.12 : 0.08;
   mat.emissiveColor =
     tier === 'superficial'
-      ? new Color3(0.08, 0.014, 0.018)
+      ? new Color3(0.035, 0.004, 0.006)
       : tier === 'moderate'
-        ? new Color3(0.075, 0.008, 0.012)
-        : new Color3(0.055, 0.005, 0.008);
+        ? new Color3(0.028, 0.003, 0.005)
+        : new Color3(0.022, 0.002, 0.004);
   mat.backFaceCulling = false;
   mat.needDepthPrePass = false;
   mat.zOffset = -2;
@@ -157,44 +157,44 @@ export function getCachedSlashWoundMaterial(
     const g = ctx.createLinearGradient(0, cy - halfH, 0, cy + halfH);
 
     if (spec.tier === 'superficial') {
-      // Tier 1 (< 1.5 cm): tight narrow hairline slit, crisp pink-red margins, light ooze
-      g.addColorStop(0.0, 'rgba(214, 78, 92, 0.0)');
-      g.addColorStop(0.22, 'rgba(212, 62, 76, 0.62)');
-      g.addColorStop(0.38, 'rgba(196, 26, 38, 0.92)');
-      g.addColorStop(0.5, 'rgba(116, 10, 18, 0.98)');
-      g.addColorStop(0.62, 'rgba(196, 26, 38, 0.92)');
-      g.addColorStop(0.78, 'rgba(212, 62, 76, 0.62)');
-      g.addColorStop(1.0, 'rgba(214, 78, 92, 0.0)');
+      // Tier 1 (< 1.5 cm): tight narrow hairline slit, dark crimson margins
+      g.addColorStop(0.0, 'rgba(116, 12, 20, 0.0)');
+      g.addColorStop(0.22, 'rgba(132, 16, 24, 0.62)');
+      g.addColorStop(0.38, 'rgba(128, 12, 20, 0.92)');
+      g.addColorStop(0.5, 'rgba(64, 5, 10, 0.98)');
+      g.addColorStop(0.62, 'rgba(128, 12, 20, 0.92)');
+      g.addColorStop(0.78, 'rgba(132, 16, 24, 0.62)');
+      g.addColorStop(1.0, 'rgba(116, 12, 20, 0.0)');
     } else if (spec.tier === 'moderate') {
-      // Tier 2 (1.5-4.0 cm): bruised lip -> pale-yellow fat edge -> glossy dark-crimson muscle + shadowed center seam
-      g.addColorStop(0.0, 'rgba(128, 34, 54, 0.0)');
-      g.addColorStop(0.11, 'rgba(136, 34, 54, 0.68)');
-      g.addColorStop(0.20, 'rgba(182, 42, 48, 0.92)');
-      g.addColorStop(0.26, 'rgba(228, 194, 118, 0.90)'); // pale-yellow subcutaneous fat rim
-      g.addColorStop(0.34, 'rgba(154, 16, 26, 0.98)'); // glossy dark-crimson muscle
-      g.addColorStop(0.45, 'rgba(72, 6, 12, 1.0)');
-      g.addColorStop(0.5, 'rgba(38, 3, 7, 1.0)'); // shadowed center seam
-      g.addColorStop(0.55, 'rgba(72, 6, 12, 1.0)');
-      g.addColorStop(0.66, 'rgba(154, 16, 26, 0.98)');
-      g.addColorStop(0.74, 'rgba(228, 194, 118, 0.90)');
-      g.addColorStop(0.80, 'rgba(182, 42, 48, 0.92)');
-      g.addColorStop(0.89, 'rgba(136, 34, 54, 0.68)');
-      g.addColorStop(1.0, 'rgba(128, 34, 54, 0.0)');
+      // Tier 2 (1.5-4.0 cm): dark bruised lip -> dark-crimson blood rim -> deep muscle + shadowed center seam
+      g.addColorStop(0.0, 'rgba(72, 10, 20, 0.0)');
+      g.addColorStop(0.11, 'rgba(82, 12, 22, 0.68)');
+      g.addColorStop(0.20, 'rgba(118, 12, 20, 0.92)');
+      g.addColorStop(0.26, 'rgba(128, 14, 24, 0.95)');
+      g.addColorStop(0.34, 'rgba(92, 8, 15, 0.98)');
+      g.addColorStop(0.45, 'rgba(44, 4, 8, 1.0)');
+      g.addColorStop(0.5, 'rgba(16, 2, 4, 1.0)'); // shadowed center seam
+      g.addColorStop(0.55, 'rgba(44, 4, 8, 1.0)');
+      g.addColorStop(0.66, 'rgba(92, 8, 15, 0.98)');
+      g.addColorStop(0.74, 'rgba(128, 14, 24, 0.95)');
+      g.addColorStop(0.80, 'rgba(118, 12, 20, 0.92)');
+      g.addColorStop(0.89, 'rgba(82, 12, 22, 0.68)');
+      g.addColorStop(1.0, 'rgba(72, 10, 20, 0.0)');
     } else {
-      // Tier 3 (> 4.0 cm or bone/organ): wide gaping with strong recessed 3D AO core + rolled wet crimson edges
-      g.addColorStop(0.0, 'rgba(104, 24, 48, 0.0)');
-      g.addColorStop(0.08, 'rgba(116, 26, 52, 0.78)'); // bruised outer skin
-      g.addColorStop(0.15, 'rgba(192, 24, 34, 0.96)'); // rolled wet crimson lip
-      g.addColorStop(0.21, 'rgba(232, 196, 116, 0.92)'); // subcutaneous yellow fat edge
-      g.addColorStop(0.29, 'rgba(136, 12, 22, 0.99)'); // deep red muscle slope
-      g.addColorStop(0.39, 'rgba(48, 4, 8, 1.0)'); // recessed AO wall
-      g.addColorStop(0.5, 'rgba(18, 1, 3, 1.0)'); // deep dark AO core
-      g.addColorStop(0.61, 'rgba(48, 4, 8, 1.0)');
-      g.addColorStop(0.71, 'rgba(136, 12, 22, 0.99)');
-      g.addColorStop(0.79, 'rgba(232, 196, 116, 0.92)');
-      g.addColorStop(0.85, 'rgba(192, 24, 34, 0.96)');
-      g.addColorStop(0.92, 'rgba(116, 26, 52, 0.78)');
-      g.addColorStop(1.0, 'rgba(104, 24, 48, 0.0)');
+      // Tier 3 (> 4.0 cm or bone/organ): wide gaping with strong recessed 3D AO core + dark wet crimson edges
+      g.addColorStop(0.0, 'rgba(64, 8, 18, 0.0)');
+      g.addColorStop(0.08, 'rgba(78, 12, 22, 0.78)'); // bruised outer skin
+      g.addColorStop(0.15, 'rgba(118, 10, 18, 0.96)'); // rolled wet crimson lip
+      g.addColorStop(0.21, 'rgba(128, 14, 24, 0.95)'); // dark crimson dermal-muscle transition
+      g.addColorStop(0.29, 'rgba(84, 7, 14, 0.99)'); // deep dark muscle slope
+      g.addColorStop(0.39, 'rgba(38, 3, 6, 1.0)'); // recessed AO wall
+      g.addColorStop(0.5, 'rgba(10, 2, 4, 1.0)'); // deep dark AO core
+      g.addColorStop(0.61, 'rgba(38, 3, 6, 1.0)');
+      g.addColorStop(0.71, 'rgba(84, 7, 14, 0.99)');
+      g.addColorStop(0.79, 'rgba(128, 14, 24, 0.95)');
+      g.addColorStop(0.85, 'rgba(118, 10, 18, 0.96)');
+      g.addColorStop(0.92, 'rgba(78, 12, 22, 0.78)');
+      g.addColorStop(1.0, 'rgba(64, 8, 18, 0.0)');
     }
 
     ctx.fillStyle = g;
@@ -202,7 +202,7 @@ export function getCachedSlashWoundMaterial(
 
     // Chop abraded margin serrations
     if (spec.isChop && x % 8 === 0 && endTaper > 0.35) {
-      ctx.fillStyle = 'rgba(102, 14, 28, 0.56)';
+      ctx.fillStyle = 'rgba(74, 8, 16, 0.56)';
       ctx.fillRect(x, cy - halfH * 0.96, 3, halfH * 0.18);
       ctx.fillRect(x + 2, cy + halfH * 0.78, 3, halfH * 0.18);
     }
@@ -210,7 +210,7 @@ export function getCachedSlashWoundMaterial(
 
   // Wet specular highlight along rolled upper dermal edge
   if (spec.tier !== 'superficial') {
-    ctx.strokeStyle = 'rgba(255, 206, 210, 0.42)';
+    ctx.strokeStyle = 'rgba(235, 155, 165, 0.30)';
     ctx.lineWidth = spec.tier === 'deep' ? 2.4 : 1.7;
     ctx.beginPath();
     for (let x = 18; x < w - 18; x += 4) {
@@ -317,7 +317,7 @@ export function getCachedStabWoundMaterial(
     ctx.restore();
   }
 
-  // Soft wet crimson hemorrhagic halo scaled to depth tier
+  // Soft dark crimson/venous-arterial hemorrhagic halo scaled to depth tier (matching Gun)
   const haloRadius =
     spec.tier === 'superficial'
       ? size * 0.28
@@ -327,10 +327,10 @@ export function getCachedStabWoundMaterial(
           ? size * 0.41
           : size * 0.36;
   const haloGrad = ctx.createRadialGradient(cx, cy, 3, cx, cy, haloRadius);
-  haloGrad.addColorStop(0.0, spec.tier === 'superficial' ? 'rgba(206, 46, 60, 0.85)' : 'rgba(176, 14, 24, 0.94)');
-  haloGrad.addColorStop(0.44, spec.tier === 'superficial' ? 'rgba(196, 52, 66, 0.45)' : 'rgba(148, 12, 24, 0.68)');
-  haloGrad.addColorStop(0.76, 'rgba(116, 14, 26, 0.28)');
-  haloGrad.addColorStop(1.0, 'rgba(104, 12, 22, 0.0)');
+  haloGrad.addColorStop(0.0, spec.tier === 'superficial' ? 'rgba(130, 14, 22, 0.88)' : 'rgba(115, 10, 16, 0.94)');
+  haloGrad.addColorStop(0.44, spec.tier === 'superficial' ? 'rgba(98, 12, 20, 0.48)' : 'rgba(78, 6, 12, 0.68)');
+  haloGrad.addColorStop(0.76, 'rgba(54, 4, 9, 0.25)');
+  haloGrad.addColorStop(1.0, 'rgba(48, 4, 8, 0.0)');
   ctx.save();
   ctx.translate(cx, cy);
   ctx.scale(1, spec.edgeType === 'round' ? 0.9 : spec.isExit ? 0.7 : spec.tier === 'deep' ? 0.64 : 0.52);
@@ -342,7 +342,7 @@ export function getCachedStabWoundMaterial(
 
   // Exit wound radiating everted smear droplets
   if (spec.isExit) {
-    ctx.fillStyle = 'rgba(158, 12, 22, 0.84)';
+    ctx.fillStyle = 'rgba(110, 8, 15, 0.86)';
     for (let i = 0; i < 8; i++) {
       const ang = (i / 8) * Math.PI * 2 + 0.35;
       const dist = size * (0.24 + (i % 3) * 0.055);
@@ -387,50 +387,38 @@ export function getCachedStabWoundMaterial(
   const baseBlunt = size * (spec.isExit ? 0.044 : 0.036) * gapeMult;
 
   if (spec.tier === 'superficial') {
-    // Tier 1: tight narrow hairline slit, crisp pink-red margins
-    drawSlitShape(baseLen + 4, baseGap * 1.55, baseBlunt * 1.4, 'rgba(210, 52, 66, 0.92)');
-    drawSlitShape(baseLen, baseGap * 0.72, baseBlunt * 0.65, 'rgba(104, 8, 16, 0.98)');
+    // Tier 1: tight narrow hairline slit, dark crimson margins
+    drawSlitShape(baseLen + 4, baseGap * 1.55, baseBlunt * 1.4, 'rgba(130, 14, 24, 0.92)');
+    drawSlitShape(baseLen, baseGap * 0.72, baseBlunt * 0.65, 'rgba(42, 4, 8, 0.99)');
   } else if (spec.tier === 'moderate') {
-    // Tier 2: bruised lip -> pale-yellow fat edge -> dark-crimson muscle -> shadowed center seam
-    drawSlitShape(baseLen + 9, baseGap * 1.52, baseBlunt * 1.55, 'rgba(148, 22, 38, 0.94)');
-    drawSlitShape(baseLen + 5, baseGap * 1.24, baseBlunt * 1.28, 'rgba(232, 198, 120, 0.90)');
-    drawSlitShape(baseLen + 2, baseGap * 0.96, baseBlunt * 0.96, 'rgba(154, 14, 24, 0.98)');
+    // Tier 2: flush dark bruised dermal rim -> glossy dark-crimson lip -> recessed wall -> near-black AO slit core
+    drawSlitShape(baseLen + 8, baseGap * 1.48, baseBlunt * 1.50, 'rgba(82, 12, 22, 0.94)');
+    drawSlitShape(baseLen + 5, baseGap * 1.20, baseBlunt * 1.22, 'rgba(118, 10, 16, 0.98)');
+    drawSlitShape(baseLen + 2, baseGap * 0.92, baseBlunt * 0.92, 'rgba(52, 4, 8, 0.99)');
     const coreGrad = ctx.createRadialGradient(cx, cy, 1, cx, cy, baseLen * 0.85);
-    coreGrad.addColorStop(0.0, 'rgba(38, 3, 7, 1.0)');
-    coreGrad.addColorStop(0.7, 'rgba(78, 6, 12, 0.99)');
-    coreGrad.addColorStop(1.0, 'rgba(116, 10, 18, 0.98)');
+    coreGrad.addColorStop(0.0, 'rgba(10, 2, 4, 1.0)');
+    coreGrad.addColorStop(0.7, 'rgba(32, 3, 6, 0.99)');
+    coreGrad.addColorStop(1.0, 'rgba(58, 5, 10, 0.98)');
     drawSlitShape(baseLen - 2, baseGap * 0.56, baseBlunt * 0.52, coreGrad);
   } else {
-    // Tier 3: wide gaping wound with rolled wet crimson edges + yellow fat rim + strong recessed 3D AO core
-    drawSlitShape(baseLen + 11, baseGap * 1.48, baseBlunt * 1.48, 'rgba(122, 20, 42, 0.94)');
-    drawSlitShape(baseLen + 7, baseGap * 1.26, baseBlunt * 1.26, 'rgba(196, 22, 32, 0.97)');
-    drawSlitShape(baseLen + 4, baseGap * 1.08, baseBlunt * 1.08, 'rgba(234, 198, 118, 0.92)');
-    drawSlitShape(baseLen + 1, baseGap * 0.88, baseBlunt * 0.88, 'rgba(128, 10, 20, 0.99)');
+    // Tier 3: flush dark bruised dermal rim -> glossy dark-crimson arterial/venous lip -> recessed wall -> near-black AO slit core
+    drawSlitShape(baseLen + 11, baseGap * 1.48, baseBlunt * 1.48, 'rgba(82, 12, 22, 0.94)');
+    drawSlitShape(baseLen + 6, baseGap * 1.22, baseBlunt * 1.22, 'rgba(118, 10, 16, 0.98)');
+    drawSlitShape(baseLen + 2, baseGap * 0.94, baseBlunt * 0.94, 'rgba(52, 4, 8, 0.99)');
     const aoGrad = ctx.createRadialGradient(cx, cy, 2, cx, cy, baseLen * 0.86);
-    aoGrad.addColorStop(0.0, 'rgba(14, 1, 3, 1.0)');
-    aoGrad.addColorStop(0.55, 'rgba(34, 3, 6, 1.0)');
-    aoGrad.addColorStop(1.0, 'rgba(84, 6, 13, 0.99)');
+    aoGrad.addColorStop(0.0, 'rgba(10, 2, 4, 1.0)');
+    aoGrad.addColorStop(0.55, 'rgba(24, 2, 5, 1.0)');
+    aoGrad.addColorStop(1.0, 'rgba(54, 4, 9, 0.99)');
     drawSlitShape(baseLen - 3, baseGap * 0.64, baseBlunt * 0.60, aoGrad);
 
-    // Flush inner anatomical cue inside the dark AO core
-    if (spec.cue === 'bone') {
-      const rx = Math.max(4, baseLen * 0.34);
-      const ry = Math.max(3, baseGap * 0.22);
-      ctx.save();
-      ctx.translate(cx + 2, cy);
-      ctx.scale(1, ry / rx);
-      ctx.fillStyle = 'rgba(240, 228, 202, 0.78)';
-      ctx.beginPath();
-      ctx.arc(0, 0, rx, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-    } else if (spec.cue === 'visceral') {
+    // Subtle dark-crimson wet sheen inside recessed core (zero yellow/ivory blobs)
+    if (spec.cue === 'visceral') {
       const rx = Math.max(5, baseLen * 0.42);
       const ry = Math.max(4, baseGap * 0.36);
       const viscGrad = ctx.createRadialGradient(0, 0, 1, 0, 0, rx);
-      viscGrad.addColorStop(0.0, 'rgba(132, 12, 24, 0.74)');
-      viscGrad.addColorStop(0.7, 'rgba(64, 5, 11, 0.45)');
-      viscGrad.addColorStop(1.0, 'rgba(18, 1, 3, 0.0)');
+      viscGrad.addColorStop(0.0, 'rgba(110, 10, 20, 0.68)');
+      viscGrad.addColorStop(0.7, 'rgba(52, 4, 9, 0.42)');
+      viscGrad.addColorStop(1.0, 'rgba(12, 1, 3, 0.0)');
       ctx.save();
       ctx.translate(cx, cy);
       ctx.scale(1, ry / rx);
@@ -442,10 +430,10 @@ export function getCachedStabWoundMaterial(
     }
   }
 
-  // Wet specular rim highlight along upper lip
+  // Wet specular rim highlight along upper lip (glossy dark blood)
   if (spec.edgeType !== 'round') {
-    ctx.strokeStyle = 'rgba(255, 198, 204, 0.48)';
-    ctx.lineWidth = spec.tier === 'deep' ? 2.4 : 1.8;
+    ctx.strokeStyle = 'rgba(235, 155, 165, 0.30)';
+    ctx.lineWidth = spec.tier === 'deep' ? 2.2 : 1.6;
     ctx.beginPath();
     ctx.moveTo(cx - baseLen * 0.62, cy - baseGap * 0.62);
     ctx.quadraticCurveTo(cx, cy - baseGap * 1.16, cx + baseLen * 0.62, cy - baseGap * 0.56);

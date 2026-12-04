@@ -210,7 +210,7 @@ export function createWoundDecalMesh(opts: WoundDecalOptions): Mesh | null {
   // Tangent-aligned surface plane fallback built directly from (cuttingEdgeAxis, surfaceNormal)
   if (!decal) {
     const plane = MeshBuilder.CreatePlane(name, { size: baseExtentWorld }, scene);
-    plane.position.copyFrom(position.add(norm.scale(0.0022)));
+    plane.position.copyFrom(position.add(norm.scale(0.0012)));
     Vector3.CrossToRef(norm, _scratchCuttingAxis, _scratchPlaneY);
     _scratchPlaneY.normalize();
     Matrix.FromXYZAxesToRef(_scratchCuttingAxis, _scratchPlaneY, norm, _scratchRotMat);

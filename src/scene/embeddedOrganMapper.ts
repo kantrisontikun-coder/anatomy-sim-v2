@@ -373,13 +373,14 @@ export function buildEmbeddedOrgansRig(
 
   let skeletonVisible = true;
   let xrayVisible = false;
+  let severRevealOverride = false;
 
   const syncOrganLayerMasks = () => {
     for (const m of allVisualMeshes) {
       if (m.isDisposed()) continue;
       const isSkel = m.metadata?.isSkeleton === true;
       // Hide from camera rendering while keeping isVisible=true so raycasts hit real 3D organ meshes even when X-Ray is OFF
-      const showToCamera = xrayVisible && (!isSkel || skeletonVisible);
+      const showToCamera = severRevealOverride || (xrayVisible && (!isSkel || skeletonVisible));
       m.layerMask = showToCamera ? 0x0fffffff : 0;
     }
   };
@@ -391,6 +392,11 @@ export function buildEmbeddedOrgansRig(
 
   const setXRayVisible = (visible: boolean) => {
     xrayVisible = visible;
+    syncOrganLayerMasks();
+  };
+
+  const setSeverRevealOverride = (enabled: boolean) => {
+    severRevealOverride = enabled;
     syncOrganLayerMasks();
   };
 
@@ -475,6 +481,7 @@ export function buildEmbeddedOrgansRig(
     setSkeletonVisible,
     isSkeletonVisible: () => skeletonVisible,
     setXRayVisible,
+    setSeverRevealOverride,
     setOrganDamageState,
     clearAllDamageHighlights,
     updateDamagePulse,

@@ -154,6 +154,7 @@ interface MeshMetaLike {
   organSide?: 'left' | 'right';
   isOrgan?: boolean;
   isSkeleton?: boolean;
+  isCompositeCranialThoracic?: boolean;
   isCharacterMesh?: boolean;
   isCharacterBody?: boolean;
   isStabVisual?: boolean;
@@ -264,7 +265,9 @@ function toVec3Config(v: Vector3): Vec3Config {
 function classifyTissue(mesh: AbstractMesh, hitWorldY?: number): TissueClassification {
   const meta = readMeshMeta(mesh);
   const lowName = mesh.name.toLowerCase();
-  const resolvedId = resolveOrganIdAtWorldPoint(mesh, hitWorldY) ?? meta.organId;
+  const resolvedId = meta.isCompositeCranialThoracic
+    ? resolveOrganIdAtWorldPoint(mesh, hitWorldY)
+    : (resolveOrganIdAtWorldPoint(mesh, hitWorldY) ?? meta.organId);
 
   if (resolvedId && ORGAN_MEDICAL_DATA[resolvedId]) {
     const id = resolvedId;
@@ -277,8 +280,8 @@ function classifyTissue(mesh: AbstractMesh, hitWorldY?: number): TissueClassific
         name: isSternum ? 'Sternum' : 'Ribcage / Costal Bone',
         nameTh: isSternum ? 'กระดูกอก (Sternum)' : spec.nameTh,
         tissueClass: 'bone',
-        resistancePerCm: 14.5,
-        boneStopThreshold: 44,
+        resistancePerCm: 10.5,
+        boneStopThreshold: 34,
       };
     }
     if (id === 'spine') {
@@ -683,20 +686,23 @@ export function simulateStab(input: StabSimulationInput): StabSimulationResult |
 
   const clampedForceN = Math.max(30, Math.min(800, Number.isFinite(thrustForceN) ? thrustForceN : 220));
 
-  // Refresh anatomical organ world matrices so raycasting matches current calibration/pose
+  // Refresh anatomical organ world matrices from the single real 3D organMeshes registry
   const organMeshSet = new Set<AbstractMesh>();
   if (organsRig) {
     organsRig.organRoot.computeWorldMatrix(true);
-    for (const m of organsRig.allOrganMeshes) {
-      m.computeWorldMatrix(true);
-      m.refreshBoundingInfo(false, false);
-      organMeshSet.add(m);
+    for (const meshes of Object.values(organsRig.organMeshes)) {
+      for (const m of meshes) {
+        if (!m || m.isDisposed()) continue;
+        m.computeWorldMatrix(true);
+        m.refreshBoundingInfo(false, false);
+        organMeshSet.add(m);
+      }
     }
   }
 
-  // Custom predicate includes anatomical organ meshes EVEN WHEN isVisible === false (X-Ray OFF)
+  // Custom predicate includes real 3D organMeshes EVEN WHEN layerMask hides them from camera (X-Ray OFF)
   const organPredicate = (mesh: AbstractMesh): boolean => {
-    if (mesh.getTotalVertices() <= 0) return false;
+    if (!mesh.isEnabled() || mesh.getTotalVertices() <= 0) return false;
     const meta = readMeshMeta(mesh);
     if (
       meta.isStabVisual ||
@@ -707,7 +713,10 @@ export function simulateStab(input: StabSimulationInput): StabSimulationResult |
     ) {
       return false;
     }
-    return Boolean(meta.isOrgan) || organMeshSet.has(mesh);
+    if (organMeshSet.size > 0) {
+      return organMeshSet.has(mesh);
+    }
+    return Boolean(meta.isOrgan);
   };
 
   // Maximum physical reach including up to 15% soft tissue compression
@@ -760,6 +769,12 @@ export function simulateStab(input: StabSimulationInput): StabSimulationResult |
     for (const fh of fwdHits) {
       const mesh = fh.pickedMesh;
       if (!mesh) continue;
+      if (
+        readMeshMeta(mesh).isCompositeCranialThoracic &&
+        resolveOrganIdAtWorldPoint(mesh, fh.pickedPoint?.y) === null
+      ) {
+        continue;
+      }
 
       const entryDistCm = Math.max(0, fh.distance * WORLD_TO_CM - SURFACE_EPSILON_CM);
       if (entryDistCm > maxReachCm) continue;
@@ -909,6 +924,7 @@ export function simulateStab(input: StabSimulationInput): StabSimulationResult |
   } else {
     let cursorCm = 0;
     let halted = false;
+    let lastBreachedRibEndCm = -999;
     const hardLimitCm =
       bodyThicknessCm !== null ? Math.min(maxReachCm, bodyThicknessCm + 8) : maxReachCm;
 
@@ -932,6 +948,13 @@ export function simulateStab(input: StabSimulationInput): StabSimulationResult |
 
       // 2. Bone Stop Rule: cortical bone/rib halts on direct core impact with insufficient energy or oblique deflection
       if (seg.classification.tissueClass === 'bone') {
+        if (
+          seg.classification.organId === 'ribcage' &&
+          seg.entryDepthCm < lastBreachedRibEndCm + 1.5
+        ) {
+          continue;
+        }
+
         const isCoreBoneImpact =
           seg.centerHitCount > 0 || seg.hitCount >= Math.ceil(offsetsCm.length * 0.35);
 
@@ -965,9 +988,9 @@ export function simulateStab(input: StabSimulationInput): StabSimulationResult |
           break;
         }
 
-        // Direct high-force strike: high bone drag deduction
+        // Direct high-force strike: high bone drag deduction (clamped to single-wall thickness so composite ribcage never skips lungs/heart/viscera)
         const boneSegEnd = Math.min(seg.rawExitDepthCm, hardLimitCm);
-        const boneThickness = Math.max(0.3, Math.min(2.4, boneSegEnd - cursorCm));
+        const boneThickness = Math.max(0.3, Math.min(1.4, boneSegEnd - cursorCm));
         const boneCost = boneThickness * seg.classification.resistancePerCm;
         if (remainingEnergy < boneCost) {
           boneStop = true;
@@ -983,7 +1006,11 @@ export function simulateStab(input: StabSimulationInput): StabSimulationResult |
           break;
         }
         remainingEnergy -= boneCost;
-        cursorCm = Math.max(cursorCm, boneSegEnd);
+        const breachedWallEndCm = seg.entryDepthCm + boneThickness;
+        cursorCm = Math.max(cursorCm, breachedWallEndCm);
+        if (seg.classification.organId === 'ribcage') {
+          lastBreachedRibEndCm = Math.max(lastBreachedRibEndCm, breachedWallEndCm);
+        }
         continue;
       }
 
@@ -1064,9 +1091,12 @@ export function simulateStab(input: StabSimulationInput): StabSimulationResult |
     if (!isStoppedBone && seg.entryDepthCm >= channelLengthCm) {
       continue;
     }
-    const clampedExitCm = isStoppedBone
+    let clampedExitCm = isStoppedBone
       ? Math.min(seg.rawExitDepthCm, seg.entryDepthCm + 0.25)
       : Math.min(seg.rawExitDepthCm, channelLengthCm);
+    if (!isStoppedBone && seg.classification.organId === 'ribcage') {
+      clampedExitCm = Math.min(clampedExitCm, seg.entryDepthCm + 1.8);
+    }
     const thicknessCm = round2(Math.max(0.1, clampedExitCm - seg.entryDepthCm));
 
     penetratedStructures.push({
