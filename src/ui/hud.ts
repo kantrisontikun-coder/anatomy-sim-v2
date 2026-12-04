@@ -241,7 +241,7 @@ export class BallisticsHudController {
 
           <div class="control-group">
             <span class="section-label">ตัวละคร 3 มิติ</span>
-            <div class="segmented-group char-group" role="group" aria-label="เลือกตัวละคร">
+            <div class="segmented-group char-group${CHARACTER_LIST.length === 1 ? ' single-col' : ''}" role="group" aria-label="เลือกตัวละคร">
               ${CHARACTER_LIST.map(
                 (ch) => `
                 <button
@@ -408,8 +408,8 @@ export class BallisticsHudController {
                 data-weapon="${w.id}"
                 title="${w.summaryTh}"
               >
-                <span class="weapon-name">${w.shortName}</span>
-                <span class="weapon-sub">${w.caliber.split(' ')[0]}</span>
+                <span class="weapon-name">${w.id === 'glock19_fmj' ? 'Glock 19 (ปืนพก)' : w.shortName}</span>
+                <span class="weapon-sub">${w.caliber}</span>
               </button>`
             ).join('')}
           </div>
@@ -570,11 +570,11 @@ export class BallisticsHudController {
             id="stab-weapon-select"
             class="compact-weapon-select mode-stab hidden"
             aria-label="เลือกอาวุธมีดแทง"
-            title="เลือกอาวุธมีดแทง (6 ชนิด)"
+            title="เลือกอาวุธแทง (ดาบคาตานะ)"
           >
             ${BLADE_PRESET_LIST.map(
               (b) =>
-                `<option value="${b.id}" ${b.id === 'chef_knife' ? 'selected' : ''}>${b.shortNameTh} ${b.bladeLengthCm} ซม.</option>`
+                `<option value="${b.id}" ${b.id === 'katana' ? 'selected' : ''}>${b.shortNameTh} ${b.bladeLengthCm} ซม.</option>`
             ).join('')}
           </select>
 
@@ -582,7 +582,7 @@ export class BallisticsHudController {
             id="slash-weapon-select"
             class="compact-weapon-select mode-slash hidden"
             aria-label="เลือกอาวุธฟันและสับ"
-            title="เลือกอาวุธฟันและสับ (6 ชนิด)"
+            title="เลือกอาวุธฟันและสับ (ดาบคาตานะ)"
           >
             ${SLASH_WEAPON_LIST.map(
               (w) =>

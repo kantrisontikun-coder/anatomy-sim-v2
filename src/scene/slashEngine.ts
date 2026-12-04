@@ -2,6 +2,7 @@ import { AbstractMesh, Ray, Scene, Vector3 } from '@babylonjs/core';
 import { ORGAN_MEDICAL_DATA } from '../data/medicalData';
 import type { SeverableZoneId, SeverSubRegion } from '../dismembermentEngine';
 import type { OrganId, TriageLevel } from '../types';
+import { resolveOrganIdAtWorldPoint } from './embeddedOrganMapper';
 import type { BuiltOrgansRig } from './organBuilder';
 import type { SlashWeaponId, SlashWeaponPreset, SlashWoundClass } from './slashWeapons';
 
@@ -134,6 +135,7 @@ interface OrganAccumulator {
 
 interface MeshMetaLike {
   organId?: OrganId;
+  organSide?: 'left' | 'right';
   isOrgan?: boolean;
   isSkeleton?: boolean;
   isCharacterBody?: boolean;
@@ -156,12 +158,13 @@ function round2(n: number): number {
 }
 
 /** Maps organBuilder.ts metadata (`organId`, `isSkeleton`) with a clean mesh-name fallback mapper. */
-function classifySlashTissue(mesh: AbstractMesh): TissueInfo {
+function classifySlashTissue(mesh: AbstractMesh, hitWorldY?: number): TissueInfo {
   const meta = readMeta(mesh);
   const low = mesh.name.toLowerCase();
+  const resolvedId = resolveOrganIdAtWorldPoint(mesh, hitWorldY) ?? meta.organId;
 
-  if (meta.organId && ORGAN_MEDICAL_DATA[meta.organId]) {
-    const id = meta.organId;
+  if (resolvedId && ORGAN_MEDICAL_DATA[resolvedId]) {
+    const id = resolvedId;
     const spec = ORGAN_MEDICAL_DATA[id];
     if (id === 'ribcage') {
       const isSternum = low.includes('sternum');
@@ -191,7 +194,12 @@ function classifySlashTissue(mesh: AbstractMesh): TissueInfo {
       };
     }
     if (id === 'lungs') {
-      const side = low.includes('left') ? 'left' : low.includes('right') ? 'right' : '';
+      const side =
+        meta.organSide === 'left' || low.includes('left')
+          ? 'left'
+          : meta.organSide === 'right' || low.includes('right')
+            ? 'right'
+            : '';
       return {
         key: side ? `lung_${side}` : 'lungs', organId: id,
         organName: side === 'left' ? 'Left Lung' : side === 'right' ? 'Right Lung' : 'Lungs',
@@ -362,6 +370,7 @@ function collectStepIntervals(
   if (!fwdHits || fwdHits.length === 0) return [];
 
   const forwardByMesh = new Map<AbstractMesh, number[]>();
+  const firstHitYByMesh = new Map<AbstractMesh, number>();
   for (const h of fwdHits) {
     if (!h.hit || !h.pickedMesh || !Number.isFinite(h.distance)) continue;
     const depthCm = Math.max(0, h.distance * SLASH_WORLD_TO_CM - SURFACE_EPSILON_CM);
@@ -369,6 +378,9 @@ function collectStepIntervals(
     const arr = forwardByMesh.get(h.pickedMesh) ?? [];
     arr.push(depthCm);
     forwardByMesh.set(h.pickedMesh, arr);
+    if (!firstHitYByMesh.has(h.pickedMesh) && h.pickedPoint && Number.isFinite(h.pickedPoint.y)) {
+      firstHitYByMesh.set(h.pickedMesh, h.pickedPoint.y);
+    }
   }
   if (forwardByMesh.size === 0) return [];
 
@@ -392,7 +404,7 @@ function collectStepIntervals(
 
   const intervals: TissueInterval[] = [];
   for (const [mesh, entries] of forwardByMesh.entries()) {
-    const info = classifySlashTissue(mesh);
+    const info = classifySlashTissue(mesh, firstHitYByMesh.get(mesh));
     const exits = reverseByMesh.get(mesh) ?? [];
 
     const minEntry = Math.min(...entries);

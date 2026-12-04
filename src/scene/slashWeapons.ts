@@ -100,8 +100,7 @@ export const SLASH_WEAPONS: Record<SlashWeaponId, SlashWeaponPreset> = {
 };
 
 export const SLASH_WEAPON_LIST: readonly SlashWeaponPreset[] = [
-  SLASH_WEAPONS.box_cutter, SLASH_WEAPONS.chef_knife, SLASH_WEAPONS.machete,
-  SLASH_WEAPONS.meat_cleaver, SLASH_WEAPONS.katana, SLASH_WEAPONS.hatchet,
+  SLASH_WEAPONS.katana,
 ];
 
 export function getSlashWeaponPreset(id: SlashWeaponId): SlashWeaponPreset {

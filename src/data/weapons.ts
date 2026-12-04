@@ -137,11 +137,6 @@ export const WEAPONS: Record<WeaponId, WeaponSpec> = {
 
 export const WEAPON_LIST: WeaponSpec[] = [
   WEAPONS.glock19_fmj,
-  WEAPONS.glock19_jhp,
-  WEAPONS.colt_m1911,
-  WEAPONS.m4a1_556,
-  WEAPONS.m24_762,
-  WEAPONS.remington_870,
 ];
 
 /**

@@ -2,6 +2,7 @@ import { AbstractMesh, PickingInfo, Ray, Scene, Vector3 } from '@babylonjs/core'
 import { ORGAN_MEDICAL_DATA } from '../data/medicalData';
 import type { OrganId, TriageLevel, Vec3Config } from '../types';
 import type { BladeEdgeType, BladePreset, BladePresetId } from './bladePresets';
+import { resolveOrganIdAtWorldPoint } from './embeddedOrganMapper';
 import type { BuiltOrgansRig } from './organBuilder';
 
 /** World scale from characterLoader.ts (targetHeight = 1.623 m -> 1 scene unit = 100 cm) */
@@ -150,6 +151,7 @@ interface MeshIntervalAggregate {
 
 interface MeshMetaLike {
   organId?: OrganId;
+  organSide?: 'left' | 'right';
   isOrgan?: boolean;
   isSkeleton?: boolean;
   isCharacterMesh?: boolean;
@@ -259,12 +261,13 @@ function toVec3Config(v: Vector3): Vec3Config {
  * Resolves anatomical tissue classification from `organBuilder.ts` metadata (`organId`, `isSkeleton`)
  * with a clean mesh-name fallback mapper when metadata tags are absent.
  */
-function classifyTissue(mesh: AbstractMesh): TissueClassification {
+function classifyTissue(mesh: AbstractMesh, hitWorldY?: number): TissueClassification {
   const meta = readMeshMeta(mesh);
   const lowName = mesh.name.toLowerCase();
+  const resolvedId = resolveOrganIdAtWorldPoint(mesh, hitWorldY) ?? meta.organId;
 
-  if (meta.organId && ORGAN_MEDICAL_DATA[meta.organId]) {
-    const id = meta.organId;
+  if (resolvedId && ORGAN_MEDICAL_DATA[resolvedId]) {
+    const id = resolvedId;
     const spec = ORGAN_MEDICAL_DATA[id];
 
     if (id === 'ribcage') {
@@ -299,11 +302,17 @@ function classifyTissue(mesh: AbstractMesh): TissueClassification {
       };
     }
     if (id === 'lungs') {
-      const side = lowName.includes('left') ? 'Left Lung' : lowName.includes('right') ? 'Right Lung' : 'Lung';
+      const sideToken =
+        meta.organSide === 'left' || lowName.includes('left')
+          ? 'left'
+          : meta.organSide === 'right' || lowName.includes('right')
+            ? 'right'
+            : null;
+      const side = sideToken === 'left' ? 'Left Lung' : sideToken === 'right' ? 'Right Lung' : 'Lung';
       return {
         organId: id,
         name: side,
-        nameTh: lowName.includes('left') ? 'ปอดซ้าย' : lowName.includes('right') ? 'ปอดขวา' : spec.nameTh,
+        nameTh: sideToken === 'left' ? 'ปอดซ้าย' : sideToken === 'right' ? 'ปอดขวา' : spec.nameTh,
         tissueClass: 'lung',
         resistancePerCm: 0.72,
         boneStopThreshold: 0,
@@ -781,7 +790,7 @@ export function simulateStab(input: StabSimulationInput): StabSimulationResult |
       if (!existing) {
         intervalsByMesh.set(mesh, {
           mesh,
-          classification: classifyTissue(mesh),
+          classification: classifyTissue(mesh, fh.pickedPoint?.y),
           entryDepthCm: entryDistCm,
           rawExitDepthCm: exitDistCm,
           boneNormal: validHitNorm,

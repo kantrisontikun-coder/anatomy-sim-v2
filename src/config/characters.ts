@@ -3,29 +3,31 @@ import type { CalibrationConfig, CharacterId, CharacterProfileConfig } from '../
 
 const char1Calibration = JSON.parse(JSON.stringify(defaultChar1Calib)) as CalibrationConfig;
 char1Calibration.brainScale = { x: 1, y: 1, z: 1 };
+char1Calibration.hiddenMeshesByDefault = ['Object_556', 'Object_561'];
 
 export const CHARACTER_PROFILES: Record<CharacterId, CharacterProfileConfig> = {
   char1: {
     id: 'char1',
-    nameTh: 'ตัวละคร 1 (มาตรฐาน)',
-    nameEn: 'Subject 1 (Standard)',
-    modelFile: 'character.glb',
+    nameTh: 'Chisa (กายวิภาคจริง 3 มิติ)',
+    nameEn: 'Chisa (Real 3D Anatomy)',
+    modelFile: 'Chisa_Anatomy_v01.glb',
     storageKey: 'ballistics_cal_char1',
+    hasEmbeddedOrgans: true,
+    internalOrganPrefix: 'Organ_',
     normalize: {
       targetHeight: 1.623,
       rotateYRad: 0,
-      bakeStaticSkeleton: true,
-      boundsExcludePatterns: ['hair_back', 'cloth_sleeve', 'cloth_legring'],
+      bakeStaticSkeleton: false,
+      boundsExcludePatterns: ['hair_back', 'cloth_legring'],
     },
     ignoreMeshes: ['描边', 'outline', 'edge', 'rigidbody', 'shadow', 'collider'],
     toggleableLayers: [
       { id: 'Object_556', labelTh: 'ผมด้านหลัง (Hair_Back)', defaultVisible: false },
-      { id: 'Object_560', labelTh: 'แขนเสื้อ/ผ้าคลุม (Cloth_Sleeve)', defaultVisible: false },
       { id: 'Object_561', labelTh: 'สายรัด (Cloth_LegRing)', defaultVisible: false },
     ],
     surfaceTypes: {
       skinMeshes: ['up_nail', 'down_skin', 'face_nevus', 'face', 'facial'],
-      clothMeshes: ['down_nail', 'cloth_sleeve', 'cloth_legring', 'star'],
+      clothMeshes: ['down_nail', 'cloth_legring', 'star'],
     },
     calibration: char1Calibration,
   },
@@ -138,5 +140,4 @@ export const CHARACTER_PROFILES: Record<CharacterId, CharacterProfileConfig> = {
 
 export const CHARACTER_LIST: CharacterProfileConfig[] = [
   CHARACTER_PROFILES.char1,
-  CHARACTER_PROFILES.lynae,
 ];

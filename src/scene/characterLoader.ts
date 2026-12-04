@@ -20,7 +20,9 @@ import type {
   MeshLayerItem,
   SurfaceType,
 } from '../types';
+import { buildEmbeddedOrgansRig } from './embeddedOrganMapper';
 import { applyXRayTheme, createXRayHologramMaterial, updateXRayOpacity } from './materials';
+import type { BuiltOrgansRig } from './organBuilder';
 
 export interface LoadedCharacter {
   profile: CharacterProfileConfig;
@@ -29,6 +31,7 @@ export interface LoadedCharacter {
   bodyHitMeshes: AbstractMesh[];
   layers: MeshLayerItem[];
   spineNode: TransformNode | null;
+  embeddedOrgansRig?: BuiltOrgansRig;
   animationGroups: AnimationGroup[];
   worldBounds: { min: Vector3; max: Vector3; size: Vector3 };
   setXRayMode: (enabled: boolean, opacity?: number) => void;
@@ -38,6 +41,15 @@ export interface LoadedCharacter {
   setSkinPallor: (amount01: number) => void;
   getXRayState: () => { enabled: boolean; opacity: number };
   dispose: () => void;
+}
+
+interface OriginalOuterMatState {
+  alpha: number;
+  transparencyMode: number | null;
+  alphaMode: number;
+  disableDepthWrite: boolean;
+  needDepthPrePass: boolean;
+  backFaceCulling: boolean;
 }
 
 function classifyMeshLayer(
@@ -154,6 +166,10 @@ function isIgnoredMesh(nodeName: string, matName: string, ignorePatterns: string
   return ignorePatterns.some((pat) => combined.includes(pat.toLowerCase()));
 }
 
+function isInternalOrganMesh(mesh: AbstractMesh, prefix: string): boolean {
+  return mesh.name.startsWith(prefix) || (mesh.parent?.name?.startsWith(prefix) ?? false);
+}
+
 /** Configure Babylon Draco decoder paths cleanly for both compressed and standard glTF/GLB assets */
 export function configureDracoSupport(): void {
   DracoCompression.Configuration = {
@@ -173,9 +189,14 @@ export async function loadCharacterModel(
 ): Promise<LoadedCharacter> {
   configureDracoSupport();
 
+  const baseUrl = import.meta.env.BASE_URL.endsWith('/')
+    ? import.meta.env.BASE_URL
+    : `${import.meta.env.BASE_URL}/`;
+  const modelsRootUrl = `${baseUrl}models/`;
+
   const result = await SceneLoader.ImportMeshAsync(
     '',
-    './models/',
+    modelsRootUrl,
     profile.modelFile,
     scene,
     (evt) => {
@@ -201,19 +222,9 @@ export async function loadCharacterModel(
     (m) => m.getTotalVertices() > 0 && m.name !== '__root__'
   );
 
-  // Bake static rigs on CPU so scene.multiPickWithRay hits exact standing body triangles.
-  // IMPORTANT: Some MMD GLBs (e.g., lynae.glb) share ONE VertexBuffer across 45 primitives
-  // AND already store upright Y-up standing vertices (while bones have zeroed local translations).
-  // Calling applySkeleton() on those collapses shared vertices to 0 — only bake when bind-pose is NOT upright,
-  // and never transform the same shared POSITION buffer more than once!
+  // Bake static rigs on CPU only when profile explicitly requests it (e.g., Z-up static rigged GLBs)
   const isStaticRig = result.animationGroups.length === 0;
   if (isStaticRig) {
-    // Use explicit per-profile bakeStaticSkeleton flag (zero fragile heuristics):
-    // - character.glb (bakeStaticSkeleton: true): Z-up static rig where EVERY skinned sub-mesh MUST run
-    //   applySkeleton() before detaching skeleton (exact proven behavior from 8a05d40). Note: glTF sub-meshes
-    //   may share the same underlying ArrayBuffer view, so never skip by posData identity here!
-    // - lynae.glb (bakeStaticSkeleton: false): upright Y-up MMD shared-VertexBuffer rig where detaching
-    //   skeleton directly preserves the exact standing geometry without collapsing shared buffers.
     for (const abstractMesh of allRenderMeshes) {
       if (abstractMesh instanceof Mesh && abstractMesh.skeleton) {
         abstractMesh.computeWorldMatrix(true);
@@ -226,17 +237,22 @@ export async function loadCharacterModel(
     }
   }
 
-  // Filter out permanent Outline / Collider / Shadow junk meshes before computing bounds
-  const renderMeshes: AbstractMesh[] = [];
+  // Partition ignored meshes, internal real 3D organ meshes, and outer body/hair/cloth meshes
+  const outerMeshes: AbstractMesh[] = [];
+  const internalMeshes: AbstractMesh[] = [];
   const ignoredMeshes: AbstractMesh[] = [];
+  const organPrefix = profile.internalOrganPrefix ?? 'Organ_';
+
   for (const mesh of allRenderMeshes) {
     const matName = mesh.material?.name || '';
     if (isIgnoredMesh(mesh.name, matName, profile.ignoreMeshes)) {
       mesh.isVisible = false;
       mesh.isPickable = false;
       ignoredMeshes.push(mesh);
+    } else if (profile.hasEmbeddedOrgans && isInternalOrganMesh(mesh, organPrefix)) {
+      internalMeshes.push(mesh);
     } else {
-      renderMeshes.push(mesh);
+      outerMeshes.push(mesh);
     }
   }
 
@@ -246,14 +262,17 @@ export async function loadCharacterModel(
     rootNode.computeWorldMatrix(true);
   }
 
-  // Compute raw height from core body/face/shoe meshes ONLY (excluding flowing hair/cloth)
+  // Compute raw height from outer body/face/shoe meshes ONLY (excluding flowing hair/cloth)
   const excludeBoundsPats = profile.normalize.boundsExcludePatterns.map((p) => p.toLowerCase());
-  const boundsRefMeshes = renderMeshes.filter((m) => {
+  const boundsRefMeshes = outerMeshes.filter((m) => {
     const matLow = (m.material?.name || '').toLowerCase();
     const parLow = (m.parent?.name || '').toLowerCase();
-    return !excludeBoundsPats.some((p) => matLow.includes(p) || parLow.includes(p));
+    const selfLow = m.name.toLowerCase();
+    return !excludeBoundsPats.some(
+      (p) => matLow.includes(p) || parLow.includes(p) || selfLow.includes(p)
+    );
   });
-  const refList = boundsRefMeshes.length > 0 ? boundsRefMeshes : renderMeshes;
+  const refList = boundsRefMeshes.length > 0 ? boundsRefMeshes : outerMeshes;
 
   let rawMinY = Infinity;
   let rawMaxY = -Infinity;
@@ -273,7 +292,7 @@ export async function loadCharacterModel(
   }
   rootNode.computeWorldMatrix(true);
 
-  // Re-measure post-scale bounds to ground feet strictly at y = 0 and center X at 0
+  // Re-measure post-scale bounds to ground feet strictly at y = 0
   let minX = Infinity;
   let minY = Infinity;
   let minZ = Infinity;
@@ -304,7 +323,24 @@ export async function loadCharacterModel(
 
   rootNode.position.y = -minY;
   rootNode.computeWorldMatrix(true);
-  for (const mesh of renderMeshes) {
+
+  const originalInternalMats = new Set<Material>();
+  for (const m of internalMeshes) {
+    if (m.material) {
+      originalInternalMats.add(m.material);
+    }
+  }
+
+  const embeddedOrgansRig =
+    profile.hasEmbeddedOrgans && internalMeshes.length > 0
+      ? buildEmbeddedOrgansRig(scene, gltfRoot ?? rootNode, internalMeshes)
+      : undefined;
+
+  for (const mesh of outerMeshes) {
+    mesh.computeWorldMatrix(true);
+    mesh.refreshBoundingInfo(false, false);
+  }
+  for (const mesh of internalMeshes) {
     mesh.computeWorldMatrix(true);
     mesh.refreshBoundingInfo(false, false);
   }
@@ -315,7 +351,7 @@ export async function loadCharacterModel(
     size: new Vector3(maxX - minX, maxY - minY, maxZ - minZ),
   };
 
-  // Locate spine transform node (supports English & Japanese/Chinese bone names)
+  // Locate spine transform node if rigged (supports English & Japanese/Chinese bone names)
   let spineNode: TransformNode | null = null;
   if (profile.calibration.spineReferenceBone) {
     spineNode =
@@ -324,25 +360,40 @@ export async function loadCharacterModel(
       null;
   }
 
-  // Store original materials + baseline albedo/diffuse for smooth skin pallor (Phase 4)
+  // Store original outer materials + transparency/depth baselines + baseline albedo for skin pallor
   const originalMaterials = new Map<AbstractMesh, Material | null>();
   const uniqueOriginalMats = new Set<Material>();
+  const origMatStates = new Map<Material, OriginalOuterMatState>();
   const baseSkinAlbedos = new Map<Material, Color3>();
 
-  const xrayMat = createXRayHologramMaterial(`mat_xray_${profile.id}`, scene, 0.28);
-  const xrayHairMat = createXRayHologramMaterial(`mat_xray_hair_${profile.id}`, scene, 0.14);
+  const xrayMat = profile.hasEmbeddedOrgans
+    ? null
+    : createXRayHologramMaterial(`mat_xray_${profile.id}`, scene, 0.28);
+  const xrayHairMat = profile.hasEmbeddedOrgans
+    ? null
+    : createXRayHologramMaterial(`mat_xray_hair_${profile.id}`, scene, 0.14);
 
   const layers: MeshLayerItem[] = [];
   const meshesByLayerId = new Map<string, AbstractMesh[]>();
   const bodyHitMeshes: AbstractMesh[] = [];
   const skinMaterials = new Set<Material>();
 
-  renderMeshes.forEach((mesh, idx) => {
+  outerMeshes.forEach((mesh, idx) => {
     const mat = mesh.material;
     originalMaterials.set(mesh, mat);
     if (mat) {
       uniqueOriginalMats.add(mat);
-      // Clean alpha sorting on Chinese/MMD transparent glass/eyelash materials
+      if (!origMatStates.has(mat)) {
+        origMatStates.set(mat, {
+          alpha: mat.alpha,
+          transparencyMode: mat instanceof PBRMaterial ? mat.transparencyMode : null,
+          alphaMode: mat.alphaMode,
+          disableDepthWrite: mat.disableDepthWrite,
+          needDepthPrePass: mat.needDepthPrePass,
+          backFaceCulling: mat.backFaceCulling,
+        });
+      }
+      // Clean alpha sorting on transparent glass/eyelash materials
       if (mat instanceof PBRMaterial && mat.transparencyMode === PBRMaterial.PBRMATERIAL_ALPHABLEND) {
         mat.needDepthPrePass = false;
       }
@@ -350,12 +401,14 @@ export async function loadCharacterModel(
     mesh.renderingGroupId = 0;
 
     const matName = mat?.name || 'default';
-    // Preserve Object_* layer IDs for character.glb; use material name for multi-primitive GLBs like lynae.glb
-    const layerId = mesh.parent?.name?.startsWith('Object_')
-      ? mesh.parent.name
-      : matName !== 'default'
-        ? matName
-        : mesh.name || `mesh_${idx}`;
+    // Preserve Object_* layer IDs cleanly whether mesh itself or parent carries Object_* name
+    const layerId = mesh.name.startsWith('Object_')
+      ? mesh.name
+      : mesh.parent?.name?.startsWith('Object_')
+        ? mesh.parent.name
+        : matName !== 'default'
+          ? matName
+          : mesh.name || `mesh_${idx}`;
 
     const { labelTh, category, surfaceType } = classifyMeshLayer(layerId, matName, profile);
     const shouldHide =
@@ -373,7 +426,7 @@ export async function loadCharacterModel(
       }
     }
 
-    // Core anatomical body/head meshes are pickable for bullet entry/exit raycasting
+    // Core anatomical body/head meshes are pickable for bullet/stab/slash entry & exit raycasting
     const isCharacterBody = category === 'body' || category === 'face';
     mesh.isPickable = isCharacterBody;
     mesh.metadata = {
@@ -408,7 +461,7 @@ export async function loadCharacterModel(
   let xrayEnabled = false;
   let xrayOpacity = 0.28;
 
-  const isOuterMesh = (mesh: AbstractMesh): boolean => {
+  const isLegacyOuterAccessory = (mesh: AbstractMesh): boolean => {
     const matName = (originalMaterials.get(mesh)?.name || '').toLowerCase();
     return (
       matName.includes('hair') ||
@@ -419,27 +472,103 @@ export async function loadCharacterModel(
     );
   };
 
+  const isEmbeddedHairOrAccessory = (mesh: AbstractMesh): boolean => {
+    const meta = mesh.metadata as { category?: string; surfaceType?: string } | null;
+    if (meta?.category === 'hair' || meta?.category === 'clothing') return true;
+    if (meta?.surfaceType === 'hair' || meta?.surfaceType === 'accessory') return true;
+    return isLegacyOuterAccessory(mesh);
+  };
+
+  const restoreOuterMaterialState = (mat: Material) => {
+    const orig = origMatStates.get(mat);
+    if (!orig) return;
+    mat.alpha = orig.alpha;
+    mat.alphaMode = orig.alphaMode;
+    mat.disableDepthWrite = orig.disableDepthWrite;
+    mat.needDepthPrePass = orig.needDepthPrePass;
+    mat.backFaceCulling = orig.backFaceCulling;
+    if (mat instanceof PBRMaterial) {
+      mat.transparencyMode = orig.transparencyMode;
+    }
+  };
+
+  const applyOuterMeshXRayState = (mesh: AbstractMesh) => {
+    if (!profile.hasEmbeddedOrgans) {
+      if (xrayEnabled) {
+        mesh.material = isLegacyOuterAccessory(mesh) ? xrayHairMat : xrayMat;
+      } else {
+        mesh.material = originalMaterials.get(mesh) ?? null;
+      }
+      mesh.renderingGroupId = 0;
+      return;
+    }
+
+    const origMat = originalMaterials.get(mesh) ?? null;
+    mesh.material = origMat;
+    mesh.renderingGroupId = 0;
+
+    if (!xrayEnabled || xrayOpacity >= 0.995) {
+      mesh.layerMask = 0x0fffffff;
+      mesh.visibility = 1.0;
+      mesh.alphaIndex = Number.MAX_VALUE;
+      if (origMat) {
+        restoreOuterMaterialState(origMat);
+      }
+      return;
+    }
+
+    if (xrayOpacity <= 0.005) {
+      // Hide visually at 0% opacity while keeping isVisible & isPickable untouched for raycasting
+      mesh.layerMask = 0;
+      mesh.visibility = 0;
+      if (origMat) {
+        restoreOuterMaterialState(origMat);
+      }
+      return;
+    }
+
+    const isExtra = isEmbeddedHairOrAccessory(mesh);
+    const targetAlpha = isExtra ? Math.min(1, xrayOpacity * 0.65) : xrayOpacity;
+    const isBodyOrFace =
+      mesh.metadata?.category === 'body' || mesh.metadata?.category === 'face';
+
+    mesh.layerMask = 0x0fffffff;
+    mesh.visibility = 1.0;
+    // Draw faded outer meshes strictly AFTER opaque (0) and translucent (10) internal organs
+    mesh.alphaIndex = isExtra ? 110 : 100;
+
+    if (origMat) {
+      const orig = origMatStates.get(origMat);
+      if (origMat instanceof PBRMaterial) {
+        origMat.transparencyMode = PBRMaterial.PBRMATERIAL_ALPHABLEND;
+      }
+      origMat.alphaMode = Material.MATERIAL_ALPHABLEND;
+      origMat.alpha = targetAlpha;
+      origMat.disableDepthWrite = true;
+      origMat.needDepthPrePass = false;
+      origMat.backFaceCulling = isBodyOrFace ? true : (orig?.backFaceCulling ?? false);
+    }
+  };
+
   const setXRayMode = (enabled: boolean, opacity?: number) => {
     xrayEnabled = enabled;
     if (opacity !== undefined) {
       xrayOpacity = Math.max(0, Math.min(1, opacity));
     }
-    updateXRayOpacity(xrayMat, xrayOpacity);
-    updateXRayOpacity(xrayHairMat, xrayOpacity * 0.45);
 
-    for (const mesh of renderMeshes) {
-      if (xrayEnabled) {
-        mesh.material = isOuterMesh(mesh) ? xrayHairMat : xrayMat;
-      } else {
-        mesh.material = originalMaterials.get(mesh) ?? null;
-      }
-      mesh.renderingGroupId = 0;
+    if (xrayMat && xrayHairMat) {
+      updateXRayOpacity(xrayMat, xrayOpacity);
+      updateXRayOpacity(xrayHairMat, xrayOpacity * 0.45);
+    }
+
+    for (const mesh of outerMeshes) {
+      applyOuterMeshXRayState(mesh);
     }
   };
 
   const setXRayTheme = (theme: BackgroundPreset) => {
-    applyXRayTheme(xrayMat, theme);
-    applyXRayTheme(xrayHairMat, theme);
+    if (xrayMat) applyXRayTheme(xrayMat, theme);
+    if (xrayHairMat) applyXRayTheme(xrayHairMat, theme);
   };
 
   const setLayerVisible = (layerId: string, visible: boolean) => {
@@ -447,8 +576,8 @@ export async function loadCharacterModel(
     if (meshes) {
       for (const mesh of meshes) {
         mesh.isVisible = visible;
-        if (visible && xrayEnabled) {
-          mesh.material = isOuterMesh(mesh) ? xrayHairMat : xrayMat;
+        if (visible) {
+          applyOuterMeshXRayState(mesh);
         }
       }
     }
@@ -486,14 +615,20 @@ export async function loadCharacterModel(
     for (const sk of importedSkeletons) {
       sk.dispose();
     }
-    for (const mesh of [...renderMeshes, ...ignoredMeshes]) {
-      mesh.dispose(false, false);
+    embeddedOrgansRig?.dispose?.();
+    for (const mesh of [...outerMeshes, ...internalMeshes, ...ignoredMeshes]) {
+      if (!mesh.isDisposed()) {
+        mesh.dispose(false, false);
+      }
     }
     for (const mat of uniqueOriginalMats) {
       mat.dispose(true, true);
     }
-    xrayMat.dispose(true, true);
-    xrayHairMat.dispose(true, true);
+    for (const mat of originalInternalMats) {
+      mat.dispose(true, false);
+    }
+    xrayMat?.dispose(true, true);
+    xrayHairMat?.dispose(true, true);
     rootNode.dispose(false, false);
   };
 
@@ -502,10 +637,11 @@ export async function loadCharacterModel(
   return {
     profile,
     rootNode,
-    meshes: renderMeshes,
+    meshes: outerMeshes,
     bodyHitMeshes,
     layers,
     spineNode,
+    embeddedOrgansRig,
     animationGroups: result.animationGroups,
     worldBounds,
     setXRayMode,

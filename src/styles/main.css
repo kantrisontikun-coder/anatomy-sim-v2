@@ -938,7 +938,7 @@ body.mode-aim-cursor #render-canvas {
 
 .weapon-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
   gap: 6px;
 }
 
@@ -1422,6 +1422,10 @@ body.mode-aim-cursor #render-canvas {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
   width: 100%;
+}
+
+.segmented-group.char-group.single-col {
+  grid-template-columns: 1fr;
 }
 
 /* Collapsible Slow-Motion Replay Scrubber Bar */

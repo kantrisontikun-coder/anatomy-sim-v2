@@ -3957,6 +3957,9 @@ export class DismembermentController {
     for (const entry of this.standingSplitEntries) {
       if (!entry.mesh.isDisposed() && !entry.sourceOriginal.isDisposed()) {
         entry.mesh.material = entry.sourceOriginal.material;
+        entry.mesh.visibility = entry.sourceOriginal.visibility;
+        entry.mesh.layerMask = entry.sourceOriginal.layerMask;
+        entry.mesh.alphaIndex = entry.sourceOriginal.alphaIndex;
       }
     }
   }
@@ -4205,7 +4208,8 @@ export class DismembermentController {
     const py = planePoint.y;
     const pz = planePoint.z;
 
-    for (const organMesh of organsRig.allOrganMeshes) {
+    const targetVisuals = organsRig.allVisualMeshes ?? organsRig.allOrganMeshes;
+    for (const organMesh of targetVisuals) {
       if (!organMesh || organMesh.isDisposed()) continue;
 
       organMesh.computeWorldMatrix(true);

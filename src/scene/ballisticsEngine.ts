@@ -33,6 +33,7 @@ import type {
   Vec3Config,
   WeaponSpec,
 } from '../types';
+import { resolveOrganIdAtWorldPoint } from './embeddedOrganMapper';
 import type { BuiltOrgansRig } from './organBuilder';
 import type { CommittedOrganDamage, TraumaRegistry } from './traumaRegistry';
 
@@ -762,7 +763,7 @@ export class BallisticsEngine {
       const map = new Map<OrganId, OrganSpan>();
       for (const h of fHits) {
         if (!h.pickedMesh || !h.pickedPoint) continue;
-        const organId = h.pickedMesh.metadata?.organId as OrganId | undefined;
+        const organId = resolveOrganIdAtWorldPoint(h.pickedMesh, h.pickedPoint.y);
         if (!organId) continue;
         const dStart = h.distance;
         const revExit = revExitMap.get(h.pickedMesh) ?? dStart + 0.025;
@@ -944,7 +945,14 @@ export class BallisticsEngine {
             let shardEnd = shardOrigin.add(shardDir.scale(shardLenM));
             let hitOrganId: OrganId | null = null;
             if (shardHits.length > 0 && shardHits[0].pickedMesh && shardHits[0].pickedPoint) {
-              hitOrganId = (shardHits[0].pickedMesh.metadata?.organId as OrganId) ?? null;
+              const resolvedShardId = resolveOrganIdAtWorldPoint(
+                shardHits[0].pickedMesh,
+                shardHits[0].pickedPoint.y
+              );
+              hitOrganId =
+                resolvedShardId === 'ribcage' || resolvedShardId === 'spine'
+                  ? null
+                  : resolvedShardId;
               shardEnd = shardHits[0].pickedPoint.add(shardDir.scale(0.012));
               if (hitOrganId) {
                 rawFragmentHits.push({
@@ -1117,10 +1125,13 @@ export class BallisticsEngine {
         let closestSample = samples[Math.floor(samples.length / 2)];
 
         for (const m of meshes) {
+          const isCompositeRib =
+            organId === 'ribcage' && m.metadata?.isCompositeCranialThoracic === true;
           const bb = m.getBoundingInfo().boundingBox;
           const bbMin = bb.minimumWorld;
           const bbMax = bb.maximumWorld;
           for (const sp of samples) {
+            if (isCompositeRib && (sp.pt.y > 1.385 || sp.pt.y < 1.07)) continue;
             const d = distancePointToAabb(sp.pt, bbMin, bbMax);
             if (d < minDistM) {
               minDistM = d;

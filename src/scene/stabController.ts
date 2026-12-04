@@ -220,7 +220,7 @@ export class StabController {
   private readonly callbacks: StabControllerCallbacks;
 
   private enabled = false;
-  private presetId: BladePresetId = 'chef_knife';
+  private presetId: BladePresetId = 'katana';
   private thrustForceN = 260;
   private rollAngleDeg = 0;
   private aimDirectionMode: StabAimDirectionMode = 'camera';

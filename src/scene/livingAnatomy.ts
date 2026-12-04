@@ -107,6 +107,7 @@ export class LivingAnatomyController {
   private readonly ribcageBasePos: Vector3;
   private readonly heartBaseScale: Vector3;
   private readonly ribcageBaseScale: Vector3;
+  private readonly ribcagePivotLocal: Vector3;
 
   // Accumulated injury flags
   private rightLungInjured = false;
@@ -126,9 +127,14 @@ export class LivingAnatomyController {
     this.scene = scene;
     this.organsRig = organsRig;
 
-    // Cavity fluid meshes live inside organRoot so they follow calibration automatically!
+    // Cavity fluid meshes live inside organRoot (or subjectRig anatomical cavity frame for embedded GLB anatomy)
     this.organFXRoot = new TransformNode('living_anatomy_organ_fx', scene);
-    this.organFXRoot.parent = organsRig.organRoot;
+    if (organsRig.isEmbeddedAnatomy) {
+      this.organFXRoot.parent = subjectRig;
+      this.organFXRoot.position.set(0, 1.028, 0.002);
+    } else {
+      this.organFXRoot.parent = organsRig.organRoot;
+    }
 
     // Exact world-hit localized decals/GI leaks live under subjectRig (follow recoil!)
     this.bodyFXRoot = new TransformNode('living_anatomy_body_fx', scene);
@@ -136,15 +142,43 @@ export class LivingAnatomyController {
 
     // Locate individual lungs & capture base positions
     this.rightLungMesh =
-      organsRig.organMeshes.lungs.find((m) => m.name === 'organ_lung_right') ?? null;
+      organsRig.organMeshes.lungs.find(
+        (m) => m.name === 'organ_lung_right' || m.metadata?.organSide === 'right'
+      ) ?? null;
     this.leftLungMesh =
-      organsRig.organMeshes.lungs.find((m) => m.name === 'organ_lung_left') ?? null;
+      organsRig.organMeshes.lungs.find(
+        (m) => m.name === 'organ_lung_left' || m.metadata?.organSide === 'left'
+      ) ?? null;
     this.rightLungBasePos = this.rightLungMesh?.position.clone() ?? Vector3.Zero();
     this.leftLungBasePos = this.leftLungMesh?.position.clone() ?? Vector3.Zero();
     this.heartBasePos = organsRig.organGroups.heart.position.clone();
     this.ribcageBasePos = organsRig.organGroups.ribcage.position.clone();
     this.heartBaseScale = organsRig.organGroups.heart.scaling.clone();
     this.ribcageBaseScale = organsRig.organGroups.ribcage.scaling.clone();
+
+    if (organsRig.isEmbeddedAnatomy) {
+      const thoracicRibs = organsRig.organMeshes.ribcage.filter(
+        (m) => !m.metadata?.isCompositeCranialThoracic
+      );
+      const refRibs = thoracicRibs.length > 0 ? thoracicRibs : organsRig.organMeshes.ribcage;
+      if (refRibs.length > 0) {
+        const sum = Vector3.Zero();
+        let count = 0;
+        for (const m of refRibs) {
+          m.refreshBoundingInfo(false, false);
+          const c = m.getBoundingInfo().boundingBox.center;
+          if (Number.isFinite(c.x) && Number.isFinite(c.y) && Number.isFinite(c.z)) {
+            sum.addInPlace(c);
+            count++;
+          }
+        }
+        this.ribcagePivotLocal = count > 0 ? sum.scale(1 / count) : new Vector3(0, 1.21, -0.01);
+      } else {
+        this.ribcagePivotLocal = new Vector3(0, 1.21, -0.01);
+      }
+    } else {
+      this.ribcagePivotLocal = Vector3.Zero();
+    }
 
     // Shared materials
     this.matInternalBlood = new PBRMaterial('mat_internal_cavity_blood', scene);
@@ -217,15 +251,20 @@ export class LivingAnatomyController {
     this.hemoperitoneumMesh.isPickable = false;
     this.hemoperitoneumMesh.setEnabled(false);
 
-    // 3. Cardiac Tamponade (distended bloody pericardial sac wrapping heart inside heart group)
+    // 3. Cardiac Tamponade (distended bloody pericardial sac wrapping heart)
     this.tamponadeSacMesh = MeshBuilder.CreateSphere(
       'fx_cardiac_tamponade_sac',
       { diameterX: 0.088, diameterY: 0.095, diameterZ: 0.076, segments: 18 },
       scene
     );
     this.tamponadeSacMesh.material = this.matPericardialBlood;
-    this.tamponadeSacMesh.parent = organsRig.organGroups.heart;
-    this.tamponadeSacMesh.position.set(-0.016, 0.238, 0.018);
+    if (organsRig.isEmbeddedAnatomy) {
+      this.tamponadeSacMesh.parent = this.organFXRoot;
+      this.tamponadeSacMesh.position.set(-0.016, 0.21, 0.008);
+    } else {
+      this.tamponadeSacMesh.parent = organsRig.organGroups.heart;
+      this.tamponadeSacMesh.position.set(-0.016, 0.238, 0.018);
+    }
     this.tamponadeSacMesh.isPickable = false;
     this.tamponadeSacMesh.setEnabled(false);
 
@@ -365,18 +404,32 @@ export class LivingAnatomyController {
     const ribBreathScale = 1 + breathWave * 0.018;
     const lungBreathScale = 1 + breathWave * 0.028;
 
-    // Apply subtle chest ribcage expansion around thoracic center (0, 0.24, 0)
+    // Apply subtle chest ribcage expansion around thoracic center
     const ribGroup = this.organsRig.organGroups.ribcage;
-    ribGroup.scaling.set(
-      this.ribcageBaseScale.x * ribBreathScale,
-      this.ribcageBaseScale.y * (1 + breathWave * 0.01),
-      this.ribcageBaseScale.z * ribBreathScale
-    );
-    ribGroup.position.set(
-      this.ribcageBasePos.x,
-      this.ribcageBasePos.y + breathWave * 0.002,
-      this.ribcageBasePos.z
-    );
+    if (this.organsRig.isEmbeddedAnatomy) {
+      const sXZ = 1 + breathWave * 0.006;
+      const sY = 1 + breathWave * 0.002;
+      const sx = this.ribcageBaseScale.x * sXZ;
+      const sy = this.ribcageBaseScale.y * sY;
+      const sz = this.ribcageBaseScale.z * sXZ;
+      ribGroup.scaling.set(sx, sy, sz);
+      ribGroup.position.set(
+        this.ribcageBasePos.x + this.ribcagePivotLocal.x * (this.ribcageBaseScale.x - sx),
+        this.ribcageBasePos.y + this.ribcagePivotLocal.y * (this.ribcageBaseScale.y - sy),
+        this.ribcageBasePos.z + this.ribcagePivotLocal.z * (this.ribcageBaseScale.z - sz)
+      );
+    } else {
+      ribGroup.scaling.set(
+        this.ribcageBaseScale.x * ribBreathScale,
+        this.ribcageBaseScale.y * (1 + breathWave * 0.01),
+        this.ribcageBaseScale.z * ribBreathScale
+      );
+      ribGroup.position.set(
+        this.ribcageBasePos.x,
+        this.ribcageBasePos.y + breathWave * 0.002,
+        this.ribcageBasePos.z
+      );
+    }
 
     // Apply per-lung pleural fluid FX (and lung transform only when OrganPhysicsController is inactive)
     const updateLung = (

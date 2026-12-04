@@ -113,6 +113,10 @@ export interface CharacterProfileConfig {
     skinMeshes: string[];
     clothMeshes: string[];
   };
+  /** True when the character GLB already contains real 3D internal organ meshes */
+  hasEmbeddedOrgans?: boolean;
+  /** Mesh/node name prefix identifying internal organ meshes (e.g. 'Organ_') */
+  internalOrganPrefix?: string;
   calibration: CalibrationConfig;
 }
 

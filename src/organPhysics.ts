@@ -345,7 +345,13 @@ function isFiniteVec3(v: Vector3): boolean {
   return Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z);
 }
 
-function readOrganMetadata(mesh: AbstractMesh): { organId?: string; isSkeleton?: boolean; isOrgan?: boolean } {
+function readOrganMetadata(mesh: AbstractMesh): {
+  organId?: string;
+  isSkeleton?: boolean;
+  isOrgan?: boolean;
+  isMembrane?: boolean;
+  organSide?: 'left' | 'right';
+} {
   const raw: unknown = mesh.metadata;
   if (typeof raw !== 'object' || raw === null) {
     return {};
@@ -355,6 +361,11 @@ function readOrganMetadata(mesh: AbstractMesh): { organId?: string; isSkeleton?:
     organId: typeof rec['organId'] === 'string' ? rec['organId'] : undefined,
     isSkeleton: typeof rec['isSkeleton'] === 'boolean' ? rec['isSkeleton'] : undefined,
     isOrgan: typeof rec['isOrgan'] === 'boolean' ? rec['isOrgan'] : undefined,
+    isMembrane: typeof rec['isMembrane'] === 'boolean' ? rec['isMembrane'] : undefined,
+    organSide:
+      rec['organSide'] === 'left' || rec['organSide'] === 'right'
+        ? rec['organSide']
+        : undefined,
   };
 }
 
@@ -363,7 +374,7 @@ function isExcludedMesh(mesh: AbstractMesh): boolean {
     return true;
   }
   const meta = readOrganMetadata(mesh);
-  if (meta.isSkeleton) {
+  if (meta.isSkeleton || meta.isMembrane) {
     return true;
   }
 
@@ -447,7 +458,7 @@ function classifyOrganMesh(
     return 'heart';
   }
   if (combined.includes('lung') || combined.includes('pulmon')) {
-    const side = detectSideFromTextOrCentroid(nameLower, localCentroid.x);
+    const side = meta.organSide ?? detectSideFromTextOrCentroid(nameLower, localCentroid.x);
     return side === 'left' ? 'lung_left' : 'lung_right';
   }
   if (combined.includes('diaphragm')) {
@@ -476,7 +487,7 @@ function classifyOrganMesh(
     return 'spleen';
   }
   if (combined.includes('kidney') || combined.includes('renal')) {
-    const side = detectSideFromTextOrCentroid(nameLower, localCentroid.x);
+    const side = meta.organSide ?? detectSideFromTextOrCentroid(nameLower, localCentroid.x);
     return side === 'left' ? 'kidney_left' : 'kidney_right';
   }
   if (

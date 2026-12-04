@@ -156,11 +156,6 @@ export const BLADE_PRESETS: Readonly<Record<BladePresetId, BladePreset>> = {
 };
 
 export const BLADE_PRESET_LIST: readonly BladePreset[] = [
-  BLADE_PRESETS.pocket_knife,
-  BLADE_PRESETS.chef_knife,
-  BLADE_PRESETS.dagger,
-  BLADE_PRESETS.ice_pick,
-  BLADE_PRESETS.combat_knife,
   BLADE_PRESETS.katana,
 ];
 

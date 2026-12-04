@@ -1,4 +1,5 @@
 import {
+  AbstractMesh,
   Color3,
   Curve3,
   Mesh,
@@ -19,7 +20,10 @@ export interface BuiltOrgansRig {
   organGroups: Record<OrganId, TransformNode>;
   organMeshes: Record<OrganId, Mesh[]>;
   allOrganMeshes: Mesh[];
-  materials: OrganMaterialSet;
+  materials?: OrganMaterialSet;
+  isEmbeddedAnatomy?: boolean;
+  allVisualMeshes?: AbstractMesh[];
+  dispose?: () => void;
   setSkeletonVisible: (visible: boolean) => void;
   isSkeletonVisible: () => boolean;
   setXRayVisible: (visible: boolean) => void;

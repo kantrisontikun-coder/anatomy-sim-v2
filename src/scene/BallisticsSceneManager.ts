@@ -492,8 +492,10 @@ export class BallisticsSceneManager {
     );
     this.character.rootNode.parent = this.subjectRig;
 
-    this.organsRig = buildFullBodyOrgansRig(this.scene);
-    this.organsRig.organRoot.parent = this.subjectRig;
+    this.organsRig = this.character.embeddedOrgansRig ?? buildFullBodyOrgansRig(this.scene);
+    if (!this.organsRig.isEmbeddedAnatomy) {
+      this.organsRig.organRoot.parent = this.subjectRig;
+    }
     this.ballistics = new BallisticsEngine(
       this.scene,
       this.organsRig,
@@ -539,7 +541,7 @@ export class BallisticsSceneManager {
     );
     this.organPhysics = new OrganPhysicsController(this.organsRig.organRoot, {
       worldUnitsPerCm: 0.01,
-      maxDisplacementCm: 1.1,
+      maxDisplacementCm: this.organsRig.isEmbeddedAnatomy ? 0.45 : 1.1,
       includeAuxiliarySoftOrgans: true,
     });
     this.landmarksRig = new AnatomicalLandmarksRig(
@@ -1910,20 +1912,22 @@ export class BallisticsSceneManager {
     }
     if (!this.organsRig) return;
 
-    const { position, rotation, scale } = this.calibration.organRoot;
-    this.organsRig.organRoot.position.set(position.x, position.y, position.z);
-    this.organsRig.organRoot.rotation.set(rotation.x, rotation.y, rotation.z);
-    this.organsRig.organRoot.scaling.set(scale.x, scale.y, scale.z);
+    if (!this.organsRig.isEmbeddedAnatomy) {
+      const { position, rotation, scale } = this.calibration.organRoot;
+      this.organsRig.organRoot.position.set(position.x, position.y, position.z);
+      this.organsRig.organRoot.rotation.set(rotation.x, rotation.y, rotation.z);
+      this.organsRig.organRoot.scaling.set(scale.x, scale.y, scale.z);
 
-    // Apply independent per-organ offsets and scales (resetting defaults so switching characters stays isolated)
-    const bs = this.calibration.brainScale ?? { x: 1, y: 1, z: 1 };
-    const scales = this.calibration.perOrganScales ?? {};
-    const offsets = this.calibration.perOrganOffsets ?? {};
-    for (const [id, grp] of Object.entries(this.organsRig.organGroups) as [OrganId, TransformNode][]) {
-      const off = offsets[id];
-      grp.position.set(off?.x ?? 0, off?.y ?? 0, off?.z ?? 0);
-      const sc = scales[id] ?? (id === 'brain' ? bs : undefined);
-      grp.scaling.set(sc?.x ?? 1, sc?.y ?? 1, sc?.z ?? 1);
+      // Apply independent per-organ offsets and scales (resetting defaults so switching characters stays isolated)
+      const bs = this.calibration.brainScale ?? { x: 1, y: 1, z: 1 };
+      const scales = this.calibration.perOrganScales ?? {};
+      const offsets = this.calibration.perOrganOffsets ?? {};
+      for (const [id, grp] of Object.entries(this.organsRig.organGroups) as [OrganId, TransformNode][]) {
+        const off = offsets[id];
+        grp.position.set(off?.x ?? 0, off?.y ?? 0, off?.z ?? 0);
+        const sc = scales[id] ?? (id === 'brain' ? bs : undefined);
+        grp.scaling.set(sc?.x ?? 1, sc?.y ?? 1, sc?.z ?? 1);
+      }
     }
 
     this.landmarksRig?.updatePositions(
