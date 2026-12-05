@@ -74,6 +74,8 @@ import type { SlashTraumaReport } from './slashEngine';
 import { createProceduralStudioEnvironment } from './studioEnvironment';
 import { TraumaRegistry } from './traumaRegistry';
 import { WeaponModelController } from './weaponModelController';
+import type { BladePresetId } from './bladePresets';
+import type { SlashWeaponId } from './slashWeapons';
 
 export function getDefaultCalibration(charId: CharacterId = DEFAULT_MODEL_ID): CalibrationConfig {
   return JSON.parse(JSON.stringify(CHARACTER_PROFILES[charId].calibration)) as CalibrationConfig;
@@ -530,7 +532,7 @@ export class BallisticsSceneManager {
     this.calibration = loadStoredCalibration(this.activeCharacterId);
 
     this.weaponModels = new WeaponModelController(this.scene, this.subjectRig);
-    const weaponLoadPromise = this.weaponModels.loadAll();
+    const weaponLoadPromise = this.weaponModels.loadAll(this.activeWeaponId, 'katana');
 
     this.character = await loadCharacterModel(
       this.scene,
@@ -1139,10 +1141,10 @@ export class BallisticsSceneManager {
 
     const { pistolLoaded, katanaLoaded } = await weaponLoadPromise;
     if (!pistolLoaded) {
-      this.recordError('Failed to load models/weapon_pistol.glb');
+      this.recordError(`Failed to load models/${this.weaponModels.getActiveFirearmEntry().model.file}`);
     }
     if (!katanaLoaded) {
-      this.recordError('Failed to load models/weapon_katana.glb');
+      this.recordError(`Failed to load models/${this.weaponModels.getActiveMeleeEntry().model.file}`);
     }
     this.weaponModels.setCharacterHeight(this.character.worldBounds.size.y);
     this.weaponModels.setSimulatorMode(this.simulatorMode);
@@ -1575,6 +1577,7 @@ export class BallisticsSceneManager {
     }
 
     this.weaponModels?.setSimulatorMode(mode);
+    this.syncActiveMeleeModel();
     this.syncGunVisibility();
     this.callbacks.onSimulatorModeChanged?.(mode);
     this.callbacks.onScrubberChanged?.(this.getScrubberState());
@@ -1604,7 +1607,31 @@ export class BallisticsSceneManager {
   setWeapon(weaponId: WeaponId): void {
     this.activeWeaponId = weaponId;
     this.activeAmmoId = getDefaultAmmoForWeapon(weaponId);
+    // Load the new 3D firearm (MuzzlePoint) and dispose the previous GLB
+    void this.weaponModels?.setActiveFirearm(weaponId).then(() => this.syncGunVisibility());
     this.syncGunVisibility();
+  }
+
+  /** Selects the stab/slash weapon preset and swaps the 3D melee model (BladeBase/BladeTip). */
+  setMeleeWeapon(mode: 'stab' | 'slash', presetId: BladePresetId | SlashWeaponId): void {
+    if (mode === 'stab') {
+      this.stabController?.setPresetId(presetId as BladePresetId);
+    } else {
+      this.slashController?.setPresetId(presetId as SlashWeaponId);
+    }
+    this.syncActiveMeleeModel();
+  }
+
+  /** The single melee model slot follows the preset of the active stab/slash mode. */
+  private syncActiveMeleeModel(): void {
+    if (!this.weaponModels) return;
+    const presetId =
+      this.simulatorMode === 'stab'
+        ? this.stabController?.getPresetId()
+        : this.simulatorMode === 'slash'
+          ? this.slashController?.getPresetId()
+          : undefined;
+    if (presetId) void this.weaponModels.setActiveMelee(presetId);
   }
 
   getWeaponId(): WeaponId {

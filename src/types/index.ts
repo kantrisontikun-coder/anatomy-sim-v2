@@ -37,6 +37,7 @@ export type WeaponId =
   | 'glock19_fmj'
   | 'glock19_jhp'
   | 'colt_m1911'
+  | 'desert_eagle_50ae'
   | 'm4a1_556'
   | 'm24_762'
   | 'remington_870';
