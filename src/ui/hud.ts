@@ -6,8 +6,22 @@ import {
 } from '../cumulativeTraumaAnalyzer';
 import { AMMO_TYPES, getCompatibleAmmoForCategory } from '../data/ammoTypes';
 import { ORGAN_MEDICAL_DATA, ZONE_MEDICAL_DATA } from '../data/medicalData';
-import { computeBallisticsAtDistance, WEAPON_LIST, WEAPONS } from '../data/weapons';
-import { BLADE_PRESET_LIST, type BladePresetId } from '../scene/bladePresets';
+import { computeBallisticsAtDistance, WEAPONS } from '../data/weapons';
+import { BLADE_PRESET_LIST, getBladePreset, type BladePresetId } from '../scene/bladePresets';
+import { FIREARM_MENU, onBladeMeasurementChanged } from '../config/weaponsConfig';
+import type { WeaponCategory } from '../types';
+
+const FIREARM_GROUPS: readonly { category: WeaponCategory; labelTh: string }[] = [
+  { category: 'pistol', labelTh: 'ปืนพก' },
+  { category: 'rifle', labelTh: 'ปืนเล็กยาว / สไนเปอร์' },
+  { category: 'shotgun', labelTh: 'ลูกซอง' },
+];
+
+/** Stab option label uses the GLB-measured BladeBase→BladeTip length when available. */
+function stabOptionLabel(id: BladePresetId): string {
+  const p = getBladePreset(id);
+  return `${p.shortNameTh} ${p.bladeLengthCm} ซม.`;
+}
 import type { BallisticsSceneManager } from '../scene/BallisticsSceneManager';
 import type { StabAimDirectionMode } from '../scene/stabController';
 import type { StabTraumaReport } from '../scene/stabEngine';
@@ -81,6 +95,7 @@ export class BallisticsHudController {
 
   // Standalone Stab Mode Controls (collapsible popover + bottom select)
   private stabWeaponSelect!: HTMLSelectElement;
+  private unsubBladeMeasure: (() => void) | null = null;
   private stabControlsPanelEl!: HTMLElement;
   private stabForceSlider!: HTMLInputElement;
   private stabForceValEl!: HTMLElement;
@@ -473,20 +488,28 @@ export class BallisticsHudController {
             <button type="button" id="btn-close-weapon-sheet" class="close-btn" aria-label="ปิด">×</button>
           </div>
 
-          <div class="weapon-grid" role="radiogroup" aria-label="เลือกชนิดปืน">
-            ${WEAPON_LIST.map(
-              (w) => `
+          ${FIREARM_GROUPS.map((group) => {
+            const items = FIREARM_MENU.filter((f) => f.ballistics.category === group.category);
+            if (items.length === 0) return '';
+            return `
+          <div class="ammo-section-label">${group.labelTh}</div>
+          <div class="weapon-grid" role="radiogroup" aria-label="${group.labelTh}">
+            ${items
+              .map(
+                (f) => `
               <button
                 type="button"
-                class="weapon-card ${w.id === activeWeaponId ? 'active' : ''}"
-                data-weapon="${w.id}"
-                title="${w.summaryTh}"
+                class="weapon-card ${f.id === activeWeaponId ? 'active' : ''}"
+                data-weapon="${f.id}"
+                title="${f.ballistics.summaryTh}"
               >
-                <span class="weapon-name">${w.id === 'glock19_fmj' ? 'Glock 19 (ปืนพก)' : w.shortName}</span>
-                <span class="weapon-sub">${w.caliber}</span>
+                <span class="weapon-name">${f.nameTh}</span>
+                <span class="weapon-sub">${f.ballistics.caliber}</span>
               </button>`
-            ).join('')}
-          </div>
+              )
+              .join('')}
+          </div>`;
+          }).join('')}
 
           <div class="ammo-section-label">ชนิดกระสุน</div>
           <div id="ammo-grid" class="ammo-grid" role="radiogroup" aria-label="เลือกชนิดกระสุน"></div>
@@ -646,10 +669,12 @@ export class BallisticsHudController {
             aria-label="เลือกอาวุธมีดแทง"
             title="เลือกอาวุธแทง (ดาบคาตานะ)"
           >
+            <optgroup label="อาวุธประชิด">
             ${BLADE_PRESET_LIST.map(
               (b) =>
-                `<option value="${b.id}" ${b.id === 'katana' ? 'selected' : ''}>${b.shortNameTh} ${b.bladeLengthCm} ซม.</option>`
+                `<option value="${b.id}" ${b.id === 'katana' ? 'selected' : ''}>${stabOptionLabel(b.id)}</option>`
             ).join('')}
+            </optgroup>
           </select>
 
           <select
@@ -658,10 +683,12 @@ export class BallisticsHudController {
             aria-label="เลือกอาวุธฟันและสับ"
             title="เลือกอาวุธฟันและสับ (ดาบคาตานะ)"
           >
+            <optgroup label="อาวุธประชิด">
             ${SLASH_WEAPON_LIST.map(
               (w) =>
                 `<option value="${w.id}" ${w.id === 'katana' ? 'selected' : ''}>${w.shortNameTh} (${w.woundClass === 'chop' ? `สับ ≤${w.maxContactLengthCm}ซม.` : `ลึก ${w.maxBaseCutDepthCm}ซม.`})</option>`
             ).join('')}
+            </optgroup>
           </select>
 
           <button
@@ -711,6 +738,12 @@ export class BallisticsHudController {
     this.screenshotFlashEl = this.root.querySelector('#screenshot-flash')!;
 
     this.stabWeaponSelect = this.root.querySelector('#stab-weapon-select')!;
+    this.unsubBladeMeasure?.();
+    this.unsubBladeMeasure = onBladeMeasurementChanged(() => {
+      this.stabWeaponSelect.querySelectorAll('option').forEach((opt) => {
+        opt.textContent = stabOptionLabel(opt.value as BladePresetId);
+      });
+    });
     this.stabControlsPanelEl = this.root.querySelector('#stab-controls-panel')!;
     this.stabForceSlider = this.root.querySelector('#slider-stab-force')!;
     this.stabForceValEl = this.root.querySelector('#val-stab-force')!;
@@ -914,7 +947,7 @@ export class BallisticsHudController {
     // Compact bottom-bar Stab weapon <select>
     this.stabWeaponSelect.addEventListener('change', () => {
       const bladeId = this.stabWeaponSelect.value as BladePresetId;
-      this.sceneManager.getStabController()?.setPresetId(bladeId);
+      this.sceneManager.setMeleeWeapon('stab', bladeId);
       const selected = BLADE_PRESET_LIST.find((b) => b.id === bladeId);
       if (selected) {
         this.showToast(`เปลี่ยนอาวุธแทง: ${selected.nameTh}`);
@@ -924,7 +957,7 @@ export class BallisticsHudController {
     // Compact bottom-bar Slash weapon <select>
     this.slashWeaponSelect.addEventListener('change', () => {
       const wId = this.slashWeaponSelect.value as SlashWeaponId;
-      this.sceneManager.getSlashController()?.setPresetId(wId);
+      this.sceneManager.setMeleeWeapon('slash', wId);
       const selected = SLASH_WEAPON_LIST.find((w) => w.id === wId);
       if (selected) {
         this.showToast(`เปลี่ยนอาวุธฟัน/สับ: ${selected.nameTh}`);

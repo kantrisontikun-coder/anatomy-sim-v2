@@ -17,6 +17,21 @@ import {
 import '@babylonjs/loaders/glTF';
 import { configureDracoSupport } from './characterLoader';
 import type { BladeBasis } from './stabEngine';
+import type { WeaponId } from '../types';
+import {
+  FIREARMS,
+  MELEE,
+  MODERN_MARKERS,
+  MODERN_SCALE_TOLERANCE,
+  MODERN_WEAPON_ROTATION_OFFSET_DEG,
+  findMeleeEntry,
+  getFirearmEntry,
+  setMeasuredBladeLength,
+  type FirearmEntry,
+  type FirearmHandling,
+  type MeleeEntry,
+  type WeaponModelSpec,
+} from '../config/weaponsConfig';
 
 export type WeaponSimMode = 'firearm' | 'stab' | 'slash';
 
@@ -45,6 +60,16 @@ export interface WeaponLoadStatus {
 }
 
 interface CalibratedWeaponRig {
+  /** Model file this rig was loaded from (rigs are shared by weapons using the same GLB). */
+  readonly file: string;
+  /** Legacy GLB reference length for bounding-box normalization; null = real-metre modern model. */
+  readonly legacyReferenceLengthM: number | null;
+  /** Canonical-frame (pre-scale) BladeBase / BladeTip positions for modern blades. */
+  readonly bladeBaseLocal: Vector3 | null;
+  readonly bladeTipLocal: Vector3 | null;
+  /** Modern GLB unit correction (1 = authored in real metres). */
+  readonly unitScale: number;
+  readonly animationGroups: { dispose(): void }[];
   readonly root: TransformNode;
   readonly animNode: TransformNode;
   readonly pivot: TransformNode;
@@ -58,8 +83,20 @@ interface CalibratedWeaponRig {
 }
 
 const REFERENCE_CHAR_HEIGHT_M = 1.65;
-const PISTOL_REFERENCE_LENGTH_M = 0.22;
-const KATANA_REFERENCE_LENGTH_M = 1.00;
+const DEG_TO_RAD = Math.PI / 180;
+
+function modelsRootUrl(): string {
+  const baseUrl = import.meta.env.BASE_URL.endsWith('/')
+    ? import.meta.env.BASE_URL
+    : `${import.meta.env.BASE_URL}/`;
+  return `${baseUrl}models/`;
+}
+
+function disposeRig(rig: CalibratedWeaponRig): void {
+  for (const g of rig.animationGroups) g.dispose();
+  // Recursively disposes meshes, transform nodes, materials and textures of this GLB.
+  if (!rig.root.isDisposed()) rig.root.dispose(false, true);
+}
 const SLASH_DRAW_ANGLE_RAD = (22 * Math.PI) / 180;
 
 function isFiniteVec3(v: Vector3 | null | undefined): v is Vector3 {
@@ -169,7 +206,10 @@ function orientNodeCanonicalZUpY(
 }
 
 /**
- * Manages Draco-compressed 3D GLB weapon models (`weapon_pistol.glb` & `weapon_katana.glb`):
+ * Manages the active 3D GLB weapon models declared in `config/weaponsConfig.ts`
+ * (one firearm slot + one melee slot; previous models are disposed on switch):
+ * - Modern GLBs: `MuzzlePoint` / `BladeBase` / `BladeTip` markers, +Y forward, real metres.
+ * - Legacy GLBs (`weapon_pistol.glb`, `weapon_katana.glb`): auto-calibrated as before.
  * - Non-pickable & isolated from X-Ray fade and Sever clipPlanes.
  * - Dynamic orientation calibration from grip -> `muzzle_point` / `blade_tip`.
  * - Character-height proportional scaling (~1.65m reference -> 0.22m pistol, 1.0m katana).
@@ -187,13 +227,20 @@ export class WeaponModelController {
   private katanaLoaded = false;
   private disposed = false;
 
+  // Active weapons (from config/weaponsConfig.ts) + async load guards
+  private firearmEntry: FirearmEntry = FIREARMS[0];
+  private meleeEntry: MeleeEntry = MELEE[MELEE.length - 1];
+  private handling: FirearmHandling = FIREARMS[0].handling;
+  private firearmLoadToken = 0;
+  private meleeLoadToken = 0;
+
   private simulatorMode: WeaponSimMode = 'firearm';
   private gunVisible = false;
   private characterHeightM = REFERENCE_CHAR_HEIGHT_M;
   private pistolNormScale = 1;
   private katanaNormScale = 1;
   private pistolBoreHeightWorld = 0.03;
-  private katanaGripToTipWorld = KATANA_REFERENCE_LENGTH_M;
+  private katanaGripToTipWorld = 1.0;
   private katanaMaxEmbedWorld = 0.68;
 
   // Pistol aiming, recoil & muzzle flash state
@@ -334,87 +381,125 @@ export class WeaponModelController {
     return root;
   }
 
-  async loadAll(): Promise<WeaponLoadStatus> {
+  /** Initial load of the active firearm + melee models (only these two GLBs are in memory). */
+  async loadAll(firearmId: WeaponId, meleeId: string): Promise<WeaponLoadStatus> {
     if (this.disposed) {
       return { pistolLoaded: false, katanaLoaded: false };
     }
     configureDracoSupport();
-
-    const baseUrl = import.meta.env.BASE_URL.endsWith('/')
-      ? import.meta.env.BASE_URL
-      : `${import.meta.env.BASE_URL}/`;
-    const modelsRootUrl = `${baseUrl}models/`;
-
-    const [pistolRes, katanaRes] = await Promise.allSettled([
-      this.loadAndCalibrateWeapon(
-        modelsRootUrl,
-        'weapon_pistol.glb',
-        'pistol',
-        'weapon_pistol',
-        'muzzle_point',
-        /pistol|gun/i,
-        /muzzle/i,
-        true
-      ),
-      this.loadAndCalibrateWeapon(
-        modelsRootUrl,
-        'weapon_katana.glb',
-        'katana',
-        'weapon_katana',
-        'blade_tip',
-        /katana|blade|sword/i,
-        /blade_tip|tip/i,
-        false
-      ),
+    const [pistolLoaded, katanaLoaded] = await Promise.all([
+      this.setActiveFirearm(firearmId),
+      this.setActiveMelee(meleeId),
     ]);
+    return { pistolLoaded, katanaLoaded };
+  }
 
-    if (this.disposed) {
-      if (pistolRes.status === 'fulfilled') pistolRes.value.root.dispose(false, true);
-      if (katanaRes.status === 'fulfilled') katanaRes.value.root.dispose(false, true);
-      return { pistolLoaded: false, katanaLoaded: false };
+  getActiveFirearmEntry(): FirearmEntry {
+    return this.firearmEntry;
+  }
+
+  getActiveMeleeEntry(): MeleeEntry {
+    return this.meleeEntry;
+  }
+
+  /**
+   * Switches the 3D firearm. Loads the new GLB, then disposes the previous model (meshes,
+   * materials, textures). Weapons sharing a GLB (e.g. Glock / M1911) reuse the loaded rig.
+   */
+  async setActiveFirearm(id: WeaponId): Promise<boolean> {
+    if (this.disposed) return false;
+    const entry = getFirearmEntry(id);
+    this.firearmEntry = entry;
+    this.handling = entry.handling;
+    const token = ++this.firearmLoadToken;
+    if (this.pistol && this.pistol.file === entry.model.file) {
+      this.applyNormalizedScales();
+      return true;
     }
-
-    if (pistolRes.status === 'fulfilled') {
-      this.pistol = pistolRes.value;
+    try {
+      const rig = await this.loadAndCalibrateWeapon(entry.model, `firearm_${entry.id}`, MODERN_MARKERS.muzzle);
+      if (this.disposed || token !== this.firearmLoadToken) {
+        disposeRig(rig);
+        return false;
+      }
+      if (this.pistol) disposeRig(this.pistol);
+      this.pistol = rig;
       this.pistolLoaded = true;
-    } else {
-      console.error(
-        `[WeaponModelController] Failed to load ${modelsRootUrl}weapon_pistol.glb:`,
-        pistolRes.reason
-      );
-      this.pistolLoaded = false;
+      this.hasPistolAimDir = false;
+      this.cancelTransientAnimations();
+      this.applyNormalizedScales();
+      this.ensureIsolation();
+      this.syncVisibility();
+      return true;
+    } catch (err) {
+      console.error(`[WeaponModelController] Failed to load ${modelsRootUrl()}${entry.model.file}:`, err);
+      return this.pistolLoaded;
     }
+  }
 
-    if (katanaRes.status === 'fulfilled') {
-      this.katana = katanaRes.value;
+  /**
+   * Switches the 3D melee weapon (stab/slash share one slot). Presets without a 3D model
+   * keep the current model. Previous GLB is disposed after the new one is ready.
+   */
+  async setActiveMelee(id: string): Promise<boolean> {
+    if (this.disposed) return false;
+    const entry = findMeleeEntry(id);
+    if (!entry) return this.katanaLoaded;
+    this.meleeEntry = entry;
+    const token = ++this.meleeLoadToken;
+    if (this.katana && this.katana.file === entry.model.file) {
+      this.applyNormalizedScales();
+      return true;
+    }
+    try {
+      const rig = await this.loadAndCalibrateWeapon(entry.model, `melee_${entry.id}`, MODERN_MARKERS.bladeTip);
+      if (this.disposed || token !== this.meleeLoadToken) {
+        disposeRig(rig);
+        return false;
+      }
+      if (this.katana) disposeRig(this.katana);
+      this.katana = rig;
       this.katanaLoaded = true;
-    } else {
-      console.error(
-        `[WeaponModelController] Failed to load ${modelsRootUrl}weapon_katana.glb:`,
-        katanaRes.reason
-      );
-      this.katanaLoaded = false;
+      if (rig.bladeBaseLocal && rig.bladeTipLocal) {
+        // Modern models are authored in real metres → cm
+        setMeasuredBladeLength(
+          entry.id,
+          Vector3.Distance(rig.bladeBaseLocal, rig.bladeTipLocal) * rig.unitScale * 100
+        );
+      }
+      this.cancelTransientAnimations();
+      this.applyNormalizedScales();
+      this.ensureIsolation();
+      this.syncVisibility();
+      return true;
+    } catch (err) {
+      console.error(`[WeaponModelController] Failed to load ${modelsRootUrl()}${entry.model.file}:`, err);
+      return this.katanaLoaded;
     }
-
-    this.applyNormalizedScales();
-    this.ensureIsolation();
-    this.syncVisibility();
-    return { pistolLoaded: this.pistolLoaded, katanaLoaded: this.katanaLoaded };
   }
 
   private async loadAndCalibrateWeapon(
-    modelsRootUrl: string,
-    fileName: string,
+    model: WeaponModelSpec,
     label: string,
-    mainMeshName: string,
-    markerName: string,
-    mainMeshPattern: RegExp,
-    markerPattern: RegExp,
-    projectForwardOrthogonalToUp: boolean
+    modernMarkerName: string
   ): Promise<CalibratedWeaponRig> {
-    const result = await SceneLoader.ImportMeshAsync('', modelsRootUrl, fileName, this.scene);
+    configureDracoSupport();
+    const rootUrl = modelsRootUrl();
+    const fileName = model.file;
+    const legacy = model.legacy ?? null;
+    const isModern = legacy === null;
+    const mainMeshName = legacy ? legacy.mainMeshName : MODERN_MARKERS.mainMesh;
+    const mainMeshPattern = legacy ? legacy.mainMeshPattern : /^WeaponMesh/;
+    const markerName = legacy ? legacy.marker : modernMarkerName;
+    const markerPattern = legacy ? legacy.markerPattern : new RegExp(`^${modernMarkerName}`);
+    // Legacy pistol: flatten grip→muzzle onto the bore axis (grip sits below the barrel)
+    const projectForwardOrthogonalToUp = label.startsWith('firearm_');
+
+    const result = await SceneLoader.ImportMeshAsync('', rootUrl, encodeURIComponent(fileName), this.scene);
+    for (const g of result.animationGroups) g.stop();
 
     if (this.disposed) {
+      for (const g of result.animationGroups) g.dispose();
       for (const m of result.meshes) m.dispose(false, true);
       for (const tn of result.transformNodes) tn.dispose();
       throw new Error(`Disposed during ${fileName} load`);
@@ -452,7 +537,9 @@ export class WeaponModelController {
     }
 
     if (weaponMeshes.length === 0) {
-      throw new Error(`No renderable meshes in ${modelsRootUrl}${fileName}`);
+      for (const g of result.animationGroups) g.dispose();
+      root.dispose(false, true);
+      throw new Error(`No renderable meshes in ${rootUrl}${fileName}`);
     }
 
     // Measure raw bounds and derive true grip -> marker direction at identity rig transforms
@@ -530,18 +617,49 @@ export class WeaponModelController {
       }
     }
 
-    const useOriginAsGrip = markerNode !== null && tipPos.length() >= rawMaxSpan * 0.35;
+    if (isModern && !markerNode) {
+      console.warn(`[WeaponModelController] ${fileName}: marker "${markerName}" not found; using bounds fallback.`);
+    }
+    const useOriginAsGrip = isModern || (markerNode !== null && tipPos.length() >= rawMaxSpan * 0.35);
     const gripPos = useOriginAsGrip ? Vector3.Zero() : patternPos;
     const rawVec = tipPos.subtract(gripPos);
     const rawGripToTip = Math.max(1e-4, rawVec.length());
 
     // Blender axes: barrel/tip = -Y, top/spine = +Z. Standard glTF converts Blender +Z -> Babylon +Y.
-    const upHint =
-      Math.abs(rawVec.y) >= Math.max(Math.abs(rawVec.x), Math.abs(rawVec.z))
+    // Modern standard: Blender +Y (glTF -Z) = forward, Blender +Z (glTF +Y) = top/spine.
+    // Read both axes straight from the imported glTF root transform (handedness-safe).
+    gltfRoot.computeWorldMatrix(true);
+    const gltfWorld = gltfRoot.getWorldMatrix();
+    const modernForward = Vector3.TransformNormal(new Vector3(0, 0, -1), gltfWorld).normalize();
+    const modernUp = Vector3.TransformNormal(new Vector3(0, 1, 0), gltfWorld).normalize();
+
+    const upHint = isModern
+      ? modernUp
+      : Math.abs(rawVec.y) >= Math.max(Math.abs(rawVec.x), Math.abs(rawVec.z))
         ? new Vector3(0, 0, 1)
         : new Vector3(0, 1, 0);
 
+    // Modern forward comes from the embedded markers (Blade: BladeBase→BladeTip, Gun: origin→MuzzlePoint
+    // flattened onto the bore axis); the +Y convention is only the fallback when markers are missing.
+    let bladeBaseNode: TransformNode | null = null;
+    if (isModern && modernMarkerName === MODERN_MARKERS.bladeTip) {
+      bladeBaseNode = findNodeByName(
+        result.transformNodes,
+        result.meshes,
+        MODERN_MARKERS.bladeBase,
+        new RegExp(`^${MODERN_MARKERS.bladeBase}`)
+      );
+      bladeBaseNode?.computeWorldMatrix(true);
+    }
     let rawZ = rawVec.clone();
+    if (isModern) {
+      if (!markerNode) {
+        rawZ = modernForward.clone();
+      } else if (bladeBaseNode) {
+        const edgeVec = tipPos.subtract(bladeBaseNode.getAbsolutePosition());
+        if (edgeVec.lengthSquared() > 1e-8) rawZ = edgeVec;
+      }
+    }
     if (projectForwardOrthogonalToUp) {
       const horiz = rawVec.subtract(upHint.scale(Vector3.Dot(rawVec, upHint)));
       if (horiz.lengthSquared() > 1e-8) {
@@ -567,7 +685,18 @@ export class WeaponModelController {
     // Build calibration quaternion mapping rawX -> +X, rawY -> +Y (top/spine), rawZ -> +Z (forward)
     const rawMat = Matrix.Identity();
     Matrix.FromXYZAxesToRef(rawX, rawY, rawZ, rawMat);
-    const calMat = rawMat.transpose();
+    let calMat = rawMat.transpose();
+    if (isModern) {
+      // Central rotationOffset (global + per-weapon), applied in the canonical rig frame.
+      const g = MODERN_WEAPON_ROTATION_OFFSET_DEG;
+      const w = model.rotationOffsetDeg ?? { x: 0, y: 0, z: 0 };
+      const offsetMat = Matrix.RotationYawPitchRoll(
+        (g.y + w.y) * DEG_TO_RAD,
+        (g.x + w.x) * DEG_TO_RAD,
+        (g.z + w.z) * DEG_TO_RAD
+      );
+      calMat = calMat.multiply(offsetMat);
+    }
     const calQuat = Quaternion.FromRotationMatrix(calMat);
 
     pivot.rotationQuaternion = calQuat;
@@ -597,7 +726,39 @@ export class WeaponModelController {
       ? markerNode.getAbsolutePosition().clone()
       : new Vector3(0, 0, rawGripToTip);
 
+    // Modern blades: BladeBase / BladeTip in canonical (pre-scale) rig space → edge length & reach
+    let bladeBaseLocal: Vector3 | null = null;
+    let bladeTipLocal: Vector3 | null = null;
+    if (isModern && modernMarkerName === MODERN_MARKERS.bladeTip) {
+      const baseNode = bladeBaseNode;
+      if (baseNode && markerNode) {
+        baseNode.computeWorldMatrix(true);
+        bladeBaseLocal = baseNode.getAbsolutePosition().clone();
+        bladeTipLocal = calibratedMarker.clone();
+      } else {
+        console.warn(`[WeaponModelController] ${fileName}: BladeBase/BladeTip missing; using config blade length.`);
+      }
+    }
+
+    // Unit guard: GLB bounds far from the real-world length → rescale to config overallLengthM
+    let unitScale = 1;
+    if (isModern && model.overallLengthM) {
+      const ratio = model.overallLengthM / rawMaxSpan;
+      if (Math.abs(ratio - 1) > MODERN_SCALE_TOLERANCE) {
+        unitScale = ratio;
+        console.warn(
+          `[WeaponModelController] ${fileName}: bounds ${rawMaxSpan.toFixed(3)} m ≠ real ${model.overallLengthM} m; rescaling ×${ratio.toFixed(2)}.`
+        );
+      }
+    }
+
     return {
+      file: fileName,
+      unitScale,
+      legacyReferenceLengthM: legacy ? legacy.referenceLengthM : null,
+      bladeBaseLocal,
+      bladeTipLocal,
+      animationGroups: result.animationGroups,
       root,
       animNode,
       pivot,
@@ -617,23 +778,43 @@ export class WeaponModelController {
     this.applyNormalizedScales();
   }
 
+  /** Legacy GLBs: normalize bounds to a reference length. Modern GLBs: real metres × character scale. */
+  private rigScale(rig: CalibratedWeaponRig, heightRatio: number): number {
+    if (rig.legacyReferenceLengthM === null) return Math.max(0.05, heightRatio * rig.unitScale);
+    const targetLen = rig.legacyReferenceLengthM * heightRatio;
+    return Math.max(0.05, targetLen / Math.max(1e-3, rig.rawMaxSpan));
+  }
+
   private applyNormalizedScales(): void {
     const heightRatio = this.characterHeightM / REFERENCE_CHAR_HEIGHT_M;
 
     if (this.pistol) {
-      const targetLen = PISTOL_REFERENCE_LENGTH_M * heightRatio;
-      this.pistolNormScale = Math.max(0.05, targetLen / Math.max(1e-3, this.pistol.rawMaxSpan));
+      this.pistolNormScale = this.rigScale(this.pistol, heightRatio);
       this.pistol.root.scaling.setAll(this.pistolNormScale);
       this.pistolBoreHeightWorld = this.pistol.calibratedBoreHeightLocal * this.pistolNormScale;
     }
 
     if (this.katana) {
-      const targetLen = KATANA_REFERENCE_LENGTH_M * heightRatio;
-      this.katanaNormScale = Math.max(0.05, targetLen / Math.max(1e-3, this.katana.rawMaxSpan));
+      this.katanaNormScale = this.rigScale(this.katana, heightRatio);
       this.katana.root.scaling.setAll(this.katanaNormScale);
-      this.katanaGripToTipWorld = this.katana.rawGripToTip * this.katanaNormScale;
-      this.katanaMaxEmbedWorld = Math.min(0.68 * targetLen, 0.82 * this.katanaGripToTipWorld);
+      const { bladeBaseLocal, bladeTipLocal } = this.katana;
+      if (bladeBaseLocal && bladeTipLocal) {
+        // Grip (origin) → BladeTip reach; embed depth limited to the real cutting edge length
+        this.katanaGripToTipWorld = bladeTipLocal.z * this.katanaNormScale;
+        this.katanaMaxEmbedWorld =
+          Vector3.Distance(bladeBaseLocal, bladeTipLocal) * this.katanaNormScale;
+      } else {
+        const targetLen = (this.katana.legacyReferenceLengthM ?? this.katana.rawMaxSpan) * heightRatio;
+        this.katanaGripToTipWorld = this.katana.rawGripToTip * this.katanaNormScale;
+        this.katanaMaxEmbedWorld = Math.min(0.68 * targetLen, 0.82 * this.katanaGripToTipWorld);
+      }
     }
+  }
+
+  /** Active blade metrics in world units (grip→tip reach and BladeBase→BladeTip edge length). */
+  getBladeMetrics(): { gripToTipWorld: number; edgeLengthWorld: number } | null {
+    if (!this.katana || !this.katanaLoaded) return null;
+    return { gripToTipWorld: this.katanaGripToTipWorld, edgeLengthWorld: this.katanaMaxEmbedWorld };
   }
 
   isPistolReady(): boolean {
@@ -768,7 +949,7 @@ export class WeaponModelController {
     const isPortrait = aspect < 0.85;
 
     // Kept well beyond camera.minZ (0.04) on both portrait mobile and desktop
-    const distFwd = isPortrait ? 0.50 : 0.44;
+    const distFwd = (isPortrait ? 0.50 : 0.44) + this.handling.holdForwardOffsetM;
     const halfH = distFwd * Math.tan(camera.fov * 0.5);
     const halfW = halfH * aspect;
     const offsetRight = halfW * (isPortrait ? 0.46 : 0.50);
@@ -888,7 +1069,7 @@ export class WeaponModelController {
         this.muzzleFlashRoot.rotationQuaternion?.multiplyInPlace(roll);
       }
       const normT = Math.max(0, Math.min(1, this.flashTimer / Math.max(1e-4, this.flashDuration)));
-      const flashScale = 0.55 + 0.75 * normT;
+      const flashScale = (0.55 + 0.75 * normT) * this.handling.flashScale;
       this.muzzleFlashRoot.scaling.setAll(flashScale);
       this.muzzleFlashMat.alpha = 0.94 * normT;
       this.muzzleFlashRoot.setEnabled(true);
@@ -1199,8 +1380,8 @@ export class WeaponModelController {
           env = Math.pow(1 - d, 2.2) * Math.cos(d * Math.PI * 0.45);
         }
         this.pistol.animNode.position.z =
-          (-0.048 / Math.max(1e-4, this.pistolNormScale)) * env;
-        this.pistol.animNode.rotation.x = -0.24 * env;
+          (-this.handling.recoilKickM / Math.max(1e-4, this.pistolNormScale)) * env;
+        this.pistol.animNode.rotation.x = -this.handling.recoilPitchRad * env;
         this.pistol.animNode.rotation.z = this.recoilRollSign * 0.03 * env;
         if (u >= 1) {
           this.recoilActive = false;
@@ -1252,12 +1433,14 @@ export class WeaponModelController {
     this.activeStabPose = null;
     this.activeSlashPose = null;
 
+    this.firearmLoadToken++;
+    this.meleeLoadToken++;
     if (this.pistol) {
-      this.pistol.root.dispose(false, true);
+      disposeRig(this.pistol);
       this.pistol = null;
     }
     if (this.katana) {
-      this.katana.root.dispose(false, true);
+      disposeRig(this.katana);
       this.katana = null;
     }
     if (!this.muzzleFlashRoot.isDisposed()) {

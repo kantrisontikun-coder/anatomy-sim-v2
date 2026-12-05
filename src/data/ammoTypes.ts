@@ -1,3 +1,4 @@
+import { getFirearmEntry } from '../config/weaponsConfig';
 import type { AmmoTypeId, AmmoTypeSpec, WeaponCategory, WeaponId, WeaponSpec } from '../types';
 
 export const AMMO_TYPES: Record<AmmoTypeId, AmmoTypeSpec> = {
@@ -209,18 +210,7 @@ export function getCompatibleAmmoForCategory(category: WeaponCategory): AmmoType
 }
 
 export function getDefaultAmmoForWeapon(weaponId: WeaponId): AmmoTypeId {
-  switch (weaponId) {
-    case 'glock19_jhp':
-      return 'pistol_jhp';
-    case 'glock19_fmj':
-    case 'colt_m1911':
-      return 'pistol_fmj';
-    case 'm4a1_556':
-    case 'm24_762':
-      return 'rifle_fmj';
-    case 'remington_870':
-      return 'shotgun_buck00';
-  }
+  return getFirearmEntry(weaponId).defaultAmmo;
 }
 
 /**
