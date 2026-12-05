@@ -73,6 +73,70 @@ function isOuterShellMesh(m: AbstractMesh): boolean {
   return meta.meshClass === 'clothing' || meta.meshClass === 'mixed' || meta.meshClass === 'flesh';
 }
 
+/** Loose accessories / VFX that must never count as an exit surface (belts, straps, ribbons, pendants, ...) */
+const LOOSE_ACCESSORY_RE =
+  /hair|eye|lash|brow|belt|strap|ribbon|pendant|tassel|chain|necklace|earring|jewel|ornament|accessor|tie_|sash|vfx|_fx|fx_|particle|decal|blood/i;
+
+/**
+ * Exit-solver shell: solid outer body meshes (`isCharacterBody`) AND clothing-only garment shells
+ * (`isOuterShellMesh`, same rule as the Qingxiao / Zhezhi garment-shell entry). Strictly excludes hair, loose
+ * accessories, VFX, internal organs and bones.
+ */
+function isExitShellMesh(m: AbstractMesh): boolean {
+  if (!m.isEnabled() || !m.isVisible || m.getTotalVertices() <= 0) return false;
+  const meta = (m.metadata ?? {}) as ShellMeta & {
+    isCharacterBody?: boolean;
+    isOrgan?: boolean;
+    isSkeleton?: boolean;
+    organId?: string;
+  };
+  if (meta.isOrgan || meta.isSkeleton || meta.organId || meta.isBloodVisual || meta.isWoundDecal || meta.userHidden) {
+    return false;
+  }
+  if (meta.category === 'hair' || meta.category === 'accessory' || LOOSE_ACCESSORY_RE.test(m.name)) return false;
+  return Boolean(meta.isCharacterBody) || isOuterShellMesh(m);
+}
+
+/** Slab ray/AABB test -> far distance along `dir` (from `origin`) or null when missed / behind `minT` */
+function rayAabbFarT(origin: Vector3, dir: Vector3, min: Vector3, max: Vector3, minT: number): number | null {
+  let tNear = -Infinity;
+  let tFar = Infinity;
+  const o = [origin.x, origin.y, origin.z];
+  const d = [dir.x, dir.y, dir.z];
+  const lo = [min.x, min.y, min.z];
+  const hi = [max.x, max.y, max.z];
+  for (let i = 0; i < 3; i++) {
+    if (Math.abs(d[i]) < 1e-9) {
+      if (o[i] < lo[i] || o[i] > hi[i]) return null;
+      continue;
+    }
+    let t1 = (lo[i] - o[i]) / d[i];
+    let t2 = (hi[i] - o[i]) / d[i];
+    if (t1 > t2) [t1, t2] = [t2, t1];
+    tNear = Math.max(tNear, t1);
+    tFar = Math.min(tFar, t2);
+    if (tNear > tFar) return null;
+  }
+  return tFar > minT ? tFar : null;
+}
+
+/** Exit-solver tuning (metres) */
+const EXIT_DEDUP_EPS = 0.004; // merge forward/reverse hits of the same surface (~0.4 cm)
+const EXIT_MIN_THICKNESS = 0.006; // thinnest pierced volume still treated as a real exit (~0.6 cm)
+const EXIT_GARMENT_HUG = 0.025; // clothing layer hugging the exit skin is crossed together with it
+const EXIT_MAX_THICKNESS = 0.42; // single contiguous body segment can never be thicker than this
+
+interface BodyExitSolution {
+  dExit: number;
+  point: Vector3;
+  normal: Vector3;
+}
+
+interface PiercedMeshRef {
+  mesh: AbstractMesh;
+  subMeshId: number;
+}
+
 /** Procedural soaked-fabric blood blot (irregular wicking edge, darker saturated core) */
 function createClothSoakTexture(name: string, halo: boolean, scene: Scene): DynamicTexture {
   const size = 256;
@@ -877,8 +941,6 @@ export class BallisticsEngine {
     const maxLen = 12;
     const dir = ray.direction.clone().normalize();
     const fwdRay = new Ray(ray.origin.clone(), dir, maxLen);
-    const revOrigin = ray.origin.add(dir.scale(maxLen));
-    const revRay = new Ray(revOrigin, dir.scale(-1), maxLen);
 
     const bodyPredicate = (m: AbstractMesh): boolean =>
       Boolean(m.metadata?.isCharacterBody) && m.isVisible;
@@ -993,61 +1055,28 @@ export class BallisticsEngine {
       return Array.from(map.values()).sort((a, b) => a.dStart - b.dStart);
     };
 
-    const findBodyExit = (
-      segOrigin: Vector3,
-      segDir: Vector3,
-      minDist: number,
-      segLen: number,
-      preRevHits?: ReturnType<Scene['multiPickWithRay']>
-    ): { dExit: number; point: Vector3; normal: Vector3 } => {
-      const rOrigin = segOrigin.add(segDir.scale(segLen));
-      const rHits = (
-        preRevHits ?? multiPickFlesh(this.scene, new Ray(rOrigin, segDir.scale(-1), segLen), bodyPredicate)
-      )
-        .filter((h) => h.hit && h.pickedPoint)
-        .sort((a, b) => a.distance - b.distance);
-
-      // Prefer the farthest exit surface within a realistic single-segment body thickness (<= 0.42m)
-      // so a torso shot never snaps across open air to a distant outstretched arm!
-      const validExits = rHits
-        .map((h) => ({ hit: h, d: segLen - h.distance }))
-        .filter((item) => item.d > minDist + 0.012);
-
-      const contiguous = validExits.filter((item) => item.d <= minDist + 0.42);
-      const chosen = contiguous.length > 0 ? contiguous[0] : validExits[validExits.length - 1];
-
-      if (chosen) {
-        return {
-          dExit: chosen.d,
-          point: chosen.hit.pickedPoint!.clone(),
-          normal: chosen.hit.getNormal(true)?.clone() || segDir.clone(),
-        };
-      }
-      // Garment-shell exit fallback: no flesh behind the anatomy (back modelled only as the dress) ->
-      // exit through the farthest outer shell within a realistic body thickness.
-      const shellExits = (this.scene.multiPickWithRay(new Ray(rOrigin, segDir.scale(-1), segLen), isOuterShellMesh) ?? [])
-        .filter((h) => h.hit && h.pickedPoint && h.distance > 0)
-        .map((h) => ({ hit: h, d: segLen - h.distance }))
-        .filter((item) => item.d > minDist + 0.012 && item.d <= minDist + 0.42)
-        .sort((a, b) => b.d - a.d);
-      if (shellExits.length > 0) {
-        const sx = shellExits[0];
-        return {
-          dExit: sx.d,
-          point: sx.hit.pickedPoint!.clone(),
-          normal: sx.hit.getNormal(true)?.clone() || segDir.clone(),
-        };
-      }
-      return {
-        dExit: minDist + 0.14,
-        point: segOrigin.add(segDir.scale(minDist + 0.14)),
-        normal: segDir.clone(),
-      };
+    // Meshes actually pierced at the entry (entry shell + the flesh directly under it): used ONLY for the
+    // non-watertight bounding-box safety net (never the wide full-character T-pose bounds).
+    const piercedMeshes: PiercedMeshRef[] = [];
+    const addPierced = (h: PickingInfo | undefined): void => {
+      if (!h?.pickedMesh || !isExitShellMesh(h.pickedMesh)) return;
+      if (piercedMeshes.some((r) => r.mesh === h.pickedMesh && r.subMeshId === h.subMeshId)) return;
+      piercedMeshes.push({ mesh: h.pickedMesh, subMeshId: h.subMeshId });
     };
+    addPierced(primaryEntryHit);
+    for (const h of bodyFwdHits) {
+      if (h.distance - dEntry > 0.06) break;
+      addPierced(h);
+    }
 
-    // Reverse ray for initial straight exit surface
-    const bodyRevHits = multiPickFlesh(this.scene, revRay, bodyPredicate);
-    let bodyExit = findBodyExit(ray.origin, dir, dEntry, maxLen, bodyRevHits);
+    const findBodyExit = (segOrigin: Vector3, segDir: Vector3, minDist: number, segLen: number): BodyExitSolution =>
+      this.solveBodyExit(segOrigin, segDir, minDist, segLen, piercedMeshes);
+
+    // Initial straight exit surface (dual-direction surface-crossing solver)
+    let bodyExit = findBodyExit(ray.origin, dir, dEntry, maxLen);
+    // Segment the current `bodyExit.dExit` is measured on (re-pointed after a bone deflection)
+    let exitSegOrigin = ray.origin.clone();
+    let exitSegDir = dir.clone();
     const sortedSpans = collectOrganSpans(ray.origin, dir, maxLen, organFwdHitsRaw);
 
     // Penetration stepping with Bone Deflection (3-18 deg) + Secondary Raycast + Bone Shards
@@ -1066,7 +1095,8 @@ export class BallisticsEngine {
     const directSet = new Set<OrganId>();
 
     for (const span of sortedSpans) {
-      if (span.dStart > bodyExit.dExit + 0.02) break;
+      // Invariant: drag / lodging only inside [entry, bodyExitDist] - never past the exit surface into open air
+      if (span.dStart >= bodyExit.dExit) break;
 
       if (span.dStart > cursorD) {
         const gapCm = (span.dStart - cursorD) * 100;
@@ -1092,7 +1122,7 @@ export class BallisticsEngine {
         depthM: Math.max(0.005, span.dStart - dEntry),
       });
 
-      const effectiveEnd = Math.max(cursorD + 0.012, Math.min(span.dEnd, bodyExit.dExit));
+      const effectiveEnd = Math.min(bodyExit.dExit, Math.max(cursorD + 0.012, Math.min(span.dEnd, bodyExit.dExit)));
       const thicknessCm = (effectiveEnd - cursorD) * 100;
       const baseResistance = ORGAN_MEDICAL_DATA[span.organId].tissueResistance;
       const resistance = isBoneOrgan
@@ -1197,14 +1227,17 @@ export class BallisticsEngine {
         // Secondary Raycast along deflected direction starting just past bone impact
         const secStart = deflectionPoint.add(finalDir.scale(0.008));
         const secMaxLen = 2.0;
+        // Post-deflection re-solve: exit crossings from the deflection point along the NEW direction
         const secExit = findBodyExit(secStart, finalDir, 0.004, secMaxLen);
         bodyExit = secExit;
+        exitSegOrigin = secStart.clone();
+        exitSegDir = finalDir.clone();
 
         const secSpans = collectOrganSpans(secStart, finalDir, secMaxLen);
         let secCursor = 0;
 
         for (const sSpan of secSpans) {
-          if (sSpan.dStart > secExit.dExit + 0.015) break;
+          if (sSpan.dStart >= secExit.dExit) break;
           if (directSet.has(sSpan.organId)) continue;
 
           if (sSpan.dStart > secCursor) {
@@ -1229,7 +1262,7 @@ export class BallisticsEngine {
             depthM: seg1DistM + sSpan.dStart,
           });
 
-          const secEffEnd = Math.max(secCursor + 0.012, Math.min(sSpan.dEnd, secExit.dExit));
+          const secEffEnd = Math.min(secExit.dExit, Math.max(secCursor + 0.012, Math.min(sSpan.dEnd, secExit.dExit)));
           const secThickCm = (secEffEnd - secCursor) * 100;
           const secRes = ORGAN_MEDICAL_DATA[sSpan.organId].tissueResistance;
           const secCost = secThickCm * secRes * dragMult;
@@ -1250,7 +1283,7 @@ export class BallisticsEngine {
         if (stoppedPoint === null && secCursor < secExit.dExit) {
           const remCm = (secExit.dExit - secCursor) * 100;
           const remCost = remCm * 1.0 * dragMult;
-          if (penLeftCm <= remCost) {
+          if (penLeftCm < remCost) {
             const frac = remCost > 1e-6 ? Math.max(0.05, Math.min(1, penLeftCm / remCost)) : 0.05;
             const stopSecD = Math.min(secExit.dExit - 0.004, secCursor + (secExit.dExit - secCursor) * frac);
             stoppedPoint = secStart.add(finalDir.scale(stopSecD));
@@ -1269,7 +1302,7 @@ export class BallisticsEngine {
     if (!deflectionPoint && stoppedPoint === null && cursorD < bodyExit.dExit) {
       const remCm = (bodyExit.dExit - cursorD) * 100;
       const remCost = remCm * 1.0 * dragMult;
-      if (penLeftCm <= remCost) {
+      if (penLeftCm < remCost) {
         const frac = remCost > 1e-6 ? Math.max(0.05, Math.min(1, penLeftCm / remCost)) : 0.05;
         const stopD = Math.min(bodyExit.dExit - 0.004, cursorD + (bodyExit.dExit - cursorD) * frac);
         stoppedPoint = ray.origin.add(dir.scale(stopD));
@@ -1279,6 +1312,12 @@ export class BallisticsEngine {
       }
     }
 
+    // Invariant: a projectile is lodged ONLY when it stops strictly inside solid tissue (d < bodyExitDist);
+    // reaching the exit surface always means through-and-through with a valid exitPoint.
+    if (stoppedPoint !== null) {
+      const stopD = Vector3.Dot(stoppedPoint.subtract(exitSegOrigin), exitSegDir);
+      if (stopD >= bodyExit.dExit - 1e-4) stoppedPoint = null;
+    }
     const isRetained = stoppedPoint !== null;
     const isThroughAndThrough = !isRetained;
     const endPoint = isRetained ? stoppedPoint! : bodyExit.point.clone();
@@ -1405,6 +1444,143 @@ export class BallisticsEngine {
       fallbackZone,
       hitMeshNames,
     };
+  }
+
+  /**
+   * Dual-direction surface-crossing exit solver (every gun, every pellet, straight AND post-deflection paths).
+   *
+   * Collects ALL outer-shell crossings on the actual projectile line `segOrigin + d * segDir` with a forward AND a
+   * reverse `multiPickWithRay` (reverse cast from `segLen` back toward the origin), so single-sided backfaces and
+   * cross-mesh exits (upper -> lower torso) are always caught. Hits are projected on `d = dot(p - origin, dir)`,
+   * deduplicated (~0.4 cm) and walked from the inside out (depth starts at 1 = inside the pierced volume):
+   * a surface whose normal faces along the travel leaves a volume, one facing against it enters one. The first
+   * crossing bringing depth to 0 is the exit of the contiguous pierced body volume; a clothing layer hugging it
+   * (<= 2.5 cm) is crossed with it. An open-air gap is NEVER spanned toward a T-pose arm / hand / loose skirt.
+   * Safety net (non-watertight GLB, no exit polygons): far side of the pierced mesh's own (sub-mesh) AABB, capped
+   * before the next entering surface and by a realistic single-segment body thickness.
+   */
+  private solveBodyExit(
+    segOrigin: Vector3,
+    segDir: Vector3,
+    minDist: number,
+    segLen: number,
+    pierced: readonly PiercedMeshRef[]
+  ): BodyExitSolution {
+    const dirN = segDir.clone().normalize();
+    const minD = minDist + EXIT_MIN_THICKNESS;
+    const maxD = minDist + EXIT_MAX_THICKNESS;
+
+    interface Crossing {
+      d: number;
+      point: Vector3;
+      normal: Vector3 | null;
+      /** +1 leaves a volume, -1 enters one, 0 = orientation unknown (degenerate normal) */
+      sense: number;
+      isGarment: boolean;
+    }
+    const raw: Crossing[] = [];
+    const push = (h: PickingInfo): void => {
+      if (!h.hit || !h.pickedPoint || !h.pickedMesh) return;
+      const d = Vector3.Dot(h.pickedPoint.subtract(segOrigin), dirN);
+      if (!(d > minD) || d > minDist + segLen) return;
+      const n = h.getNormal(true, true);
+      const nd = n ? Vector3.Dot(n, dirN) : 0;
+      raw.push({
+        d,
+        point: h.pickedPoint.clone(),
+        normal: n ? n.clone() : null,
+        sense: nd > 0.04 ? 1 : nd < -0.04 ? -1 : 0,
+        isGarment: (h.pickedMesh.metadata as ShellMeta | undefined)?.meshClass === 'clothing',
+      });
+    };
+    for (const h of this.scene.multiPickWithRay(new Ray(segOrigin, dirN, segLen), isExitShellMesh) ?? []) push(h);
+    const revOrigin = segOrigin.add(dirN.scale(segLen));
+    for (const h of this.scene.multiPickWithRay(new Ray(revOrigin, dirN.scale(-1), segLen), isExitShellMesh) ?? []) {
+      push(h);
+    }
+    raw.sort((a, b) => a.d - b.d);
+
+    // Deduplicate forward/reverse hits of the same surface (prefer the one with a known orientation)
+    const xs: Crossing[] = [];
+    for (const c of raw) {
+      const prev = xs[xs.length - 1];
+      if (prev && c.d - prev.d < EXIT_DEDUP_EPS) {
+        if (prev.sense === 0 && c.sense !== 0) xs[xs.length - 1] = c;
+        continue;
+      }
+      xs.push(c);
+    }
+
+    const solution = (d: number, c: Crossing | null): BodyExitSolution => {
+      let normal = c?.normal ?? dirN.clone();
+      if (Vector3.Dot(normal, dirN) < 0) normal = normal.scale(-1);
+      return { dExit: d, point: c ? c.point.clone() : segOrigin.add(dirN.scale(d)), normal: normal.normalize() };
+    };
+
+    // Walk the crossings from inside the pierced volume
+    let depth = 1;
+    let exitIdx = -1;
+    for (let i = 0; i < xs.length; i++) {
+      const c = xs[i];
+      if (c.d > maxD) break;
+      // Unknown orientation: alternate by parity (inside -> leave, outside -> enter)
+      const sense = c.sense !== 0 ? c.sense : depth > 0 ? 1 : -1;
+      if (sense > 0) {
+        depth = Math.max(0, depth - 1);
+        if (depth === 0) {
+          exitIdx = i;
+          break;
+        }
+      } else {
+        depth++;
+      }
+    }
+
+    // Inconsistent normals (nested / flipped shells): first leaving surface followed by an open-air gap
+    if (exitIdx < 0) {
+      for (let i = 0; i < xs.length && xs[i].d <= maxD; i++) {
+        if (xs[i].sense < 0) continue;
+        const next = xs[i + 1];
+        if (!next || next.d > maxD || (next.sense < 0 && next.d - xs[i].d > EXIT_GARMENT_HUG)) {
+          exitIdx = i;
+          break;
+        }
+      }
+    }
+
+    if (exitIdx >= 0) {
+      // A clothing layer hugging the exit skin is pierced together with it (dress back over flesh back)
+      let exitD = xs[exitIdx].d;
+      for (let j = exitIdx + 1; j < xs.length; j++) {
+        const c = xs[j];
+        if (c.d - exitD > EXIT_GARMENT_HUG) break;
+        if (c.isGarment && c.sense >= 0) {
+          exitIdx = j;
+          exitD = c.d;
+        }
+      }
+      return solution(exitD, xs[exitIdx]);
+    }
+
+    // Non-watertight safety net: far side of ONLY the pierced mesh(es) bounds, never past the next entering
+    // surface (air gap to an arm / skirt) nor a realistic single-segment thickness.
+    let capD = maxD;
+    for (const c of xs) {
+      if (c.sense < 0) {
+        capD = Math.min(capD, c.d - 0.004);
+        break;
+      }
+    }
+    let bboxD: number | null = null;
+    for (const ref of pierced) {
+      if (ref.mesh.isDisposed()) continue;
+      const sub = ref.mesh.subMeshes?.[ref.subMeshId];
+      const bb = (sub ?? ref.mesh).getBoundingInfo().boundingBox;
+      const far = rayAabbFarT(segOrigin, dirN, bb.minimumWorld, bb.maximumWorld, minD);
+      if (far !== null) bboxD = bboxD === null ? far : Math.max(bboxD, far);
+    }
+    const fallbackD = Math.max(minD, Math.min(capD, bboxD ?? minDist + 0.14));
+    return solution(fallbackD, null);
   }
 
   /**
@@ -2020,15 +2196,17 @@ export class BallisticsEngine {
         : null;
 
       const seg1Vec = deflectionPoint ? deflectionPoint.subtract(entry) : end.subtract(entry);
-      const seg1Length = Math.max(0.012, seg1Vec.length());
+      // Channel lengths are the TRUE geometric lengths (no inflation): the red wound channel is clipped strictly to
+      // [entryPoint, exitPoint/endPoint] and never protrudes into open air on thin / grazing shots.
+      const seg1Length = Math.max(0.002, seg1Vec.length());
       const tissueDir = seg1Vec.lengthSquared() > 1e-6 ? seg1Vec.normalize() : baseDir.clone();
 
       const seg2Vec = deflectionPoint ? end.subtract(deflectionPoint) : Vector3.Zero();
-      const seg2Length = deflectionPoint ? Math.max(0.008, seg2Vec.length()) : 0;
+      const seg2Length = deflectionPoint ? Math.max(0.002, seg2Vec.length()) : 0;
       const seg2Dir =
         deflectionPoint && seg2Vec.lengthSquared() > 1e-6 ? seg2Vec.normalize() : tissueDir.clone();
 
-      const channelLength = Math.max(0.015, seg1Length + seg2Length);
+      const channelLength = Math.max(0.002, seg1Length + seg2Length);
       const deflectFrac = deflectionPoint ? Math.max(0.08, Math.min(0.92, seg1Length / channelLength)) : 1.0;
       const yawStartFrac =
         weapon.highVelocityYaw && (weapon.yawDepthCm ?? 0) > 0
@@ -2393,7 +2571,11 @@ export class BallisticsEngine {
       // 6. Real-Time Rifle / Slug Temporary Cavity Shockwave Mesh (X-Ray only & transient!)
       let tempCavityMesh: Mesh | null = null;
       const tempCavityTargetRadius = Math.min(0.055, report.ballistics.effectiveTempCavityCm / 100);
-      const tempCavityHalfLen = Math.max(0.032, channelLength * 0.48);
+      // Axially clipped to [entry, end]: the cavity ellipsoid never extends past exitPoint into open air
+      const tempCavityHalfLen = Math.max(
+        0.002,
+        Math.min(Vector3.Distance(entry, end) * 0.5, Math.max(0.032, channelLength * 0.48))
+      );
 
       if (report.ballistics.effectiveTempCavityCm >= 2.0 && isDetailed) {
         tempCavityMesh = MeshBuilder.CreateSphere(
@@ -2769,7 +2951,7 @@ export class BallisticsEngine {
             curPos = Vector3.Lerp(p.entry, p.deflectionPoint, localT);
             curDir = p.tissueDir;
             p.channelMesh.isVisible = true;
-            p.channelMesh.scaling.set(1, Math.max(0.004, p.seg1Length * localT), 1);
+            p.channelMesh.scaling.set(1, Math.max(0.001, p.seg1Length * localT), 1);
             p.channelMesh2.isVisible = false;
           } else {
             const localT = (easedT - p.deflectFrac) / Math.max(0.01, 1 - p.deflectFrac);
@@ -2778,13 +2960,15 @@ export class BallisticsEngine {
             p.channelMesh.isVisible = true;
             p.channelMesh.scaling.set(1, p.seg1Length, 1);
             p.channelMesh2.isVisible = true;
-            p.channelMesh2.scaling.set(1, Math.max(0.004, p.seg2Length * localT), 1);
+            p.channelMesh2.scaling.set(1, Math.max(0.001, p.seg2Length * localT), 1);
           }
         } else {
           curPos = Vector3.Lerp(p.entry, p.end, easedT);
           curDir = p.tissueDir;
           p.channelMesh.isVisible = true;
-          p.channelMesh.scaling.set(1, Math.max(0.004, p.channelLength * easedT), 1);
+          // seg1Length == channelLength without deflection; a deflected low-detail pellet (no channel2) stops at the
+          // deflection point instead of drawing seg2 along seg1's direction out of the body
+          p.channelMesh.scaling.set(1, Math.max(0.001, p.seg1Length * easedT), 1);
         }
 
         // Animate bone fragment shards bursting out right after bone strike!
@@ -2845,8 +3029,11 @@ export class BallisticsEngine {
           if (showCavity) {
             const wavePulse = Math.sin(t * Math.PI) * 0.55 + t * 0.72;
             const r = Math.max(0.004, p.tempCavityTargetRadius * wavePulse);
-            const halfLen = Math.max(0.012, p.channelLength * easedT * 0.48);
-            Vector3.LerpToRef(p.entry, curPos, 0.54, this.scratchLerpPos);
+            const halfLen = Math.max(
+              0.002,
+              Math.min(Vector3.Distance(p.entry, curPos) * 0.5, Math.max(0.012, p.channelLength * easedT * 0.48))
+            );
+            Vector3.LerpToRef(p.entry, curPos, 0.5, this.scratchLerpPos);
             p.tempCavityMesh.position.copyFrom(this.scratchLerpPos);
             p.tempCavityMesh.scaling.set(r, halfLen, r);
             p.tempCavityMesh.visibility = 1.0;
@@ -2872,7 +3059,7 @@ export class BallisticsEngine {
           p.channelMesh2.scaling.set(1, p.seg2Length, 1);
         } else {
           p.channelMesh.isVisible = true;
-          p.channelMesh.scaling.set(1, p.channelLength, 1);
+          p.channelMesh.scaling.set(1, p.seg1Length, 1);
         }
 
         for (const sh of p.boneShards) {
@@ -2940,7 +3127,7 @@ export class BallisticsEngine {
           if (showCavity) {
             const fade = Math.max(0, 1 - (u - 0.85) / 0.13);
             const r = Math.max(0.004, p.tempCavityTargetRadius * (0.25 + 0.75 * fade));
-            Vector3.LerpToRef(p.entry, p.end, 0.52, this.scratchLerpPos);
+            Vector3.LerpToRef(p.entry, p.end, 0.5, this.scratchLerpPos);
             p.tempCavityMesh.position.copyFrom(this.scratchLerpPos);
             p.tempCavityMesh.scaling.set(r, p.tempCavityHalfLen, r);
             p.tempCavityMesh.visibility = fade;
