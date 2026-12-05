@@ -14,8 +14,15 @@ import {
   Vector3,
 } from '@babylonjs/core';
 import type { MeshClass, SurfaceType } from '../types';
-import { computeDecalAngleForSlit, computeStabSlitDecalFrame, shallowDecalDepth } from './bladeBuilder';
-import { computeStabClothSoakFrac, createSeededRng } from './stabHemodynamics';
+import { computeStabSlitDecalFrame, shallowDecalDepth } from './bladeBuilder';
+import { computeStabClothSoakFrac } from './stabHemodynamics';
+import {
+  buildFabricWickMap,
+  computeGravityDecalAngle,
+  type FabricWickMap,
+  paintFabricWick,
+  SurfaceBloodFlow,
+} from './clothBloodFlow';
 import { isFleshHit } from './meshClassifier';
 import { type BladeBasis, CM_TO_WORLD, isFiniteVector3, isOuterBodySkinMesh } from './stabEngine';
 import { STAB_DECAL_Z_OFFSET } from './woundMaterials';
@@ -149,144 +156,6 @@ const CLOTH_TEX_SIZE = 192;
 /** Soak quantisation: the canvas is only re-uploaded when the wicking front moves by >= 1/240 */
 const CLOTH_SOAK_STEPS = 240;
 
-/**
- * Precomputed capillary-wicking "arrival" map for a soaked fabric patch: per texel, the soak fraction
- * (0..1, see computeStabClothSoakFrac) at which blood reaches it. Canvas +X (texture +U) is world DOWN
- * (the decal is gravity-aligned), so downward soaking streams and lower splatter run toward +U.
- */
-interface ClothWickMap {
-  readonly size: number;
-  readonly arrival: Float32Array;
-  readonly weave: Float32Array;
-  readonly image: ImageData;
-}
-
-function valueNoise2(rng: () => number, n: number): (x: number, y: number) => number {
-  const grid = new Float32Array(n * n);
-  for (let i = 0; i < grid.length; i++) grid[i] = rng();
-  return (x: number, y: number) => {
-    const fx = ((x % n) + n) % n;
-    const fy = ((y % n) + n) % n;
-    const x0 = Math.floor(fx);
-    const y0 = Math.floor(fy);
-    const x1 = (x0 + 1) % n;
-    const y1 = (y0 + 1) % n;
-    const tx = fx - x0;
-    const ty = fy - y0;
-    const sx = tx * tx * (3 - 2 * tx);
-    const sy = ty * ty * (3 - 2 * ty);
-    const a = grid[y0 * n + x0] + (grid[y0 * n + x1] - grid[y0 * n + x0]) * sx;
-    const b = grid[y1 * n + x0] + (grid[y1 * n + x1] - grid[y1 * n + x0]) * sx;
-    return a + (b - a) * sy;
-  };
-}
-
-function buildClothWickMap(ctxImage: ImageData, seed: number, severity: number): ClothWickMap {
-  const n = CLOTH_TEX_SIZE;
-  const sev = Math.max(0, Math.min(1, severity));
-  const rng = createSeededRng((Math.floor(seed * 1000) ^ 0x51a7) >>> 0);
-  const noise = valueNoise2(rng, 32);
-  const arrival = new Float32Array(n * n);
-  const weave = new Float32Array(n * n);
-
-  // Radial soak: final radius (in half-extent units) grows with severity, lobed + noisy capillary front
-  const R = 0.36 + 0.16 * sev;
-  const p1 = rng() * 6.28;
-  const p2 = rng() * 6.28;
-  const p3 = rng() * 6.28;
-
-  // Gravity streams: soak runs down the fabric late in the timeline (withdrawal surge)
-  const streamCount = 2 + Math.round(sev * 3);
-  const streams: { y0: number; w: number; len: number; ph: number; t0: number }[] = [];
-  for (let k = 0; k < streamCount; k++) {
-    streams.push({
-      y0: (rng() - 0.5) * R * 1.3,
-      w: 0.03 + 0.035 * rng() + 0.02 * sev,
-      len: (0.5 + 0.42 * sev) * (0.72 + 0.28 * rng()),
-      ph: rng() * 6.28,
-      t0: 0.56 + 0.1 * rng(),
-    });
-  }
-
-  // Lower-clothing splatter (withdrawal release), count proportional to severity
-  const splatCount = 2 + Math.round(sev * 9);
-  const splats: { x: number; y: number; r: number; t0: number }[] = [];
-  for (let k = 0; k < splatCount; k++) {
-    splats.push({
-      x: R * 0.9 + rng() * (0.95 - R * 0.9),
-      y: (rng() - 0.5) * 1.3,
-      r: 0.012 + 0.035 * rng() * (0.6 + 0.4 * sev),
-      t0: 0.7 + 0.24 * rng(),
-    });
-  }
-
-  for (let j = 0; j < n; j++) {
-    const v = ((j + 0.5) / n) * 2 - 1; // lateral
-    for (let i = 0; i < n; i++) {
-      const u = ((i + 0.5) / n) * 2 - 1; // +u = world down
-      const p = j * n + i;
-      // Gravity-biased anisotropic wicking (spreads further downward, less upward)
-      const ux = u > 0 ? u * 0.8 : u * 1.18;
-      const r = Math.sqrt(ux * ux + v * v);
-      const th = Math.atan2(v, ux);
-      const lobe = 1 + 0.2 * Math.sin(3 * th + p1) + 0.12 * Math.sin(5 * th + p2) + 0.07 * Math.sin(9 * th + p3);
-      const fine = noise(u * 9 + 3.1, v * 9) * 0.65 + noise(u * 23, v * 23 + 7.7) * 0.35;
-      let a = r / (R * lobe) + (fine - 0.5) * 0.22;
-      if (a < 0) a = 0;
-
-      if (u > 0) {
-        for (const st of streams) {
-          if (u > st.len) continue;
-          const wob = 0.035 * Math.sin(u * 11 + st.ph) + 0.02 * (noise(u * 6, st.ph) - 0.5);
-          const w = st.w * (1 - 0.45 * (u / st.len));
-          const dy = Math.abs(v - (st.y0 + wob)) / Math.max(0.005, w);
-          if (dy > 1.4) continue;
-          const sa = st.t0 + (1 - st.t0) * 0.92 * (u / st.len) + dy * dy * 0.05 + (fine - 0.5) * 0.04;
-          if (sa < a) a = sa;
-        }
-        for (const sp of splats) {
-          const dx = u - sp.x;
-          const dy2 = v - sp.y;
-          const d = Math.sqrt(dx * dx + dy2 * dy2) / sp.r;
-          if (d > 1.2) continue;
-          const sa = sp.t0 + d * d * 0.04 + (fine - 0.5) * 0.05;
-          if (sa < a) a = sa;
-        }
-      }
-      // Fade the map out before the decal border so the patch never shows a hard square edge
-      const border = Math.max(Math.abs(u), Math.abs(v));
-      if (border > 0.9) a = Math.max(a, 1.2 + (border - 0.9) * 10);
-      arrival[p] = a;
-      weave[p] = 0.84 + 0.16 * (0.5 + 0.5 * Math.sin(i * 1.9) * Math.sin(j * 1.9)) * (0.6 + 0.4 * fine);
-    }
-  }
-  return { size: n, arrival, weave, image: ctxImage };
-}
-
-/** Paint the wicked patch for soak fraction `soak`: dark saturated wet core, lighter feathered spreading margin. */
-function paintClothWick(map: ClothWickMap, soak: number): void {
-  const data = map.image.data;
-  const feather = 0.045;
-  const total = map.size * map.size;
-  for (let p = 0; p < total; p++) {
-    const wet = soak - map.arrival[p];
-    const o = p * 4;
-    if (soak <= 0 || wet <= -feather) {
-      data[o + 3] = 0;
-      continue;
-    }
-    const edge = wet >= feather ? 1 : (wet + feather) / (2 * feather);
-    const depth = wet <= 0 ? 0 : wet >= 0.32 ? 1 : wet / 0.32;
-    const d = Math.pow(depth, 0.8);
-    // Margin (lighter, diluted wicking front) -> core (dark saturated wet crimson)
-    data[o] = 150 + (44 - 150) * d;
-    data[o + 1] = 24 + (2 - 24) * d;
-    data[o + 2] = 30 + (6 - 30) * d;
-    const al = edge * edge * (3 - 2 * edge) * (0.46 + 0.5 * d) * map.weave[p];
-    data[o + 3] = Math.max(0, Math.min(255, al * 255));
-  }
-}
-
 // ---------------------------------------------------------------------------
 // Layer meshes
 // ---------------------------------------------------------------------------
@@ -302,7 +171,7 @@ interface DecalLayer {
   /** Peak opacity at t = 1 */
   readonly intensity: number;
   /** Cloth stain only: capillary wicking arrival map (canvas-driven radial expansion, never mesh scaling) */
-  readonly wick?: ClothWickMap;
+  readonly wick?: FabricWickMap;
   /** Last painted quantised soak step (-1 = never painted) */
   lastSoakStep?: number;
 }
@@ -377,18 +246,6 @@ function buildBruiseLayer(
   return { kind: 'bruise', mesh, material: mat, texture, isExit, intensity: heavy ? 1 : 0.82 };
 }
 
-const _scratchDown = new Vector3();
-
-/** CreateDecal roll that puts the decal +U axis on world-down projected onto the fabric tangent plane. */
-function computeGravityDecalAngle(normal: Vector3, fallbackAngle: number): number {
-  const n = normal;
-  const dn = -n.y; // dot((0,-1,0), n)
-  _scratchDown.set(-n.x * dn, -1 - n.y * dn, -n.z * dn);
-  if (_scratchDown.lengthSquared() < 0.02) return fallbackAngle; // near-horizontal fabric: keep blade frame
-  _scratchDown.normalize();
-  return computeDecalAngleForSlit(n, _scratchDown);
-}
-
 function buildClothStainLayer(
   scene: Scene,
   name: string,
@@ -418,7 +275,9 @@ function buildClothStainLayer(
   const ctx = texture.getContext();
   ctx.clearRect(0, 0, CLOTH_TEX_SIZE, CLOTH_TEX_SIZE);
   const image = ctx.getImageData(0, 0, CLOTH_TEX_SIZE, CLOTH_TEX_SIZE);
-  const wick = buildClothWickMap(image as ImageData, seed, sev);
+  // Shared organic fabric-wick map (multi-octave noisy capillary front + late lower splatter); the long gravity
+  // run-off is traced in 3D by SurfaceBloodFlow instead of being clipped inside this canvas
+  const wick = buildFabricWickMap(image as ImageData, CLOTH_TEX_SIZE, { seed, severity: sev, splatter: true });
   texture.update();
   const mat = new PBRMaterial(`${name}_mat`, scene);
   mat.albedoTexture = texture;
@@ -426,7 +285,7 @@ function buildClothStainLayer(
   mat.albedoColor = Color3.White();
   mat.transparencyMode = PBRMaterial.PBRMATERIAL_ALPHABLEND;
   mat.metallic = 0;
-  mat.roughness = 0.2; // soaked fabric: wet sheen, still fibrous
+  mat.roughness = 0.12; // soaked fabric: wet glossy sheen
   mat.emissiveColor = Color3.Black();
   mat.backFaceCulling = false;
   mat.disableDepthWrite = true;
@@ -470,6 +329,8 @@ const smooth01 = (x: number): number => {
  */
 export class StabDecalLayerSet {
   private readonly layers: DecalLayer[] = [];
+  /** Surface-hugging gravity streams from the outermost soaked garment (entry / exit), driven by the soak front */
+  private readonly flows: { flow: SurfaceBloodFlow; isExit: boolean }[] = [];
   private entryReveal = 0;
   private exitReveal = 0;
   private bruiseEntryG = 0;
@@ -516,6 +377,30 @@ export class StabDecalLayerSet {
           side.isExit
         );
         if (stain) this.layers.push(stain);
+        // Outermost garment (last hit): 3-5 streams run down dress -> skirt -> legs as the soak advances
+        if (stain && i === clothHits.length - 1) {
+          const sev = this.severity;
+          const extent = Math.max(0.12, Math.min(0.24, side.slitWidthCm * CM_TO_WORLD * (7 + 4 * sev)));
+          this.flows.push({
+            isExit: side.isExit,
+            flow: new SurfaceBloodFlow({
+              scene: opts.scene,
+              name: `${opts.namePrefix}_clothflow_${tag}`,
+              origin: hit.point,
+              normal: hit.normal,
+              rimRadius: extent * (0.32 + 0.22 * sev) * 0.42,
+              seed: opts.seed * 3.7 + (side.isExit ? 29 : 0),
+              severity: sev,
+              streamCount: 3 + Math.round(2 * sev),
+              maxLength: 0.14 + 0.66 * sev,
+              baseWidth: 0.005 + 0.005 * sev,
+              start: 0.36,
+              end: 1.0,
+              alphaIndex: STAB_DECAL_ALPHA_INDEX.bloodStain + 2,
+              zOffset: STAB_DECAL_Z_OFFSET.bloodStain,
+            }),
+          });
+        }
       });
     }
     this.applyTimeline(0, 1.1, 0.75);
@@ -524,6 +409,7 @@ export class StabDecalLayerSet {
   /** Parent all layer meshes (keeps world transform) so they follow the subject rig. */
   setParent(node: TransformNode): void {
     for (const l of this.layers) l.mesh.setParent(node);
+    for (const f of this.flows) f.flow.setParent(node);
   }
 
   /** Current slit reveal (0..1) for entry / exit — shared so the slit and its layers stay in lockstep. */
@@ -571,6 +457,10 @@ export class StabDecalLayerSet {
 
   private applyAlpha(): void {
     if (this.disposed) return;
+    for (const f of this.flows) {
+      f.flow.setShellAlpha(this.clothAlpha);
+      f.flow.apply(f.isExit ? this.stainExitG : this.stainEntryG);
+    }
     for (const l of this.layers) {
       if (l.mesh.isDisposed()) continue;
       const g =
@@ -586,7 +476,7 @@ export class StabDecalLayerSet {
         const step = Math.round(Math.max(0, Math.min(1, g)) * CLOTH_SOAK_STEPS);
         if (step !== l.lastSoakStep) {
           l.lastSoakStep = step;
-          paintClothWick(l.wick, step / CLOTH_SOAK_STEPS);
+          paintFabricWick(l.wick, step / CLOTH_SOAK_STEPS);
           l.texture.getContext().putImageData(l.wick.image, 0, 0);
           l.texture.update();
         }
@@ -618,6 +508,8 @@ export class StabDecalLayerSet {
       l.texture.dispose();
     }
     this.layers.length = 0;
+    for (const f of this.flows) f.flow.dispose();
+    this.flows.length = 0;
   }
 }
 

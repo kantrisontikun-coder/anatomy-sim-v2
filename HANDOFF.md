@@ -1,10 +1,25 @@
 # Handoff State
 - **Last Updated:** 2026-12-05
-- **Base Commit:** `74d5b0d` (origin/main)
+- **Base Commit:** `7cc5aa2` (origin/main)
 - **Build Status:** Passing (`npx tsc --noEmit` + `npm run build`; Vite warns about >3 MB chunk)
 - **Live URL:** `https://kantrisontikun-coder.github.io/anatomy-sim-v2/` (inferred from Pages workflow)
 
-## Current Focus: Gun exit solver (ballisticsEngine.ts, all guns / every pellet)
+## Current Focus: Clothed-body blood (Gun + Stab) - `src/scene/clothBloodFlow.ts` (new, shared)
+- `FabricWickStain` / `buildFabricWickMap` + `paintFabricWick`: per-texel arrival threshold (domain-warped multi-octave
+  noise front, gravity-biased, fibre fingers, optional ragged torn core + late splatter); wet PBR roughness 0.11-0.12;
+  wicking = quantised canvas repaint over t/u (never mesh scaling). Gun: ONE stain per garment site (old core+halo
+  discs and `createClothSoakTexture` removed), alphaIndex 232. Stab: same map (canvas streams removed).
+- `SurfaceBloodFlow`: 3-5 streams from the soak's lower rim, traced ONCE at build: each 1.5 cm step = inward probe
+  (-normal) at the gravity-tangent guess, fallback straight -Y probe; lift 1.6 mm along the normal. Width taper +
+  noise + gravity beads + 0-2 side forks; reveal = sub-mesh `indexCount` + head bead (pure f(progress)).
+  Hem/overhang -> velocity-stretched falling drops -> splat on legs (then a leg continuation stream) or floor (y 0.003).
+- Gun: `p.clothFlows` (outermost garment only, leading 1-2 pellets), window u 0.5..1 (exit 0.9..1); length
+  (0.16 + 0.62 sev) x1.25 heavy. Stab: entry/exit flows on outermost cloth hit, progress = soak frac (0.36..1).
+- X-Ray: gun `setXRayMode` + stab `setOuterOpacity` -> `setShellAlpha`. Dispose: gun `disposeSingleShotVisual`,
+  stab `StabDecalLayerSet.dispose` (root TransformNode + material + stain textures).
+- Bare skin (Chisa): no garment hits -> no stains/flows (skin blood paths unchanged).
+
+## Previous Focus: Gun exit solver (ballisticsEngine.ts, all guns / every pellet)
 - `solveBodyExit(origin, dir, minDist, segLen, pierced)`: forward + reverse `multiPickWithRay` on `isExitShellMesh`
   (isCharacterBody OR garment shell; excludes hair/belts/straps/ribbons/pendants/VFX/organs/bones), hits projected on
   `d = dot(p - origin, dir)`, dedup 0.4 cm, depth walk (normal.dir > 0 leaves, < 0 enters, unknown = parity) ->
@@ -50,8 +65,8 @@
 
 ## Gun Garment Shell + Dress Blood (ballisticsEngine.ts)
 - `BallisticsEngine.pickGarmentShellEntry` = stab rule; exit falls back to the farthest outer shell (<= 42 cm).
-- Cloth soak decals (core/halo, alphaIndex 230/232, no depth write, disc fallback) + outer drips, f(u); exit mist cone,
-  droplets and bullet-tip smear from u >= 0.85 (severity-scaled, hash-seeded). Not yet device-verified (no browser run).
+- Cloth soak = fabric-wick stain + surface flows (see Current Focus); exit mist cone, droplets and bullet-tip smear
+  from u >= 0.85 (severity-scaled, hash-seeded).
 
 ## Stab Decal Layers
 - `src/scene/stabDecalLayers.ts` owns stab bruise (skin only) + soaked cloth stains (clothing crossed by stab line).
@@ -80,13 +95,14 @@
 - Draco decoder loads from `cdn.babylonjs.com` (headless tests must route it to `node_modules/@babylonjs/core/assets/Draco`).
 
 ## Immediate Next Step
+- Device check Qingxiao/Zhezhi abdomen gunshot + stab (X-Ray OFF): ragged stain (no oval), streams run DOWN the
+  dress/skirt, drip off the hem onto legs/floor; scrub back removes; X-Ray slider fades; no clipping. Watch build
+  cost of the stream raycasts on shotgun / mobile (reduce STEP count or streams if a hitch shows).
 - Device check exit solver: waist / ribs / limb / angled T-pose shots (pistol, SMG, rifle, sniper, shotgun) ->
   exit pin + `ออก` button, no red channel/cavity in air; low-energy pistol into thick torso still `ฝังใน`.
 - Device check stab (katana + knife): blade clean before contact, coats tip-up while thrusting, stays bloody on
   pullout, scrub back cleans it; no blood on guard; slash/idle blade clean. Shader compile errors in console = check
   the regex anchor after a Babylon upgrade.
-- Device check white outfit: cloth patch grows slowly, widens fast after withdrawal with down streams (verify streams
-  run DOWN; if up, flip the u sign in `buildClothWickMap`).
 - Device check Qingxiao gun chest shot (X-Ray OFF): entry on dress, soak + drips, exit mist; scrub back hides all.
 - Device check Kill-Cam at 390px: 🎥 fits in bar; gun shot follows + slows at penetration; scrub is deterministic;
   stab 3/4 entry -> depth arc -> pullback; drag pauses; Reset/char/weapon switch restore the exact prior view.

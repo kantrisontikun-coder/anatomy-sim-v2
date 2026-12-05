@@ -1,6 +1,15 @@
 # Agent Worklog
 > Newest entries at the top. Each entry mirrors its corresponding Pull Request.
 
+## 2026-12-05 | fix: organic fabric-wick soak + surface-hugging gravity blood streams on clothed models (Gun + Stab)
+- New `src/scene/clothBloodFlow.ts`: `FabricWickStain` (noise-silhouette capillary threshold map, ragged torn core,
+  wet PBR, canvas repaint over t) and `SurfaceBloodFlow` (3-5 meandering streams raycast step-wise down the real
+  dress/skirt/leg surface, tapering beads + forks, hem detach -> stretched drops -> leg stream / floor splats).
+- `ballisticsEngine.ts`: removed flat core+halo oval decals and stiff cylinder drips; one wick stain per garment site +
+  flows from the outermost layer; X-Ray alpha + dispose wired.
+- `stabDecalLayers.ts`: shared wick map (in-canvas streams removed, roughness 0.12) + 3D flows from the outer garment.
+- Typecheck + build pass; not browser-verified (per request).
+
 ## 2026-12-05 | fix: dual-direction exit solver - no more mid-air lodging / cavity in open air (all guns & pellets)
 - `ballisticsEngine.ts`: `solveBodyExit` replaces the reverse-only "farthest exit <= 42 cm" rule (which spanned air
   gaps to T-pose arms / skirts, so energy ran out in air -> false `ฝังใน`, no `exitPoint`, Kill-Cam `ออก` disabled).

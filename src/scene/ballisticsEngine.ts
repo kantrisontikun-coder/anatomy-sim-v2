@@ -40,19 +40,15 @@ import type { CommittedOrganDamage, TraumaRegistry } from './traumaRegistry';
 import { multiPickFlesh } from './meshClassifier';
 import { buildGunKillCamTargets, type GunShotTimeline, type KillCamWoundTarget } from './killCamTargets';
 import { computeOuterShellAlpha } from './stabDecalLayers';
+import { computeGravityDecalAngle, FabricWickStain, SurfaceBloodFlow } from './clothBloodFlow';
 
 /** Render order for gun cloth soak layers: after X-Ray faded shells (100/110) and stab stains (<= 220) */
-const GUN_CLOTH_ALPHA_INDEX = { halo: 230, core: 232, drip: 234 } as const;
+const GUN_CLOTH_ALPHA_INDEX = { soak: 232, flow: 234 } as const;
 
 /** Deterministic hash -> [0, 1) (same shot / pellet / slot always yields the same value) */
 function hash01(a: number, b: number, c: number): number {
   const x = Math.sin(a * 127.1 + b * 311.7 + c * 74.7) * 43758.5453;
   return x - Math.floor(x);
-}
-
-function smooth01(x: number): number {
-  const c = Math.max(0, Math.min(1, x));
-  return c * c * (3 - 2 * c);
 }
 
 interface ShellMeta {
@@ -137,52 +133,6 @@ interface PiercedMeshRef {
   subMeshId: number;
 }
 
-/** Procedural soaked-fabric blood blot (irregular wicking edge, darker saturated core) */
-function createClothSoakTexture(name: string, halo: boolean, scene: Scene): DynamicTexture {
-  const size = 256;
-  const tex = new DynamicTexture(name, { width: size, height: size }, scene, true);
-  tex.hasAlpha = true;
-  const ctx = tex.getContext() as CanvasRenderingContext2D;
-  const c = size / 2;
-  ctx.clearRect(0, 0, size, size);
-  const lobes = 11;
-  ctx.beginPath();
-  for (let i = 0; i <= 64; i++) {
-    const a = (i / 64) * Math.PI * 2;
-    let r = 0.36;
-    for (let k = 0; k < lobes; k++) {
-      r += 0.035 * Math.sin(a * (k + 2) + k * 1.7) / (k + 1);
-    }
-    const rr = r * size * (halo ? 1.08 : 0.92);
-    const x = c + Math.cos(a) * rr;
-    const y = c + Math.sin(a) * rr;
-    if (i === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
-  }
-  ctx.closePath();
-  const g = ctx.createRadialGradient(c, c, 4, c, c, size * 0.48);
-  if (halo) {
-    g.addColorStop(0, 'rgba(92, 6, 10, 0.62)');
-    g.addColorStop(0.7, 'rgba(110, 10, 14, 0.46)');
-    g.addColorStop(1, 'rgba(120, 18, 20, 0.0)');
-  } else {
-    g.addColorStop(0, 'rgba(38, 0, 2, 0.98)');
-    g.addColorStop(0.45, 'rgba(78, 2, 6, 0.94)');
-    g.addColorStop(0.85, 'rgba(104, 6, 10, 0.78)');
-    g.addColorStop(1, 'rgba(120, 12, 14, 0.2)');
-  }
-  ctx.fillStyle = g;
-  ctx.fill();
-  // Darker wicking rim (dried capillary edge) for the halo layer
-  if (halo) {
-    ctx.strokeStyle = 'rgba(70, 4, 8, 0.55)';
-    ctx.lineWidth = 3;
-    ctx.stroke();
-  }
-  tex.update();
-  return tex;
-}
-
 const SPEED_DURATIONS_SEC: Record<SlowMoSpeed, number> = {
   normal: 0.4,
   slow: 2.0,
@@ -254,8 +204,8 @@ interface AnimatedPelletVisual {
   bleedSeverity: number;
   /** Soaked-cloth decals (parented to the garment mesh via localMode -> disposed explicitly) */
   clothSoaks: ClothSoakVisual[];
-  /** Outer blood drips running down the soaked garment (body-attached) */
-  clothDrips: ClothDripVisual[];
+  /** Surface-hugging gravity blood streams running down dress -> skirt -> legs (body-attached) */
+  clothFlows: SurfaceBloodFlow[];
   /** Wet crimson smear shell over the bullet nose (child of bulletCore), shown once the exit is breached */
   tipSmearMesh: Mesh | null;
   /** High-speed directional exit mist trailing the bullet along the exit vector */
@@ -265,17 +215,8 @@ interface AnimatedPelletVisual {
 
 interface ClothSoakVisual {
   mesh: Mesh;
-  startU: number;
-  endU: number;
-  maxVis: number;
-}
-
-interface ClothDripVisual {
-  streak: Mesh;
-  bead: Mesh;
-  origin: Vector3;
-  dir: Vector3;
-  maxLen: number;
+  /** Fabric-wick stain: own canvas + wet PBR, radial wicking = threshold repaint over u (never mesh scaling) */
+  stain: FabricWickStain;
   startU: number;
   endU: number;
 }
@@ -466,9 +407,6 @@ export class BallisticsEngine {
   private readonly matMachCone: StandardMaterial;
   private readonly matSkinRipple: StandardMaterial;
   private readonly matSkinTent: StandardMaterial;
-  private readonly matClothSoakCore: StandardMaterial;
-  private readonly matClothSoakHalo: StandardMaterial;
-  private readonly matClothDrip: StandardMaterial;
   private readonly matTipSmear: StandardMaterial;
   private readonly matExitMist: StandardMaterial;
   private readonly matExitMistCone: StandardMaterial;
@@ -624,30 +562,6 @@ export class BallisticsEngine {
     this.matSkinTent.alpha = 0.56;
     this.matSkinTent.backFaceCulling = false;
 
-    // Gun cloth soak (dress) + outer drips: alpha-blended, never write depth, drawn after faded X-Ray shells
-    const makeSoakMat = (name: string, tex: DynamicTexture): StandardMaterial => {
-      const m = new StandardMaterial(name, scene);
-      m.diffuseTexture = tex;
-      m.useAlphaFromDiffuseTexture = true;
-      m.emissiveColor = new Color3(0.16, 0.0, 0.01);
-      m.specularColor = new Color3(0.32, 0.12, 0.12);
-      m.specularPower = 48;
-      m.backFaceCulling = false;
-      m.disableDepthWrite = true;
-      m.zOffset = -6;
-      return m;
-    };
-    this.matClothSoakCore = makeSoakMat('mat_gun_cloth_soak_core', createClothSoakTexture('tex_gun_cloth_soak_core', false, scene));
-    this.matClothSoakHalo = makeSoakMat('mat_gun_cloth_soak_halo', createClothSoakTexture('tex_gun_cloth_soak_halo', true, scene));
-
-    this.matClothDrip = new StandardMaterial('mat_gun_cloth_drip', scene);
-    this.matClothDrip.diffuseColor = new Color3(0.36, 0.01, 0.03);
-    this.matClothDrip.emissiveColor = new Color3(0.14, 0.0, 0.01);
-    this.matClothDrip.specularColor = new Color3(0.9, 0.55, 0.55);
-    this.matClothDrip.specularPower = 96;
-    this.matClothDrip.alpha = 0.92;
-    this.matClothDrip.disableDepthWrite = true;
-
     this.matTipSmear = new StandardMaterial('mat_gun_tip_smear', scene);
     this.matTipSmear.diffuseColor = new Color3(0.42, 0.02, 0.04);
     this.matTipSmear.emissiveColor = new Color3(0.2, 0.0, 0.02);
@@ -762,11 +676,12 @@ export class BallisticsEngine {
     this.woundVisuals.setXRayVisible(enabled);
     // Cloth soak / drips fade with the X-Ray garment shell opacity (same rule as stab cloth stains)
     this.clothShellAlpha = computeOuterShellAlpha(enabled, opacity ?? (enabled ? 0.28 : 1)).cloth;
-    this.matClothSoakCore.alpha = this.clothShellAlpha;
-    this.matClothSoakHalo.alpha = this.clothShellAlpha;
-    this.matClothDrip.alpha = 0.92 * this.clothShellAlpha;
     for (let i = 0; i < this.shotVisuals.length; i++) {
       const sv = this.shotVisuals[i];
+      for (const p of sv.pellets) {
+        for (const soak of p.clothSoaks) soak.stain.setShellAlpha(this.clothShellAlpha);
+        for (const f of p.clothFlows) f.setShellAlpha(this.clothShellAlpha);
+      }
       const showTempCavity = enabled && sv.progress >= 0.35 && sv.progress < 0.98;
       for (let j = 0; j < sv.pellets.length; j++) {
         const p = sv.pellets[j];
@@ -1645,17 +1560,16 @@ export class BallisticsEngine {
     normal: Vector3,
     size: number,
     angle: number,
-    halo: boolean,
+    mat: StandardMaterial | FabricWickStain['material'],
     fallbackParent: TransformNode
   ): Mesh | null {
-    const mat = halo ? this.matClothSoakHalo : this.matClothSoakCore;
     let decal: Mesh | null = null;
     try {
       mesh.computeWorldMatrix(true);
       decal = MeshBuilder.CreateDecal(name, mesh, {
         position: point.clone(),
         normal: normal.clone(),
-        size: new Vector3(size, size, Math.max(0.02, size * 0.6)),
+        size: new Vector3(size, size, Math.max(0.02, size * 0.5)),
         angle,
         cullBackFaces: true,
         localMode: true,
@@ -1668,12 +1582,12 @@ export class BallisticsEngine {
       decal = null;
     }
     if (!decal) {
-      // Fallback surface patch: flush disc lifted 1.5 mm along the outward garment normal
+      // Fallback surface patch: flush square lifted 1.6 mm along the outward garment normal (texture is soft-edged)
       const marker = new TransformNode(`${name}_mk`, this.scene);
       marker.parent = fallbackParent;
-      marker.position.copyFrom(point).addInPlace(normal.scale(halo ? 0.0014 : 0.0018));
+      marker.position.copyFrom(point).addInPlace(normal.scale(0.0016));
       alignUpAxis(marker, normal);
-      decal = MeshBuilder.CreateDisc(`${name}_patch`, { radius: size * 0.5, tessellation: 28 }, this.scene);
+      decal = MeshBuilder.CreatePlane(`${name}_patch`, { size }, this.scene);
       decal.rotation.x = Math.PI / 2;
       decal.rotation.y = angle;
       decal.parent = marker;
@@ -1684,20 +1598,21 @@ export class BallisticsEngine {
     }
     decal.material = mat;
     decal.isPickable = false;
-    decal.alphaIndex = halo ? GUN_CLOTH_ALPHA_INDEX.halo : GUN_CLOTH_ALPHA_INDEX.core;
+    decal.alphaIndex = GUN_CLOTH_ALPHA_INDEX.soak;
     decal.metadata = { isBloodVisual: true, isWoundDecal: true, isGunClothSoak: true };
     decal.isVisible = false;
-    decal.visibility = 0;
     return decal;
   }
 
   /**
-   * Soaks every garment layer the bullet line crosses near the entry and exit (outer dress first), plus 1-3 outer
-   * blood drips running down from each soak. All timing is pre-baked -> pure f(u) in `applyBloodExtras`.
+   * Soaks every garment layer the bullet line crosses near the entry and exit (outer dress first) with an organic
+   * fabric-wick stain (ragged torn core, noisy capillary edge), and runs 3-5 surface-hugging gravity streams from
+   * the OUTERMOST layer's lower rim down the dress / skirt onto the legs. All pre-baked -> pure f(u).
    */
   private buildClothSoak(
     shotNumber: number,
     pelletIndex: number,
+    pelletOrder: number,
     entry: Vector3,
     tissueDir: Vector3,
     end: Vector3,
@@ -1705,9 +1620,10 @@ export class BallisticsEngine {
     isThroughAndThrough: boolean,
     exitRatio: number,
     severity: number,
+    isHeavy: boolean,
     bodyParent: TransformNode,
     soaks: ClothSoakVisual[],
-    drips: ClothDripVisual[]
+    flows: SurfaceBloodFlow[]
   ): void {
     const shellEntryMesh = this.shellEntryMeshes.get(pelletIndex) ?? null;
     const isGarment = (m: AbstractMesh): boolean => {
@@ -1716,7 +1632,7 @@ export class BallisticsEngine {
       return cls === 'clothing' || m === shellEntryMesh;
     };
 
-    const sites: { mesh: AbstractMesh; point: Vector3; normal: Vector3; isExit: boolean }[] = [];
+    const sites: { mesh: AbstractMesh; point: Vector3; normal: Vector3; isExit: boolean; outermost: boolean }[] = [];
     const collect = (origin: Vector3, dir: Vector3, len: number, isExit: boolean): void => {
       const hits = (this.scene.multiPickWithRay(new Ray(origin, dir, len), isGarment) ?? [])
         .filter((h) => h.hit && h.pickedMesh && h.pickedPoint)
@@ -1728,74 +1644,64 @@ export class BallisticsEngine {
         const n = h.getNormal(true)?.normalize() ?? dir.scale(isExit ? 1 : -1);
         // Outward: against travel at entry, along travel at exit
         if (isExit ? Vector3.Dot(n, dir) < 0 : Vector3.Dot(n, dir) > 0) n.scaleInPlace(-1);
-        sites.push({ mesh: h.pickedMesh!, point: h.pickedPoint!.clone(), normal: n, isExit });
+        sites.push({ mesh: h.pickedMesh!, point: h.pickedPoint!.clone(), normal: n, isExit, outermost: seen.size === 1 });
       }
     };
     // Entry window: 8 cm outside -> 2.5 cm inside the entry; exit window: 2.5 cm inside -> 8 cm outside the exit
     collect(entry.subtract(tissueDir.scale(0.08)), tissueDir, 0.105, false);
     if (isThroughAndThrough) collect(end.subtract(exitDir.scale(0.025)), exitDir, 0.105, true);
 
-    const down = new Vector3(0, -1, 0);
+    const sev = Math.max(0, Math.min(1, severity));
+    const smooth = this.graphicsMode === 'smooth';
     sites.forEach((site, sIdx) => {
       const r = hash01(shotNumber, pelletIndex, sIdx + 1);
-      const base = site.isExit ? 0.05 * Math.min(2.2, 0.8 + exitRatio * 0.35) : 0.042;
-      const coreSize = Math.min(0.13, base * (0.75 + 0.6 * severity) * (0.9 + 0.2 * r));
-      const haloSize = Math.min(0.2, coreSize * 1.75);
-      const angle = r * Math.PI * 2;
+      const exitScale = site.isExit ? Math.min(1.6, 0.85 + exitRatio * 0.3) : 1;
+      // Decal canvas extent; the visible soak covers ~(0.32 + 0.22 sev) of it -> no oversized blotch
+      const extent = Math.min(0.2, (0.1 + 0.07 * sev) * exitScale * (0.9 + 0.2 * r));
       const tag = `gun_cloth_${shotNumber}_${pelletIndex}_${sIdx}`;
-      // Entry soaks from penetration onward; exit soaks only once the exit is breached (u >= 0.85)
-      const coreStart = site.isExit ? 0.86 : 0.37;
-      const coreEnd = site.isExit ? 0.93 : 0.62;
-      const haloStart = site.isExit ? 0.9 : 0.55;
-      const core = this.projectClothSoak(`${tag}_core`, site.mesh, site.point, site.normal, coreSize, angle, false, bodyParent);
-      if (core) soaks.push({ mesh: core, startU: coreStart, endU: coreEnd, maxVis: 0.96 });
-      const halo = this.projectClothSoak(`${tag}_halo`, site.mesh, site.point, site.normal, haloSize, angle + 0.9, true, bodyParent);
-      if (halo) soaks.push({ mesh: halo, startU: haloStart, endU: 1.0, maxVis: 0.8 });
-
-      // Outer drips: gravity projected on the garment tangent plane
-      const nDot = Vector3.Dot(down, site.normal);
-      const tangentDown = down.subtract(site.normal.scale(nDot));
-      if (tangentDown.lengthSquared() < 0.04) return; // near-horizontal fabric: blood pools, no run
-      tangentDown.normalize();
-      const dripCount = severity > 0.7 ? 3 : severity > 0.45 ? 2 : 1;
-      for (let d = 0; d < dripCount; d++) {
-        const rr = hash01(shotNumber, pelletIndex * 7 + d, sIdx + 11);
-        const side = Vector3.Cross(site.normal, tangentDown).normalize();
-        const origin = site.point
-          .add(side.scale((rr - 0.5) * coreSize * 0.7))
-          .add(tangentDown.scale(coreSize * 0.3))
-          .add(site.normal.scale(0.0025));
-        const dir = tangentDown.add(side.scale((rr - 0.5) * 0.18)).normalize();
-        const streak = MeshBuilder.CreateCylinder(
-          `${tag}_drip_${d}`,
-          { height: 1, diameterTop: 0.0042, diameterBottom: 0.0028, tessellation: 8 },
-          this.scene
-        );
-        streak.material = this.matClothDrip;
-        streak.parent = bodyParent;
-        streak.isPickable = false;
-        streak.isVisible = false;
-        streak.alphaIndex = GUN_CLOTH_ALPHA_INDEX.drip;
-        alignUpAxis(streak, dir.scale(-1));
-        const bead = MeshBuilder.CreateSphere(`${tag}_bead_${d}`, { diameter: 0.0062, segments: 6 }, this.scene);
-        bead.material = this.matClothDrip;
-        bead.parent = bodyParent;
-        bead.isPickable = false;
-        bead.isVisible = false;
-        bead.alphaIndex = GUN_CLOTH_ALPHA_INDEX.drip;
-        bead.scaling.set(0.85, 1.25, 0.85);
-        alignUpAxis(bead, dir);
-        const start = (site.isExit ? 0.9 : 0.6) + rr * 0.06;
-        drips.push({
-          streak,
-          bead,
-          origin,
-          dir,
-          maxLen: (0.035 + 0.06 * severity) * (0.7 + 0.5 * rr),
-          startU: start,
-          endU: 1.0,
-        });
+      const stain = new FabricWickStain(this.scene, tag, smooth ? 96 : 144, -6, {
+        seed: shotNumber * 31.7 + pelletIndex * 5.3 + sIdx * 1.9,
+        severity: sev,
+        // Torn fabric hole ~ bullet calibre (+ everted flaps on exit), in canvas half-extent units
+        tearRadius: Math.min(0.16, (0.006 + 0.006 * (isHeavy ? 1 : 0)) / (extent * 0.5)) * (site.isExit ? 1.3 : 1),
+        isExit: site.isExit,
+      });
+      stain.setShellAlpha(this.clothShellAlpha);
+      const angle = computeGravityDecalAngle(site.normal, r * Math.PI * 2);
+      const mesh = this.projectClothSoak(tag, site.mesh, site.point, site.normal, extent, angle, stain.material, bodyParent);
+      if (!mesh) {
+        stain.dispose();
+        return;
       }
+      // Wicking front: entry soaks from penetration onward; exit only once the exit is breached (u >= 0.85)
+      soaks.push({ mesh, stain, startU: site.isExit ? 0.86 : 0.37, endU: 1.0 });
+
+      // Gravity streams only from the outermost garment layer, for the leading pellets (raycast budget)
+      if (!site.outermost || pelletOrder >= (smooth ? 1 : 2)) return;
+      const streamCount = smooth ? 3 : 3 + Math.round(2 * sev);
+      flows.push(
+        new SurfaceBloodFlow({
+          scene: this.scene,
+          name: `${tag}_flow`,
+          origin: site.point,
+          normal: site.normal,
+          rimRadius: extent * (0.32 + 0.22 * sev) * 0.42,
+          seed: shotNumber * 13.1 + pelletIndex * 2.7 + sIdx,
+          severity: sev,
+          streamCount,
+          // Heavy (rifle / slug / severe organ) wounds streak far down the dress, across the skirt onto the legs
+          maxLength: (0.16 + 0.62 * sev) * (isHeavy ? 1.25 : 1) * (site.isExit ? 1.1 : 1),
+          baseWidth: 0.006 + 0.005 * sev,
+          start: site.isExit ? 0.9 + 0.03 * r : 0.5 + 0.06 * r,
+          end: 1.0,
+          alphaIndex: GUN_CLOTH_ALPHA_INDEX.flow,
+          zOffset: -6,
+          lowDetail: smooth,
+        })
+      );
+      const flow = flows[flows.length - 1];
+      flow.setParent(bodyParent);
+      flow.setShellAlpha(this.clothShellAlpha);
     });
   }
 
@@ -1872,25 +1778,12 @@ export class BallisticsEngine {
   private applyBloodExtras(p: AnimatedPelletVisual, u: number): void {
     for (const s of p.clothSoaks) {
       if (s.mesh.isDisposed()) continue;
-      const k = smooth01((u - s.startU) / Math.max(0.01, s.endU - s.startU));
-      s.mesh.isVisible = k > 0.001;
-      s.mesh.visibility = k * s.maxVis;
+      // Radial wicking: canvas threshold over u (sqrt-like fast-then-slow capillary spread), never mesh scaling
+      const x = Math.max(0, Math.min(1, (u - s.startU) / Math.max(0.01, s.endU - s.startU)));
+      const soak = u < s.startU ? 0 : 0.04 + 0.96 * (1 - Math.pow(1 - x, 1.7));
+      s.mesh.isVisible = s.stain.setSoak(soak);
     }
-    for (const d of p.clothDrips) {
-      const k = smooth01((u - d.startU) / Math.max(0.01, d.endU - d.startU));
-      const show = k > 0.01;
-      d.streak.isVisible = show;
-      d.bead.isVisible = show;
-      if (!show) continue;
-      const len = Math.max(0.002, d.maxLen * k);
-      d.streak.scaling.set(1, len, 1);
-      d.streak.position.set(
-        d.origin.x + d.dir.x * len * 0.5,
-        d.origin.y + d.dir.y * len * 0.5,
-        d.origin.z + d.dir.z * len * 0.5
-      );
-      d.bead.position.set(d.origin.x + d.dir.x * len, d.origin.y + d.dir.y * len, d.origin.z + d.dir.z * len);
-    }
+    for (const f of p.clothFlows) f.apply(u);
 
     // Exit breach: t >= exitT (u >= 0.85) on a through-and-through track
     const exitT = p.isThroughAndThrough ? (u - 0.85) / 0.15 : -1;
@@ -2620,7 +2513,7 @@ export class BallisticsEngine {
       // 5c. Clothing-only torsos / dresses: soaked cloth decals + outer drips, exit mist + bullet-tip smear
       const bleedSeverity = this.computeGunBleedSeverity(weapon, proj.organHits);
       const clothSoaks: ClothSoakVisual[] = [];
-      const clothDrips: ClothDripVisual[] = [];
+      const clothFlows: SurfaceBloodFlow[] = [];
       const exitMist: ExitMistDroplet[] = [];
       let tipSmearMesh: Mesh | null = null;
       let exitMistCone: Mesh | null = null;
@@ -2628,6 +2521,7 @@ export class BallisticsEngine {
         this.buildClothSoak(
           report.shotNumber,
           proj.pelletIndex,
+          idx,
           entry,
           tissueDir,
           end,
@@ -2635,9 +2529,10 @@ export class BallisticsEngine {
           proj.isThroughAndThrough,
           proj.exitToEntryRatio,
           bleedSeverity,
+          weapon.category === 'rifle' || Boolean(weapon.isSlug),
           bodyShotRoot,
           clothSoaks,
-          clothDrips
+          clothFlows
         );
       }
       if (proj.isThroughAndThrough && proj.exitPoint && isDetailed) {
@@ -2698,7 +2593,7 @@ export class BallisticsEngine {
         organHits: proj.organHits,
         bleedSeverity,
         clothSoaks,
-        clothDrips,
+        clothFlows,
         tipSmearMesh,
         exitMist,
         exitMistCone,
@@ -2800,13 +2695,11 @@ export class BallisticsEngine {
     for (const p of sv.pellets) {
       for (const soak of p.clothSoaks) {
         if (!soak.mesh.isDisposed()) soak.mesh.dispose(false, false);
+        soak.stain.dispose();
       }
       p.clothSoaks.length = 0;
-      for (const d of p.clothDrips) {
-        if (!d.streak.isDisposed()) d.streak.dispose(false, false);
-        if (!d.bead.isDisposed()) d.bead.dispose(false, false);
-      }
-      p.clothDrips.length = 0;
+      for (const f of p.clothFlows) f.dispose();
+      p.clothFlows.length = 0;
       for (const m of p.exitMist) {
         if (!m.mesh.isDisposed()) m.mesh.dispose(false, false);
       }
