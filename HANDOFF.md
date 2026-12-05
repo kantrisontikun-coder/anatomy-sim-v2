@@ -51,9 +51,6 @@
   `BallisticsSceneManager.setXRayMode` via `computeOuterShellAlpha`). FIFO cap 28 / 14 smooth. Rewind before the
   event clears its stains; reset/bindCharacter clear all; dispose frees mats/texture/base meshes.
 
-## Stab Garment-Shell Entry
-- `StabController.pickGarmentShellEntry`: anatomy hit before flesh -> enter through innermost shell <= 6 cm (see WORKLOG).
-
 ## Gun Garment Shell + Dress Blood (ballisticsEngine.ts)
 - `BallisticsEngine.pickGarmentShellEntry` = stab rule; exit falls back to the farthest outer shell (<= 42 cm).
 - Cloth soak = fabric-wick stain + surface flows (see Current Focus); exit mist cone, droplets and bullet-tip smear
