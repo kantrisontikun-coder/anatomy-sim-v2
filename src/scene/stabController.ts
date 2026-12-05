@@ -870,7 +870,8 @@ export class StabController {
       snap.woundId,
       progress01,
       snap.exitProgress,
-      penEndT
+      penEndT,
+      snap.withdrawInTimeline
     );
     this.applyBladeTransformZeroAlloc(wound.blade.root, snap, embedDepthWorld);
     if (ch && !ch.isDisposed()) {
@@ -1551,6 +1552,8 @@ export class StabController {
     // Live thrust drives decals through the SAME pure f(t) as replay scrubbing
     const emitLive = (t: number) => {
       wound.applyDecalTimeline(t, liveExitProgress, penEndT);
+      // 3-phase stab hemodynamics (seep -> tamponade trickle -> withdrawal release) = same f(t) as replay
+      this.bloodSystem?.syncStabLiveProgress(wound.woundId, t, immediateWithdraw, liveExitProgress, penEndT);
       this.callbacks.onLiveProgress?.(t);
     };
 
@@ -1839,11 +1842,16 @@ export class StabController {
     const startDepth = Math.min(wound.result.visualEmbedDepthCm, wound.result.preset.bladeLengthCm) * CM_TO_WORLD;
     const duration = 0.38;
     let elapsed = 0;
+    const withdrawExitProgress = computeStabExitProgress(wound.result, wound.exitDecal !== null, 0.7);
+    // Delayed withdrawal: Phase 3 pressure-release droplets only (surface blood keeps its committed extent)
+    const syncWithdrawBlood = (t: number) =>
+      this.bloodSystem?.syncStabLiveProgress(wound.woundId, t, true, withdrawExitProgress, 0.7, false);
 
     const finalize = () => {
       // Hide withdrawn blade cleanly (never leaves a floating knife or re-embeds)
       wound.blade.setVisible(false);
       this.callbacks.onKatanaPose?.(null);
+      syncWithdrawBlood(1);
       this.callbacks.onLiveProgress?.(1);
       wound.clearActiveAnimation();
       this.isAnimating = false;
@@ -1872,6 +1880,7 @@ export class StabController {
           visible: true,
         });
       }
+      syncWithdrawBlood(0.7 + u * 0.3);
       this.callbacks.onLiveProgress?.(0.7 + u * 0.3);
 
       if (u >= 1) {

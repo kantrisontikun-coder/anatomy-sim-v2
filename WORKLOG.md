@@ -1,6 +1,18 @@
 # Agent Worklog
 > Newest entries at the top. Each entry mirrors its corresponding Pull Request.
 
+## 2026-12-05 | feat: 3-phase stab hemodynamics, velocity-stretched wet droplets, mouth-drop chest stains
+- New `src/scene/stabHemodynamics.ts`: stab blood as a pure f(t) schedule (seeded per wound). Phase 1 entry seep only
+  (no spray), Phase 2 tamponade trickle + rare slow drops, Phase 3 withdrawal release along the wound normal scaled
+  by organ/vessel severity (pulsatile bursts for heart/major artery). Rewind clears; scrub jumps skip events.
+- Droplets: instanced low-poly spheres, glossy dark-red wet PBR (clearcoat), stretched along velocity. Stab round-dot
+  ParticleSystems and instant entry/exit/withdraw sprays removed from `bloodSystem.ts`; ribbons/cloth gated by
+  `timelinePhaseFrac` in live thrust (`syncStabLiveProgress`) and replay (`syncStabReplayProgress`).
+- `orificeBleedingEngine.ts`: stab mouth bleeding only for lungs/trachea/heart/stomach/esophagus; seeded downward
+  spill; droplets pre-raycast once against outer flesh/clothing -> small glossy stain instances on the hit surface
+  (X-Ray shell alpha synced, cleared on rewind/reset, disposed with the engine).
+- Files: stabHemodynamics.ts (new), bloodSystem.ts, stabController.ts, orificeBleedingEngine.ts, BallisticsSceneManager.ts
+
 ## 2026-12-05 | feat: multi-layer stab decals (skin bruise/slit vs. cloth soak), t-driven, X-Ray synced
 - New `src/scene/stabDecalLayers.ts`: skin target = `isOuterBodySkinMesh` + `meshClass` flesh/mixed (no hair/eyes);
   cloth target = `meshClass` clothing (+ garment texels of `mixed` via `isFleshHit`). Bruise projects only on skin;
