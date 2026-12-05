@@ -81,7 +81,6 @@
 - Trachea is detected by structure name (`trachea`/`bronch`/`larynx`); no `OrganId` exists for it.
 - `mixed` texel test is heuristic: pale/pink garments may count as skin (affects cloth vs skin stain alpha).
 - Draco decoder loads from `cdn.babylonjs.com` (headless tests must route it to `node_modules/@babylonjs/core/assets/Draco`).
-
 ## Immediate Next Step
 - Device check Qingxiao/Zhezhi abdomen gunshot + stab (X-Ray OFF): ragged stain (no oval), streams run DOWN the
   dress/skirt, drip off the hem onto legs/floor; scrub back removes; X-Ray slider fades; no clipping. Watch build
