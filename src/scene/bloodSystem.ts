@@ -1,7 +1,6 @@
 import {
   AbstractMesh,
   Color3,
-  Color4,
   DynamicTexture,
   Matrix,
   Mesh,
@@ -28,6 +27,7 @@ import type { ArterialSpurtPoint, SeverableZoneId } from '../dismembermentEngine
 import { isFiniteVector3, isOuterBodySkinMesh } from './stabEngine';
 import { getSharedBloodMaterials } from '../bloodMaterialFactory';
 import { StabHemodynamics, computeStabPhaseRevealFrac } from './stabHemodynamics';
+import { BLOOD_PRESETS, bloodColor4 } from './bloodPalette';
 
 const ARTERIAL_ORGANS = new Set<OrganId>(['heart', 'aorta']);
 const ARTERIAL_ZONES = new Set<AnatomicalZoneId>([
@@ -55,9 +55,9 @@ const STREAK_FLOOR_STOP_Y = 0.025; // Stop cleanly right above ankles/floor
 const GRAVITY_DOWN = new Vector3(0, -1, 0);
 
 /** Deep glossy wet crimson particle tint palette paired with pure-white droplet alpha texture */
-const PARTICLE_CRIMSON_1 = new Color4(0.42, 0.018, 0.024, 0.96);
-const PARTICLE_CRIMSON_2 = new Color4(0.24, 0.010, 0.014, 0.92);
-const PARTICLE_CRIMSON_DEAD = new Color4(0.14, 0.005, 0.008, 0.0);
+const PARTICLE_CRIMSON_1 = bloodColor4(BLOOD_PRESETS.freshFlow.hex, 0.96, 1.3);
+const PARTICLE_CRIMSON_2 = bloodColor4(BLOOD_PRESETS.freshFlow.hex, 0.92, 0.85);
+const PARTICLE_CRIMSON_DEAD = bloodColor4(BLOOD_PRESETS.woundCore.hex, 0.0);
 
 export interface StabBloodInput {
   readonly woundId: string;
@@ -490,7 +490,7 @@ export class BloodSimulationSystem {
     this.matClothStain.diffuseTexture = this.clothTex;
     this.matClothStain.diffuseTexture.hasAlpha = true;
     this.matClothStain.useAlphaFromDiffuseTexture = true;
-    this.matClothStain.diffuseColor = new Color3(0.32, 0.02, 0.028);
+    this.matClothStain.diffuseColor = Color3.FromHexString(BLOOD_PRESETS.clothSoak.hex).scale(2.2);
     this.matClothStain.emissiveColor = Color3.Black();
     this.matClothStain.specularColor = new Color3(0.18, 0.04, 0.05);
     this.matClothStain.specularPower = 48;

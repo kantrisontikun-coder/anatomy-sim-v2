@@ -7,6 +7,7 @@ import {
   Scene,
   Texture,
 } from '@babylonjs/core';
+import { BLOOD_HEX, BLOOD_PRESETS } from './scene/bloodPalette';
 
 /**
  * Shared, scene-cached PBR blood material bundle with an isolated procedural
@@ -633,7 +634,7 @@ export function getSharedBloodMaterials(scene: Scene): BloodMaterialBundle {
   // 1. Arterial Opaque (volumetric 3D spurts, pulsatile jets, active sprays)
   const arterialOpaqueMat = new PBRMaterial('blood_factory_arterial_opaque', scene);
   arterialOpaqueMat.transparencyMode = PBRMaterial.PBRMATERIAL_OPAQUE;
-  arterialOpaqueMat.albedoColor = Color3.FromHexString('#7A0509').toLinearSpace();
+  arterialOpaqueMat.albedoColor = Color3.FromHexString(BLOOD_HEX.arterial).toLinearSpace();
   configureCommonBloodOptics(arterialOpaqueMat, studioReflectionCube);
   arterialOpaqueMat.roughness = 0.06;
   arterialOpaqueMat.clearCoat.intensity = 1.0;
@@ -645,7 +646,7 @@ export function getSharedBloodMaterials(scene: Scene): BloodMaterialBundle {
   // 2. Venous Opaque (volumetric 3D skin ribbons, mouth/nose/ear/eye trails, thick drips)
   const venousOpaqueMat = new PBRMaterial('blood_factory_venous_opaque', scene);
   venousOpaqueMat.transparencyMode = PBRMaterial.PBRMATERIAL_OPAQUE;
-  venousOpaqueMat.albedoColor = Color3.FromHexString('#450305').toLinearSpace();
+  venousOpaqueMat.albedoColor = Color3.FromHexString(BLOOD_PRESETS.freshFlow.hex).toLinearSpace();
   configureCommonBloodOptics(venousOpaqueMat, studioReflectionCube);
   venousOpaqueMat.roughness = 0.09;
   venousOpaqueMat.clearCoat.intensity = 0.95;
