@@ -44,6 +44,7 @@ import {
   type StabDecalSideInput,
 } from './stabDecalLayers';
 import type { ReplayScrubberState, SlowMoSpeed } from '../types';
+import { computeStabBleedSeverity } from './stabHemodynamics';
 import { buildStabKillCamTargets, type KillCamWoundTarget, type StabWoundSample } from './killCamTargets';
 import {
   createStabReplayPhases,
@@ -117,6 +118,11 @@ function computeHiltPosForEmbedDepth(
 ): Vector3 {
   const actualEmbed = Math.min(embedDepthWorld, bladeLengthWorld);
   return entryPoint.subtract(thrustDir.scale(bladeLengthWorld - actualEmbed));
+}
+
+/** Blade blood coat opacity from the wound stain target (deeper / bloodier stabs -> fully wet film). */
+function bladeCoatIntensity(stainTarget: number): number {
+  return Math.max(0.82, Math.min(1, stainTarget));
 }
 
 /** Timeline t at which the blade tip reaches the exit wall (> 1 when there is no exit wound). */
@@ -697,6 +703,8 @@ export class StabController {
             basis: prevWound.result.basis,
             embedDepthWorld: prevSnap.clampedEmbedDepthWorld,
             visible: true,
+            bloodCoatDepthWorld: prevSnap.clampedEmbedDepthWorld,
+            bloodCoatIntensity: bladeCoatIntensity(prevSnap.stainTarget),
           });
         }
       } else {
@@ -832,6 +840,8 @@ export class StabController {
     let embedDepthWorld: number;
     let channelScaleZ: number;
     let showBlade = true;
+    // Blade blood coat = maximum penetration reached up to t (clean before contact, stays coated on withdrawal)
+    let coatDepthWorld = 0;
 
     const ch = wound.woundChannel;
 
@@ -854,6 +864,7 @@ export class StabController {
       const penSpan = Math.max(0.05, penEndT - 0.25);
       const u = (progress01 - 0.25) / penSpan;
       embedDepthWorld = snap.clampedEmbedDepthWorld * u;
+      coatDepthWorld = Math.max(0, embedDepthWorld);
       channelScaleZ = Math.max(0.02, Math.min(1, u));
 
       if (ch && !ch.isDisposed()) {
@@ -865,6 +876,7 @@ export class StabController {
       );
     } else {
       channelScaleZ = 1;
+      coatDepthWorld = snap.clampedEmbedDepthWorld;
       if (snap.withdrawInTimeline) {
         // Path A / post-withdraw Path B: smoothly withdraw blade along reverse entry vector and hide at t >= 0.99
         const wSpan = Math.max(0.01, 1.0 - penEndT);
@@ -896,6 +908,8 @@ export class StabController {
             basis: wound.result.basis,
             embedDepthWorld,
             visible: true,
+            bloodCoatDepthWorld: coatDepthWorld,
+            bloodCoatIntensity: bladeCoatIntensity(snap.stainTarget),
           }
         : null
     );
@@ -1489,6 +1503,14 @@ export class StabController {
         forward: result.basis.forward,
         heavyBruise: result.hiltBruise || result.actualDepthCm >= 6,
         seed: slot.sequenceNumber * 1.618,
+        // Same organ / vessel severity as the hemodynamics release: drives cloth soak size, streams & splatter
+        severity: computeStabBleedSeverity(
+          result.report.penetratedStructures
+            .filter((ps) => !ps.isBoneStopImpact && ps.organId)
+            .map((ps) => ps.organId!),
+          result.report.isArterialHit,
+          result.actualDepthCm
+        ),
         sides: decalSides,
       });
 
@@ -1658,6 +1680,8 @@ export class StabController {
     let arterialAudioPlayed = false;
     let withdrawAudioPlayed = false;
     let recordedSnapshot: StabReplaySnapshot | null = null;
+    // Live thrust is monotonic in t, so the running max equals the replay's analytic max-penetration coat
+    let liveCoatDepthWorld = 0;
 
     const placeAtEmbedDepth = (
       embedDepthWorld: number,
@@ -1671,6 +1695,7 @@ export class StabController {
         embedDepthWorld
       ).add(result.basis.thicknessAxis.scale(lateralJitterWorld));
       alignNodeToBladeBasis(blade.root, hiltPos, result.basis);
+      liveCoatDepthWorld = Math.max(liveCoatDepthWorld, Math.min(embedDepthWorld, targetVisualEmbedWorld));
       if (this.externalKatanaEnabled) {
         this.callbacks.onKatanaPose?.({
           phase,
@@ -1679,6 +1704,8 @@ export class StabController {
           embedDepthWorld,
           lateralJitterWorld,
           visible: true,
+          bloodCoatDepthWorld: liveCoatDepthWorld,
+          bloodCoatIntensity: bladeCoatIntensity(stainTarget),
         });
       }
     };

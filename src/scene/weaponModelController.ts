@@ -11,12 +11,14 @@ import {
   Scene,
   SceneLoader,
   StandardMaterial,
+  type Material,
   TransformNode,
   Vector3,
 } from '@babylonjs/core';
 import '@babylonjs/loaders/glTF';
 import { configureDracoSupport } from './characterLoader';
 import type { BladeBasis } from './stabEngine';
+import { attachBladeBloodCoat, BladeBloodCoatState } from './bladeBloodCoatPlugin';
 import type { WeaponId } from '../types';
 import {
   FIREARMS,
@@ -42,6 +44,13 @@ export interface StabKatanaPose {
   readonly embedDepthWorld: number;
   readonly lateralJitterWorld?: number;
   readonly visible: boolean;
+  /**
+   * Wet blood coat length measured from the blade tip toward the guard (world m): the maximum flesh
+   * penetration reached up to the current timeline t (pure f(t); clamped below the guard by the renderer).
+   */
+  readonly bloodCoatDepthWorld?: number;
+  /** Blood coat opacity 0..1 (organ/vessel severity driven) */
+  readonly bloodCoatIntensity?: number;
 }
 
 export interface SlashKatanaPose {
@@ -263,6 +272,8 @@ export class WeaponModelController {
 
   // Katana stab / slash pose overrides + idle sway
   private activeStabPose: StabKatanaPose | null = null;
+  /** World-space wet blood coat painted into the melee blade's PBR materials (stab mode only) */
+  private readonly bladeBloodCoat = new BladeBloodCoatState();
   private activeSlashPose: SlashKatanaPose | null = null;
   private idleClock = 0;
 
@@ -460,6 +471,7 @@ export class WeaponModelController {
       if (this.katana) disposeRig(this.katana);
       this.katana = rig;
       this.katanaLoaded = true;
+      this.attachBladeBloodCoat(rig);
       if (rig.bladeBaseLocal && rig.bladeTipLocal) {
         // Modern models are authored in real metres → cm
         setMeasuredBladeLength(
@@ -1085,10 +1097,14 @@ export class WeaponModelController {
     if (this.activeStabPose) {
       this.activeSlashPose = null;
       this.applyKatanaStabPose(this.activeStabPose);
+    } else {
+      this.bladeBloodCoat.clear();
     }
   }
 
   setKatanaSlashPose(pose: SlashKatanaPose | null): void {
+    // Stab blood coat is stab-only: a slash pose (or idle stance) always shows clean steel
+    this.bladeBloodCoat.clear();
     this.activeSlashPose = pose && pose.visible ? pose : null;
     if (this.activeSlashPose) {
       this.activeStabPose = null;
@@ -1156,6 +1172,48 @@ export class WeaponModelController {
       this.katana.root.rotationQuaternion = new Quaternion();
     }
     Quaternion.FromRotationMatrixToRef(this.scratchRotMat, this.katana.root.rotationQuaternion);
+    this.updateBladeBloodCoat(pose, clampedEmbed, jitter);
+  }
+
+  /** Attach the world-space blood coat plugin to every PBR material of a melee rig (incl. multi-materials). */
+  private attachBladeBloodCoat(rig: CalibratedWeaponRig): void {
+    const mats: Material[] = [];
+    for (const m of rig.meshes) {
+      const mat = m.material;
+      if (!mat) continue;
+      const subs = (mat as { subMaterials?: (Material | null)[] }).subMaterials;
+      if (Array.isArray(subs)) {
+        for (const sm of subs) if (sm) mats.push(sm);
+      } else {
+        mats.push(mat);
+      }
+    }
+    attachBladeBloodCoat(mats, this.bladeBloodCoat);
+  }
+
+  /**
+   * Blade tip (world) = entry + forward * clampedEmbed (+ lateral jitter). The coat covers the blade from the tip
+   * back by `bloodCoatDepthWorld` (max penetration so far), hard-clamped short of the guard.
+   */
+  private updateBladeBloodCoat(pose: StabKatanaPose, clampedEmbed: number, jitter: number): void {
+    const coat = this.bladeBloodCoat;
+    const depth = pose.bloodCoatDepthWorld ?? 0;
+    if (!(depth > 0) || !Number.isFinite(depth)) {
+      coat.clear();
+      return;
+    }
+    const fwd = this.scratchRigWorldFwd;
+    const thick = this.scratchRigWorldThick;
+    coat.tipWorld.set(
+      this.scratchRigWorldEntry.x + fwd.x * clampedEmbed + thick.x * jitter,
+      this.scratchRigWorldEntry.y + fwd.y * clampedEmbed + thick.y * jitter,
+      this.scratchRigWorldEntry.z + fwd.z * clampedEmbed + thick.z * jitter
+    );
+    coat.forwardWorld.copyFrom(fwd);
+    coat.flatWorld.copyFrom(thick);
+    coat.edgeWorld.set(-this.scratchNegWidth.x, -this.scratchNegWidth.y, -this.scratchNegWidth.z);
+    const guardLimit = this.katanaMaxEmbedWorld * 0.95;
+    coat.setCoat(Math.min(depth, guardLimit), guardLimit, pose.bloodCoatIntensity ?? 1);
   }
 
   private applyKatanaSlashPose(pose: SlashKatanaPose): void {

@@ -17,8 +17,9 @@ import { applyWetSurfaceOptics } from '../bloodMaterialFactory';
  * Stab-mode hemodynamics driven by the deterministic stab timeline `t` in [0, 1]:
  *  - Phase 1 Entry      (contact .. 0.30): seep along the blade seam only, no airborne particles.
  *  - Phase 2 Tamponade  (0.30 .. 0.65):    blade plugs the wound; slow skin-hugging trickle + rare slow drops.
- *  - Phase 3 Withdrawal (0.65 .. 1.00):    pressure release along the wound normal, scaled by organ/vessel
- *                                          severity (pulsatile bursts for heart / major artery hits).
+ *  - Phase 3 Withdrawal (0.65 .. 1.00):    tamponade release along the wound normal + heavy downward gush and
+ *                                          lower-clothing splatter, scaled by organ/vessel severity
+ *                                          (pulsatile bursts for heart / major artery hits).
  * Emission events are pre-baked per wound from a seeded RNG, so scrubbing / replay always shows the same blood.
  * Droplets are GPU instances (1 draw call per material) of a low-poly sphere stretched along their velocity.
  */
@@ -81,10 +82,47 @@ export function computeStabPhaseRevealFrac(
     // Phase 2: slow skin-hugging downward trickle under tamponade
     return 0.05 + (tampEndFrac - 0.05) * smooth01((t - p1End) / Math.max(0.02, phase2End - p1End));
   }
-  // Phase 3: pressure release (fast ease-out) when withdrawn, slow continued trickle when embedded
+  // Phase 3: tamponade release surge (steep ease-out) when withdrawn, slow continued trickle when embedded
   const u = Math.max(0, Math.min(1, (t - phase2End) / Math.max(0.02, 1 - phase2End)));
-  const eased = withdrawn ? 1 - Math.pow(1 - u, 2.4) : smooth01(u);
+  const eased = withdrawn ? 1 - Math.pow(1 - u, 3.4) : smooth01(u);
   return tampEndFrac + (1 - tampEndFrac) * eased;
+}
+
+/**
+ * Capillary wicking of blood through clothing (0..1 of the final soaked extent) at timeline `t`.
+ * Pure function of `t` (scrubbing back shrinks the patch exactly):
+ *  - Phase 1 (contact .. 0.30): blood barely reaches the fabric around the seam.
+ *  - Phase 2 (.. 0.65): Washburn-like sqrt(time) capillary spread while the blade plugs the wound.
+ *  - Phase 3: embedded -> slow continued wicking; withdrawn -> tamponade release, accelerated soak to 1.
+ * `contactT` is the moment the blade crosses this layer (0.25 entry, exitProgress for the exit side).
+ */
+export function computeStabClothSoakFrac(
+  t: number,
+  contactT: number,
+  withdrawn: boolean,
+  severity: number
+): number {
+  if (t < contactT) return 0;
+  const sev = Math.max(0, Math.min(1, severity));
+  const entryLike = (tt: number): number => {
+    const p1End = STAB_PHASE_ENTRY_END;
+    if (tt <= p1End) return 0.1 * smooth01((tt - 0.25) / Math.max(0.01, p1End - 0.25));
+    const tampPeak = 0.34 + 0.08 * sev;
+    if (tt <= STAB_PHASE_TAMPONADE_END) {
+      const u = (tt - p1End) / (STAB_PHASE_TAMPONADE_END - p1End);
+      return 0.1 + (tampPeak - 0.1) * Math.sqrt(Math.max(0, u));
+    }
+    const u = Math.max(0, Math.min(1, (tt - STAB_PHASE_TAMPONADE_END) / (1 - STAB_PHASE_TAMPONADE_END)));
+    if (!withdrawn) return tampPeak + (0.6 - tampPeak) * Math.sqrt(u);
+    // Withdrawal: wicking accelerates sharply once the blade clears the wound (~t 0.70-0.73)
+    const surge = 1 - Math.pow(1 - u, 2.2 + 1.2 * sev);
+    return tampPeak + (1 - tampPeak) * surge;
+  };
+  const base = entryLike(Math.max(0.25, Math.min(1, t)));
+  if (contactT <= 0.2501) return Math.max(0, Math.min(1, base));
+  // Exit side: same phase curve, gated in after the tip breaches the back wall
+  const gate = smooth01((t - contactT) / 0.14);
+  return Math.max(0, Math.min(1, base * gate * 0.9));
 }
 
 /** Severity 0..1 from the organs / vessels the blade crossed (drives Phase 3 release volume). */
@@ -448,44 +486,70 @@ export class StabHemodynamics {
     }
 
     // Phase 3 (0.65 .. 1.0) withdrawal: pressure release along the wound normal, scaled by severity
-    const releaseCount = Math.max(2, Math.round((smooth ? 3 : 5) + sev * (smooth ? 4 : 9)));
+    const releaseCount = Math.max(3, Math.round((smooth ? 4 : 7) + sev * (smooth ? 6 : 14)));
     const releaseT = STAB_PHASE_TAMPONADE_END + 0.075; // blade edge clears skin (withdraw starts at 0.70)
     ev({
       t: releaseT,
       site: 'entry',
       gate: 'withdrawn',
       count: releaseCount,
-      speed: 0.32 + 0.95 * sev,
+      speed: 0.38 + 1.1 * sev,
       spreadRad: 0.2 + 0.1 * (1 - sev),
       downBias: 0.35,
       upBias: 0,
-      radius: 0.0034 + 0.0016 * sev,
+      radius: 0.0038 + 0.002 * sev,
+      arterial: track.pulsatile,
+    });
+    // Heavy downward gush: the released column of blood pours over skin / clothing below the wound
+    ev({
+      t: releaseT + 0.012,
+      site: 'entry',
+      gate: 'withdrawn',
+      count: Math.max(2, Math.round((smooth ? 2 : 3) + sev * (smooth ? 3 : 6))),
+      speed: 0.16 + 0.3 * sev,
+      spreadRad: 0.22,
+      downBias: 1.6,
+      upBias: 0,
+      radius: 0.0048 + 0.0018 * sev,
+      arterial: false,
+    });
+    // Splatter fan onto the lower clothing (forward + down), proportional to organ / vessel severity
+    ev({
+      t: releaseT + 0.03,
+      site: 'entry',
+      gate: 'withdrawn',
+      count: Math.max(2, Math.round((smooth ? 2 : 3) + sev * (smooth ? 4 : 8))),
+      speed: 0.3 + 0.7 * sev,
+      spreadRad: 0.5,
+      downBias: 0.9,
+      upBias: 0,
+      radius: 0.0032 + 0.0014 * sev,
       arterial: track.pulsatile,
     });
     ev({
       t: releaseT + 0.02,
       site: 'exit',
       gate: 'withdrawn',
-      count: Math.max(1, Math.round(releaseCount * 0.5)),
-      speed: 0.22 + 0.6 * sev,
+      count: Math.max(2, Math.round(releaseCount * 0.6)),
+      speed: 0.26 + 0.7 * sev,
       spreadRad: 0.26,
-      downBias: 0.5,
+      downBias: 0.6,
       upBias: 0,
-      radius: 0.0034 + 0.0012 * sev,
+      radius: 0.0036 + 0.0014 * sev,
       arterial: track.pulsatile,
     });
-    // Post-release flow: heavier drops sliding off the open wound
-    for (const tt of [0.8, 0.9]) {
+    // Post-release flow: heavier drops streaming off the open wound (more for organ / vessel hits)
+    for (const tt of [0.78, 0.84, 0.9, 0.96]) {
       ev({
         t: tt + (rng() - 0.5) * 0.02,
         site: 'entry',
         gate: 'withdrawn',
-        count: smooth ? 1 : 2,
-        speed: 0.1 + 0.12 * sev,
+        count: (smooth ? 1 : 2) + Math.round(sev * (smooth ? 1 : 2)),
+        speed: 0.1 + 0.14 * sev,
         spreadRad: 0.18,
-        downBias: 2.2,
+        downBias: 2.4,
         upBias: 0,
-        radius: 0.004,
+        radius: 0.0042 + 0.0012 * sev,
         arterial: false,
       });
     }
@@ -560,7 +624,7 @@ export class StabHemodynamics {
     woundId: string,
     rng: () => number
   ): void {
-    const maxDroplets = this.graphicsMode === 'smooth' ? 24 : 56;
+    const maxDroplets = this.graphicsMode === 'smooth' ? 32 : 80;
     this.sDir.copyFrom(dir).normalize();
     if (Math.abs(this.sDir.y) < 0.9) this.sRef.set(0, 1, 0);
     else this.sRef.set(1, 0, 0);

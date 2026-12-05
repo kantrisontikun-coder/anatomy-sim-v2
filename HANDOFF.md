@@ -1,20 +1,26 @@
 # Handoff State
 - **Last Updated:** 2026-12-05
-- **Base Commit:** `8f630eb` (origin/main)
+- **Base Commit:** `fbbbf74` (origin/main)
 - **Build Status:** Passing (`npx tsc --noEmit` + `npm run build`; Vite warns about >3 MB chunk)
 - **Live URL:** `https://kantrisontikun-coder.github.io/anatomy-sim-v2/` (inferred from Pages workflow)
 
-## Current Focus: Kill-Cam (wound follow-cam, Gun + Stab)
-- `src/scene/killCamTargets.ts`: read-only `KillCamWoundTarget[]` (cloned entry/exit/dir/depth/t/playing) built from
-  `BallisticsEngine.getKillCamTargets()` (all accumulated hitting shots) and `StabController.getKillCamTargets(liveT)`.
-- `src/scene/killCamController.ts`: Auto-Follow pose = pure f(t) keyframes (radius = fraction of character height,
-  min 0.16H; beta clamped [0.25, PI-0.25]; shortest-angle alpha; near-vertical dir -> fallback side axis). Views:
-  follow / entry / exit / side; `< i/N >` cycles wounds. Drag > 4px / pinch / wheel pauses (manual orbit); scrub,
-  Play/Replay, `ตามวิถี`, or a new shot/stab resumes. Live playback slow-mo = dt x0.35 from contact (speed only).
-- Saves/restores alpha, beta, radius, target, radius/beta limits, minZ (0.015 while on), and `camLerpTarget`.
-  `killCam.deactivate()` on toggle OFF, `resetAllShots`, `setCharacter`, `setWeapon`, `setSimulatorMode`, `setCameraPreset`.
-- UI: `#btn-killcam` (🎥) in `#replay-scrubber-bar`; pill `.killcam-pill` mounted by `mountKillCamUi` above the bar.
-- Stab live thrust itself is not slowed (only stab replay + gun playback). Slash: no targets.
+## Current Focus: Stab blade wet blood coat + cloth capillary wicking
+- `src/scene/bladeBloodCoatPlugin.ts` (new): `MaterialPluginBase` on every PBR material of the melee GLB. World-space
+  coat (no UVs): `along = dot(tip - posW, fwd)`; coated where `along <= coatLen` (fbm-streaked front), coat clamped to
+  0.95 x blade length (never guard/hilt). Blood -> F0 0.02 (metallic 0), roughness 0.06-0.12, darker near tip/edge.
+  Injected via regex anchor `float microSurface=reflectivityOut.microSurface;` (GLSL only; no match = no-op).
+- `StabKatanaPose.bloodCoatDepthWorld/Intensity`: replay = analytic max penetration f(t) (0 before contact, stays at
+  full depth on withdrawal); live = running max. Slash pose / null pose clear the coat (slash untouched otherwise).
+- `stabDecalLayers.ts` cloth stain: gravity-aligned wide decal (+U = world down) with a seeded per-texel "arrival"
+  map (lobed radial + down streams + lower splatter, severity scaled); `paintClothWick(soak)` redraws the canvas only
+  when the quantised soak changes. Soak = `computeStabClothSoakFrac` (stabHemodynamics): sqrt wicking under tamponade,
+  accelerated surge after withdrawal (penEndT 0.70). No `mesh.scaling`. X-Ray alpha = clothAlpha.
+- Phase 3 (stabHemodynamics): bigger release, heavy downward gush, lower-clothing splatter fan, 4 post-release drop
+  waves (all severity scaled); skin reveal surge exponent 2.4 -> 3.4; droplet caps 80 / 32.
+
+## Previous Focus: Kill-Cam (Gun + Stab)
+- `killCamTargets.ts` + `killCamController.ts`: pure f(t) follow-cam, touch-to-inspect pause, exact camera restore;
+  `#btn-killcam` in `#replay-scrubber-bar` + `.killcam-pill`. Details in WORKLOG.
 
 ## Previous Milestone (Stab blood)
 - Stab blood = 3-phase hemodynamics driven by the deterministic stab timeline `t` (`src/scene/stabHemodynamics.ts`):
@@ -41,12 +47,8 @@
   `BallisticsSceneManager.setXRayMode` via `computeOuterShellAlpha`). FIFO cap 28 / 14 smooth. Rewind before the
   event clears its stains; reset/bindCharacter clear all; dispose frees mats/texture/base meshes.
 
-## Stab Garment-Shell Entry (clothed models)
-- `StabController.pickGarmentShellEntry`: if the aim ray hits organs/bones BEFORE any flesh, the body there is only a
-  garment shell (Qingxiao chest `UNKNOWN_Up`); entry = innermost character shell mesh within 6 cm in front of the
-  anatomy. Before: entry fell on the BACK skin (no organs, hidden blood). Verified X-Ray OFF (headless):
-  Qingxiao entry `UNKNOWN_Up` -> lungs+ribcage, exit back skin, 3 decal layers, mouth stains visible;
-  Zhezhi entry `char_zhezhi_12` (mixed) -> liver+lungs, entry/exit decals, trickle on dress, mouth stains.
+## Stab Garment-Shell Entry
+- `StabController.pickGarmentShellEntry`: anatomy hit before flesh -> enter through innermost shell <= 6 cm (see WORKLOG).
 
 ## Gun Garment Shell + Dress Blood (ballisticsEngine.ts)
 - `BallisticsEngine.pickGarmentShellEntry` = stab rule; exit falls back to the farthest outer shell (<= 42 cm).
@@ -80,6 +82,11 @@
 - Draco decoder loads from `cdn.babylonjs.com` (headless tests must route it to `node_modules/@babylonjs/core/assets/Draco`).
 
 ## Immediate Next Step
+- Device check stab (katana + knife): blade clean before contact, coats tip-up while thrusting, stays bloody on
+  pullout, scrub back cleans it; no blood on guard; slash/idle blade clean. Shader compile errors in console = check
+  the regex anchor after a Babylon upgrade.
+- Device check white outfit: cloth patch grows slowly, widens fast after withdrawal with down streams (verify streams
+  run DOWN; if up, flip the u sign in `buildClothWickMap`).
 - Device check Qingxiao gun chest shot (X-Ray OFF): entry on dress, soak + drips, exit mist; scrub back hides all.
 - Device check Kill-Cam at 390px: 🎥 fits in bar; gun shot follows + slows at penetration; scrub is deterministic;
   stab 3/4 entry -> depth arc -> pullback; drag pauses; Reset/char/weapon switch restore the exact prior view.
