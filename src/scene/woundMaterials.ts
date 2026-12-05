@@ -299,23 +299,8 @@ export function getCachedStabWoundMaterial(
   const cx = size * 0.5;
   const cy = size * 0.5;
 
-  // Optional rich bluish-purple guard/hilt impact contusion halo wider than blade guard
-  if (spec.hiltBruise && !spec.isExit) {
-    const bruiseGrad = ctx.createRadialGradient(cx, cy, size * 0.12, cx, cy, size * 0.48);
-    bruiseGrad.addColorStop(0.0, 'rgba(92, 22, 68, 0.0)');
-    bruiseGrad.addColorStop(0.45, 'rgba(98, 24, 72, 0.48)');
-    bruiseGrad.addColorStop(0.72, 'rgba(72, 18, 62, 0.58)');
-    bruiseGrad.addColorStop(0.90, 'rgba(58, 16, 48, 0.24)');
-    bruiseGrad.addColorStop(1.0, 'rgba(52, 14, 44, 0.0)');
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.scale(1.0, 0.78);
-    ctx.fillStyle = bruiseGrad;
-    ctx.beginPath();
-    ctx.arc(0, 0, size * 0.48, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
+  // NOTE: no baked purple bruise here — the subcutaneous bruise is a separate skin-only decal layer
+  // (stabDecalLayers.ts) so the slit texture only carries the wound itself.
 
   // Soft dark crimson/venous-arterial hemorrhagic halo scaled to depth tier (matching Gun)
   const haloRadius =
@@ -463,13 +448,47 @@ export function getCachedStabWoundMaterial(
     }
   }
 
+  // Thin moist red rim hugging the dark-crimson inner core (wet tissue edge)
+  if (spec.edgeType !== 'round') {
+    ctx.strokeStyle = 'rgba(176, 22, 30, 0.82)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(cx + baseLen, cy);
+    ctx.quadraticCurveTo(cx, cy - baseGap * 1.02, cx - baseLen + 4, cy - baseBlunt * 0.95);
+    ctx.moveTo(cx + baseLen, cy);
+    ctx.quadraticCurveTo(cx, cy + baseGap * 1.02, cx - baseLen + 4, cy + baseBlunt * 0.95);
+    ctx.stroke();
+  } else {
+    ctx.strokeStyle = 'rgba(176, 22, 30, 0.82)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.arc(cx, cy, baseGap * 1.5, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
   tex.update();
   cache.textures.set(key, tex);
 
   const mat = buildWetWoundPBRMaterial(scene, `mat_wound_${key}`, tex, spec.tier);
+  // Stab slit layer: wet low-roughness PBR, sits above the bruise (-2) and below blood stains (-6)
+  mat.roughness = spec.tier === 'superficial' ? 0.14 : spec.tier === 'moderate' ? 0.1 : 0.07;
+  mat.clearCoat.roughness = 0.06;
+  mat.zOffset = STAB_DECAL_Z_OFFSET.woundSlit;
+  mat.disableDepthWrite = true;
+  mat.backFaceCulling = false;
   cache.materials.set(key, mat);
   return mat;
 }
+
+/**
+ * Decal layer polygon offsets (more negative = drawn on top). Shared by every stab decal layer so the
+ * hierarchy bruise < wound slit < blood stain is fixed and never z-fights on mobile WebGL depth buffers.
+ */
+export const STAB_DECAL_Z_OFFSET = {
+  bruise: -2,
+  woundSlit: -4,
+  bloodStain: -6,
+} as const;
 
 /**
  * Safely disposes a wound mesh without destroying shared cached PBR materials or DynamicTextures.

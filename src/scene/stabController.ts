@@ -35,6 +35,13 @@ import {
   type StabTraumaReport,
 } from './stabEngine';
 import { multiPickFlesh } from './meshClassifier';
+import {
+  computeOuterShellAlpha,
+  isSkinDecalTarget,
+  STAB_DECAL_ALPHA_INDEX,
+  StabDecalLayerSet,
+  type StabDecalSideInput,
+} from './stabDecalLayers';
 import type { ReplayScrubberState, SlowMoSpeed } from '../types';
 import {
   createStabReplayPhases,
@@ -110,6 +117,19 @@ function computeHiltPosForEmbedDepth(
   return entryPoint.subtract(thrustDir.scale(bladeLengthWorld - actualEmbed));
 }
 
+/** Timeline t at which the blade tip reaches the exit wall (> 1 when there is no exit wound). */
+function computeStabExitProgress(
+  result: StabSimulationResult,
+  hasExitDecal: boolean,
+  penetrationEndT: number
+): number {
+  if (!hasExitDecal || !result.isPerforating || result.bodyThicknessCm === null || result.actualDepthCm <= 0) {
+    return 1.1;
+  }
+  const exitFrac = Math.max(0.05, Math.min(1, result.bodyThicknessCm / result.actualDepthCm));
+  return 0.25 + (penetrationEndT - 0.25) * exitFrac;
+}
+
 /** Independent committed stab wound container owned across mode switches until FIFO eviction or Reset */
 class CommittedStabWound {
   public readonly woundId: string;
@@ -119,6 +139,8 @@ class CommittedStabWound {
   public readonly woundChannel: Mesh | null;
   public readonly entryDecal: Mesh | null;
   public readonly exitDecal: Mesh | null;
+  /** Skin bruise + soaked clothing stain layers (t-driven, X-Ray synced) */
+  public readonly decalLayers: StabDecalLayerSet | null;
   public isEmbedded: boolean;
   /** Strictly idempotent withdrawal latch: once withdrawn, NEVER re-embedded or multiplied twice */
   public withdrawn: boolean;
@@ -136,7 +158,9 @@ class CommittedStabWound {
     woundChannel: Mesh | null;
     entryDecal: Mesh | null;
     exitDecal: Mesh | null;
+    decalLayers: StabDecalLayerSet | null;
     isEmbedded: boolean;
+    outerShell: { skin: number; cloth: number };
   }) {
     this.scene = opts.scene;
     this.woundId = opts.woundId;
@@ -145,6 +169,7 @@ class CommittedStabWound {
     this.woundChannel = opts.woundChannel;
     this.entryDecal = opts.entryDecal;
     this.exitDecal = opts.exitDecal;
+    this.decalLayers = opts.decalLayers;
     this.isEmbedded = opts.isEmbedded;
     this.withdrawn = !opts.isEmbedded;
 
@@ -158,6 +183,44 @@ class CommittedStabWound {
     if (opts.woundChannel) opts.woundChannel.parent = this.rootNode;
     if (opts.entryDecal) opts.entryDecal.setParent(this.rootNode);
     if (opts.exitDecal) opts.exitDecal.setParent(this.rootNode);
+    opts.decalLayers?.setParent(this.rootNode);
+    this.decalLayers?.setOuterOpacity(opts.outerShell.skin, opts.outerShell.cloth);
+    this.applyDecalTimeline(0, 1.1, 0.75);
+  }
+
+  /**
+   * Deterministic decal state for timeline t (slit reveal, bruise growth, cloth soak) times X-Ray shell opacity.
+   * Visibility only — decal geometry is never scaled.
+   */
+  applyDecalTimeline(t: number, exitProgress: number, penetrationEndT: number): void {
+    if (this.disposed) return;
+    this.decalLayers?.applyTimeline(t, exitProgress, penetrationEndT);
+    this.applySlitAlpha();
+  }
+
+  /** X-Ray outer-shell opacity sync for every outer decal of this wound */
+  setOuterOpacity(skin: number, cloth: number): void {
+    if (this.disposed) return;
+    this.decalLayers?.setOuterOpacity(skin, cloth);
+    this.applySlitAlpha();
+  }
+
+  private slitReveal(isExit: boolean): number {
+    return this.decalLayers ? this.decalLayers.getSlitReveal(isExit) : 1;
+  }
+
+  private applySlitAlpha(): void {
+    const skin = this.decalLayers ? this.decalLayers.getSkinAlpha() : 1;
+    const pairs: [Mesh | null, boolean][] = [
+      [this.entryDecal, false],
+      [this.exitDecal, true],
+    ];
+    for (const [decal, isExit] of pairs) {
+      if (!decal || decal.isDisposed()) continue;
+      const a = this.slitReveal(isExit) * skin;
+      decal.visibility = a;
+      decal.isVisible = a > 0.002;
+    }
   }
 
   setActiveAnimation(observer: Observer<Scene> | null, finalizeFn: (() => void) | null): void {
@@ -204,6 +267,7 @@ class CommittedStabWound {
     disposeStabMeshSafely(this.woundChannel);
     disposeStabMeshSafely(this.entryDecal);
     disposeStabMeshSafely(this.exitDecal);
+    this.decalLayers?.dispose();
     if (!this.rootNode.isDisposed()) {
       this.rootNode.dispose(false, false);
     }
@@ -233,6 +297,8 @@ export class StabController {
   private isAnimating = false;
   private stabCounter = 0;
   private xrayEnabled = false;
+  /** X-Ray outer-shell alpha (skin / clothing) multiplied into every outer stab decal */
+  private outerShell = { skin: 1, cloth: 1 };
   private externalKatanaEnabled = true;
 
   // Transient aim preview only (bullseye ring + dotted trajectory line + shaded preview blade)
@@ -465,10 +531,12 @@ export class StabController {
   }
 
   /** Syncs ALL committed stab X-Ray wound channels & preview dotted trajectory line with X-Ray toggle */
-  setXRayState(enabled: boolean, _opacity?: number): void {
+  setXRayState(enabled: boolean, opacity?: number): void {
     this.xrayEnabled = enabled;
+    this.outerShell = computeOuterShellAlpha(enabled, opacity ?? 1);
     for (const w of this.committedWounds) {
       w.setXRayVisible(enabled);
+      w.setOuterOpacity(this.outerShell.skin, this.outerShell.cloth);
     }
     if (this.enabled && this.currentAimTarget && !this.isAnimating) {
       this.updateGhostTransform();
@@ -561,14 +629,7 @@ export class StabController {
   }
 
   private restoreStabReplayVisuals(snap: StabReplaySnapshot, wound: CommittedStabWound): void {
-    if (snap.latestEntryWound && !snap.latestEntryWound.isDisposed()) {
-      snap.latestEntryWound.isVisible = true;
-      snap.latestEntryWound.visibility = 1.0;
-    }
-    if (snap.latestExitWound && !snap.latestExitWound.isDisposed()) {
-      snap.latestExitWound.isVisible = true;
-      snap.latestExitWound.visibility = 1.0;
-    }
+    wound.applyDecalTimeline(1, snap.exitProgress, snap.penetrationEndT);
     const ch = wound.woundChannel;
     if (ch && !ch.isDisposed()) {
       ch.scaling.z = 1;
@@ -663,16 +724,7 @@ export class StabController {
     const isHiltStopped = clampedEmbed >= bladeLenWorld * 0.95;
     const penetrationEndT = withdrawInTimeline ? 0.70 : 0.75;
 
-    let exitProgress = 1.1;
-    if (
-      wound.exitDecal &&
-      wound.result.isPerforating &&
-      wound.result.bodyThicknessCm !== null &&
-      wound.result.actualDepthCm > 0
-    ) {
-      const exitFrac = Math.max(0.05, Math.min(1, wound.result.bodyThicknessCm / wound.result.actualDepthCm));
-      exitProgress = 0.25 + (penetrationEndT - 0.25) * exitFrac;
-    }
+    const exitProgress = computeStabExitProgress(wound.result, wound.exitDecal !== null, penetrationEndT);
 
     return {
       kind: 'stab',
@@ -748,22 +800,12 @@ export class StabController {
     let channelScaleZ: number;
     let showBlade = true;
 
-    const entryWound = snap.latestEntryWound;
-    const exitWound = snap.latestExitWound;
     const ch = wound.woundChannel;
 
     if (progress01 < 0.25) {
       const u = progress01 / 0.25;
       embedDepthWorld = -snap.approachPullbackWorld * (1 - u);
       channelScaleZ = 0.01;
-      if (entryWound && !entryWound.isDisposed()) {
-        entryWound.isVisible = false;
-        entryWound.visibility = 0;
-      }
-      if (exitWound && !exitWound.isDisposed()) {
-        exitWound.isVisible = false;
-        exitWound.visibility = 0;
-      }
       for (let i = 0; i < snap.latestBloodMeshes.length; i++) {
         const bm = snap.latestBloodMeshes[i];
         if (!bm.isDisposed()) {
@@ -781,24 +823,6 @@ export class StabController {
       embedDepthWorld = snap.clampedEmbedDepthWorld * u;
       channelScaleZ = Math.max(0.02, Math.min(1, u));
 
-      // CRITICAL: Reveal CreateDecal strictly via isVisible + visibility (NEVER animate scaling!)
-      if (entryWound && !entryWound.isDisposed()) {
-        entryWound.isVisible = true;
-        entryWound.visibility = Math.max(0.05, Math.min(1, u / 0.35));
-      }
-      if (exitWound && !exitWound.isDisposed()) {
-        if (progress01 >= snap.exitProgress) {
-          exitWound.isVisible = true;
-          const exitSpan = Math.max(0.05, Math.min(0.18, penEndT - snap.exitProgress));
-          exitWound.visibility = Math.max(
-            0.05,
-            Math.min(1, (progress01 - snap.exitProgress) / exitSpan)
-          );
-        } else {
-          exitWound.isVisible = false;
-          exitWound.visibility = 0;
-        }
-      }
       if (ch && !ch.isDisposed()) {
         ch.isVisible = this.xrayEnabled;
       }
@@ -821,20 +845,14 @@ export class StabController {
         showBlade = true;
       }
 
-      // 0.70/0.75 < t <= 1.0: KEEP entry/exit decals 100% visible (isVisible = true, visibility = 1)
-      if (entryWound && !entryWound.isDisposed()) {
-        entryWound.isVisible = true;
-        entryWound.visibility = 1.0;
-      }
-      if (exitWound && !exitWound.isDisposed()) {
-        exitWound.isVisible = true;
-        exitWound.visibility = 1.0;
-      }
       if (ch && !ch.isDisposed()) {
         ch.isVisible = this.xrayEnabled;
       }
       wound.blade.applyBloodStain(snap.stainTarget, snap.maxDepthRatio);
     }
+
+    // CRITICAL: decals (slit, bruise, cloth stain) are a pure function of t via alpha/UV — NEVER scaling
+    wound.applyDecalTimeline(progress01, snap.exitProgress, penEndT);
 
     wound.blade.setVisible(!this.externalKatanaEnabled && showBlade);
     this.callbacks.onKatanaPose?.(
@@ -1299,7 +1317,8 @@ export class StabController {
       );
 
       // Pre-create entry & validated exit decals oriented directly from the blade's ACTUAL world-space +Y
-      const builtEntryDecal = createWoundDecalMesh({
+      // Wound slit always goes on the SKIN mesh only (never organs/hair/eyes/cloth/weapon/VFX)
+      const builtEntryDecal = !isSkinDecalTarget(result.entryMesh) ? null : createWoundDecalMesh({
         scene: this.scene,
         sourceMesh: result.entryMesh,
         position: result.entryPoint,
@@ -1319,10 +1338,16 @@ export class StabController {
       if (builtEntryDecal) {
         builtEntryDecal.isVisible = false;
         builtEntryDecal.visibility = 0;
+        builtEntryDecal.alphaIndex = STAB_DECAL_ALPHA_INDEX.woundSlit;
       }
 
       let builtExitDecal: Mesh | null = null;
-      if (this.isValidatedExitWound(result) && result.exitPoint && result.exitNormal && result.exitMesh) {
+      if (
+        this.isValidatedExitWound(result) &&
+        result.exitPoint &&
+        result.exitNormal &&
+        isSkinDecalTarget(result.exitMesh)
+      ) {
         builtExitDecal = createWoundDecalMesh({
           scene: this.scene,
           sourceMesh: result.exitMesh,
@@ -1343,8 +1368,39 @@ export class StabController {
         if (builtExitDecal) {
           builtExitDecal.isVisible = false;
           builtExitDecal.visibility = 0;
+          builtExitDecal.alphaIndex = STAB_DECAL_ALPHA_INDEX.woundSlit;
         }
       }
+
+      // Skin-only bruise + soaked stain on every clothing layer the stab line crosses (entry & exit)
+      const decalSides: StabDecalSideInput[] = [
+        {
+          skinMesh: result.entryMesh,
+          point: result.entryPoint,
+          normal: result.entryNormal,
+          slitWidthCm: result.report.entrySlitWidthCm,
+          isExit: false,
+        },
+      ];
+      if (builtExitDecal && result.exitPoint && result.exitNormal) {
+        decalSides.push({
+          skinMesh: result.exitMesh,
+          point: result.exitPoint,
+          normal: result.exitNormal,
+          slitWidthCm: result.report.exitSlitWidthCm ?? result.report.entrySlitWidthCm * 0.75,
+          isExit: true,
+        });
+      }
+      const builtLayers = new StabDecalLayerSet({
+        scene: this.scene,
+        namePrefix: `stab_layers_${slot.sequenceNumber}`,
+        basis: result.basis,
+        bladeWorldMatrix: bladeImpactWorldMatrix,
+        forward: result.basis.forward,
+        heavyBruise: result.hiltBruise || result.actualDepthCm >= 6,
+        seed: slot.sequenceNumber * 1.618,
+        sides: decalSides,
+      });
 
       return new CommittedStabWound({
         scene: this.scene,
@@ -1355,7 +1411,9 @@ export class StabController {
         woundChannel: builtChannel,
         entryDecal: builtEntryDecal,
         exitDecal: builtExitDecal,
+        decalLayers: builtLayers,
         isEmbedded: !immediateWithdraw,
+        outerShell: this.outerShell,
       });
     });
     this.committedWounds.push(committed);
@@ -1471,8 +1529,6 @@ export class StabController {
     const result = wound.result;
     const blade = wound.blade;
     const channel = wound.woundChannel;
-    const entryDecal = wound.entryDecal;
-    const exitDecal = wound.exitDecal;
 
     const bladeLenCm = Math.max(1, result.preset.bladeLengthCm);
     const bladeLenWorld = bladeLenCm * CM_TO_WORLD;
@@ -1491,6 +1547,12 @@ export class StabController {
     const holdBeforeWithdraw = immediateWithdraw ? 0.18 : 0;
     const withdrawDuration = immediateWithdraw ? 0.38 : 0;
     const penEndT = immediateWithdraw ? 0.7 : 0.75;
+    const liveExitProgress = computeStabExitProgress(result, wound.exitDecal !== null, penEndT);
+    // Live thrust drives decals through the SAME pure f(t) as replay scrubbing
+    const emitLive = (t: number) => {
+      wound.applyDecalTimeline(t, liveExitProgress, penEndT);
+      this.callbacks.onLiveProgress?.(t);
+    };
 
     let elapsed = 0;
     let entryShown = false;
@@ -1555,10 +1617,6 @@ export class StabController {
     const emitExitPunctureOnce = () => {
       if (exitPunctureEmitted || !this.isValidatedExitWound(result)) return;
       exitPunctureEmitted = true;
-      if (exitDecal && !exitDecal.isDisposed()) {
-        exitDecal.isVisible = true;
-        exitDecal.visibility = 1.0;
-      }
       this.callbacks.onStabExitPuncture?.({
         woundId: wound.woundId,
         result,
@@ -1591,13 +1649,7 @@ export class StabController {
     };
 
     const finalize = () => {
-      if (!entryShown) {
-        entryShown = true;
-        if (entryDecal && !entryDecal.isDisposed()) {
-          entryDecal.isVisible = true;
-          entryDecal.visibility = 1.0;
-        }
-      }
+      entryShown = true;
       emitPunctureOnce(false);
       if (!exitShown && result.isPerforating) {
         exitShown = true;
@@ -1621,7 +1673,7 @@ export class StabController {
         blade.setVisible(!this.externalKatanaEnabled);
         placeAtEmbedDepth(targetVisualEmbedWorld, 0, 'embedded');
       }
-      this.callbacks.onLiveProgress?.(1);
+      emitLive(1);
       wound.clearActiveAnimation();
       this.isAnimating = false;
       this.callbacks.onAnimationStateChanged?.(false);
@@ -1636,7 +1688,7 @@ export class StabController {
     };
 
     placeAtEmbedDepth(-0.04, 0, 'windup');
-    this.callbacks.onLiveProgress?.(0);
+    emitLive(0);
     meleeAudioEngine.playSwing(result.preset.id, result.report.thrustForceN * 0.72);
 
     const observer = this.scene.onBeforeRenderObservable.add(() => {
@@ -1655,7 +1707,7 @@ export class StabController {
           depth = -0.17 * (1 - s * s);
         }
         placeAtEmbedDepth(depth, 0, 'windup');
-        this.callbacks.onLiveProgress?.(t * 0.25);
+        emitLive(t * 0.25);
         return;
       }
 
@@ -1669,10 +1721,6 @@ export class StabController {
 
         if (!entryShown && visualDepth >= 0.002) {
           entryShown = true;
-          if (entryDecal && !entryDecal.isDisposed()) {
-            entryDecal.isVisible = true;
-            entryDecal.visibility = 1.0;
-          }
           emitPunctureOnce(true);
         }
         if (visualDepth >= 0.002) {
@@ -1687,16 +1735,12 @@ export class StabController {
           exitShown = true;
           emitExitPunctureOnce();
         }
-        this.callbacks.onLiveProgress?.(0.25 + u * (penEndT - 0.25));
+        emitLive(0.25 + u * (penEndT - 0.25));
         return;
       }
 
       if (!entryShown) {
         entryShown = true;
-        if (entryDecal && !entryDecal.isDisposed()) {
-          entryDecal.isVisible = true;
-          entryDecal.visibility = 1.0;
-        }
         emitPunctureOnce(true);
       }
       if (!exitShown && result.isPerforating) {
@@ -1724,7 +1768,7 @@ export class StabController {
         const bounceBack = -0.0045 * decay * Math.sin((recoilT / recoilDuration) * Math.PI * 2.5);
         const lateralVib = 0.0018 * decay * Math.sin(recoilT * 310);
         placeAtEmbedDepth(Math.max(0, targetVisualEmbedWorld + bounceBack), lateralVib, 'thrust');
-        this.callbacks.onLiveProgress?.(penEndT);
+        emitLive(penEndT);
         return;
       }
 
@@ -1733,7 +1777,7 @@ export class StabController {
       if (immediateWithdraw) {
         if (postT < holdBeforeWithdraw) {
           placeAtEmbedDepth(targetVisualEmbedWorld, 0, 'embedded');
-          this.callbacks.onLiveProgress?.(penEndT);
+          emitLive(penEndT);
           return;
         }
         triggerWithdrawalAudioOnce(true);
@@ -1743,7 +1787,7 @@ export class StabController {
           const eased = u * u * (3 - 2 * u);
           const depth = targetVisualEmbedWorld * (1 - eased) - THRUST_PULLBACK_WORLD * 1.15 * eased;
           placeAtEmbedDepth(depth, 0, 'withdraw');
-          this.callbacks.onLiveProgress?.(penEndT + u * (1.0 - penEndT));
+          emitLive(penEndT + u * (1.0 - penEndT));
           return;
         }
       }

@@ -1,6 +1,6 @@
 # Handoff State
 - **Last Updated:** 2026-12-05
-- **Base Commit:** `7080b3c` (origin/main)
+- **Base Commit:** `b229309` (origin/main)
 - **Build Status:** Passing (`npx tsc --noEmit` + `npm run build`; Vite warns about >3 MB chunk)
 - **Live URL:** `https://kantrisontikun-coder.github.io/anatomy-sim-v2/` (inferred from Pages workflow)
 
@@ -17,7 +17,14 @@
 - Orifice (mouth/nose) bleeding: same code for every character. Face mesh = face material OR flesh mesh in top 22% of body;
   mouth/nose from 3D incisors / alar cartilage when they fit face proportions; nose sweep clamped to 24–38% of face height.
 
+## Stab Decal Layers (latest)
+- `src/scene/stabDecalLayers.ts` owns stab bruise (skin only) + soaked cloth stains (clothing crossed by stab line).
+- All stab decal visuals = f(t) via `CommittedStabWound.applyDecalTimeline` (live + replay) × X-Ray shell alpha.
+- zOffset: bruise -2 < wound slit -4 < blood stain/trail -6 (opaque blood mats + splatter now -6).
+- Never scale CreateDecal meshes; growth = texture UV transform + material alpha.
+
 ## Recently Modified Files
+- `src/scene/stabDecalLayers.ts` (new), `stabController.ts`, `bladeBuilder.ts`, `woundMaterials.ts`, `bloodSystem.ts`, `bloodMaterialFactory.ts`
 - `src/scene/bloodSystem.ts` (stab replay floor pool = f(t), droplets cleared on rewind/scrub)
 - `src/scene/meshClassifier.ts` (new), `src/scene/characterLoader.ts`, `src/orificeBleedingEngine.ts`
 - `src/scene/BallisticsSceneManager.ts`, `ballisticsEngine.ts`, `slashController.ts`, `slashEngine.ts`, `stabController.ts`, `stabEngine.ts`
@@ -39,5 +46,6 @@
 - New weapon GLBs do not fully match the export standard (see previous notes in WORKLOG).
 
 ## Immediate Next Step
+- Device check: stab through clothing (stain on garment, slit+bruise on skin), X-Ray slider fades decals, scrub t.
 - User check on device: X-Ray on each character, shots through clothing, mouth/nose blood after lung/head shots.
 - New characters: name meshes `ORG_*`/`BONE_*`/`SKIN_*`/`CLOTH_*`/`HAIR_*`/`ACC_*` and no profile override is needed.

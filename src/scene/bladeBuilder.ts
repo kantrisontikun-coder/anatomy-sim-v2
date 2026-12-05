@@ -83,6 +83,51 @@ function computeDecalAngleForSlit(surfaceNormal: Vector3, cuttingEdgeTangent: Ve
   return Math.atan2(py, px);
 }
 
+/**
+ * Blade-entry decal frame shared by every stab decal layer (wound slit, bruise, soaked cloth stain):
+ * projects the blade's ACTUAL world-space +Y (blade-width axis) onto the surface tangent plane and returns
+ * the CreateDecal roll angle that puts the slit's +U axis on the cutting edge.
+ */
+export function computeStabSlitDecalFrame(
+  worldNormal: Vector3,
+  basis: BladeBasis,
+  bladeWorldMatrix?: Matrix
+): { norm: Vector3; cuttingAxis: Vector3; angle: number } {
+  _scratchNorm.copyFrom(worldNormal).normalize();
+  const norm = _scratchNorm.clone();
+
+  // Compute blade's ACTUAL world-space +Y (blade-width axis: spine direction, -Y is cutting edge)
+  if (bladeWorldMatrix) {
+    Vector3.TransformNormalToRef(Vector3.Up(), bladeWorldMatrix, _scratchBladeWidthWorld);
+  } else {
+    _scratchBladeWidthWorld.set(-basis.widthAxis.x, -basis.widthAxis.y, -basis.widthAxis.z);
+  }
+
+  // Project bladeWidthWorld onto the surface tangent plane: slitAxis = normalize(w - n * dot(w, n))
+  const dotWN = Vector3.Dot(_scratchBladeWidthWorld, norm);
+  _scratchSlitAxis.set(
+    _scratchBladeWidthWorld.x - norm.x * dotWN,
+    _scratchBladeWidthWorld.y - norm.y * dotWN,
+    _scratchBladeWidthWorld.z - norm.z * dotWN
+  );
+  if (_scratchSlitAxis.lengthSquared() < 1e-6) {
+    // Rare degenerate case: blade width axis nearly parallel to surface normal -> orthogonal fallback
+    const refUp = Math.abs(Vector3.Dot(norm, Vector3.Up())) > 0.95 ? Vector3.Right() : Vector3.Up();
+    Vector3.CrossToRef(refUp, norm, _scratchSlitAxis);
+  }
+  _scratchSlitAxis.normalize();
+
+  // Wound texture places sharp cutting-edge apex at +U and blunt/serrated spine at -U.
+  // Since canonical blade +Y points toward spine and -Y toward cutting edge, +U aligns with -slitAxis.
+  const cuttingAxis = new Vector3(-_scratchSlitAxis.x, -_scratchSlitAxis.y, -_scratchSlitAxis.z);
+  return { norm, cuttingAxis, angle: computeDecalAngleForSlit(norm, cuttingAxis) };
+}
+
+/** Shallow CreateDecal projection depth (world m): wraps gentle body curvature without back-face bleed. */
+export function shallowDecalDepth(extentWorld: number): number {
+  return Math.max(0.006, Math.min(0.012, extentWorld * 0.42));
+}
+
 export interface WoundDecalOptions {
   readonly scene: Scene;
   readonly sourceMesh: AbstractMesh;
@@ -130,45 +175,19 @@ export function createWoundDecalMesh(opts: WoundDecalOptions): Mesh | null {
     return null;
   }
 
-  _scratchNorm.copyFrom(worldNormal).normalize();
-  const norm = _scratchNorm.clone();
-
-  // Compute blade's ACTUAL world-space +Y (blade-width axis: spine direction, -Y is cutting edge)
-  if (bladeWorldMatrix) {
-    Vector3.TransformNormalToRef(Vector3.Up(), bladeWorldMatrix, _scratchBladeWidthWorld);
-  } else {
-    _scratchBladeWidthWorld.set(-basis.widthAxis.x, -basis.widthAxis.y, -basis.widthAxis.z);
-  }
-
-  // Project bladeWidthWorld onto the skin tangent plane: slitAxis = normalize(w - n * dot(w, n))
-  const dotWN = Vector3.Dot(_scratchBladeWidthWorld, norm);
-  _scratchSlitAxis.set(
-    _scratchBladeWidthWorld.x - norm.x * dotWN,
-    _scratchBladeWidthWorld.y - norm.y * dotWN,
-    _scratchBladeWidthWorld.z - norm.z * dotWN
-  );
-  if (_scratchSlitAxis.lengthSquared() < 1e-6) {
-    // Rare degenerate case: blade width axis nearly parallel to skin normal -> orthogonal fallback
-    const refUp = Math.abs(Vector3.Dot(norm, Vector3.Up())) > 0.95 ? Vector3.Right() : Vector3.Up();
-    Vector3.CrossToRef(refUp, norm, _scratchSlitAxis);
-  }
-  _scratchSlitAxis.normalize();
-
-  // Wound texture places sharp cutting-edge apex at +U and blunt/serrated spine at -U.
-  // Since canonical blade +Y points toward spine and -Y toward cutting edge, +U aligns with -slitAxis.
-  _scratchCuttingAxis.set(-_scratchSlitAxis.x, -_scratchSlitAxis.y, -_scratchSlitAxis.z);
-  const angle = computeDecalAngleForSlit(norm, _scratchCuttingAxis);
+  const { norm, cuttingAxis, angle } = computeStabSlitDecalFrame(worldNormal, basis, bladeWorldMatrix);
+  _scratchCuttingAxis.copyFrom(cuttingAxis);
 
   const { tier, cue } = classifyWoundDepthTier(depthCm, hasBoneHit, hasOrganHit);
   const tierExtentBoost = tier === 'superficial' ? 0.86 : tier === 'moderate' ? 1.04 : 1.18;
 
-  // Size decal slightly wider than blade guard/tsuba when hiltBruise is true so purple bruise stays visible around guard
+  // Slit decal is sized to the blade only: the subcutaneous bruise is its own skin-only layer (stabDecalLayers.ts)
   const baseExtentWorld = Math.max(
-    hiltBruise && !isExit ? 0.048 : isExit ? 0.024 : 0.019,
-    slitWidthCm * CM_TO_WORLD * (hiltBruise && !isExit ? 2.65 : isExit ? 1.9 : 1.75) * tierExtentBoost
+    isExit ? 0.024 : 0.019,
+    slitWidthCm * CM_TO_WORLD * (isExit ? 1.9 : 1.75) * tierExtentBoost
   );
-  // Thin 1.8 cm projection depth prevents back-bleed on slim waists while wrapping cleanly around curves
-  const decalSize = new Vector3(baseExtentWorld, baseExtentWorld, 0.018);
+  // Shallow projection depth + cullBackFaces: no bleed through to the opposite side of slim limbs/waists
+  const decalSize = new Vector3(baseExtentWorld, baseExtentWorld, shallowDecalDepth(baseExtentWorld));
 
   let decal: Mesh | null = null;
   const tryProjectFrontOnly = (): Mesh | null => {

@@ -358,14 +358,14 @@ function createPooledBloodTexture(scene: Scene): DynamicTexture {
         cr = 84 + (122 - 84) * t;
         cg = 4 + (9 - 4) * t;
         cb = 7 + (13 - 7) * t;
-        ca = 0.92 + (0.72 - 0.92) * t;
+        ca = 0.92 + (0.6 - 0.92) * t;
       } else {
-        // Outer meniscus edge: rgba(122, 9, 13, 0.72) -> rgba(118, 8, 12, 0)
+        // Outer meniscus edge: thin translucent film rgba(122, 9, 13, 0.6) -> rgba(118, 8, 12, 0)
         const t = smoothstep(0.90, 1.0, u);
         cr = 122 + (118 - 122) * t;
         cg = 9 + (8 - 9) * t;
         cb = 13 + (12 - 13) * t;
-        ca = 0.72 * (1 - t);
+        ca = 0.6 * (1 - t);
       }
 
       // Subtle micro-clot darkening inside core (u < 0.68)
@@ -639,7 +639,8 @@ export function getSharedBloodMaterials(scene: Scene): BloodMaterialBundle {
   arterialOpaqueMat.clearCoat.intensity = 1.0;
   arterialOpaqueMat.clearCoat.roughness = 0.025;
   arterialOpaqueMat.backFaceCulling = false;
-  arterialOpaqueMat.zOffset = -2;
+  // Blood trail layer sits above bruise (-2) and wound slit (-4) decals
+  arterialOpaqueMat.zOffset = -6;
 
   // 2. Venous Opaque (volumetric 3D skin ribbons, mouth/nose/ear/eye trails, thick drips)
   const venousOpaqueMat = new PBRMaterial('blood_factory_venous_opaque', scene);
@@ -650,7 +651,8 @@ export function getSharedBloodMaterials(scene: Scene): BloodMaterialBundle {
   venousOpaqueMat.clearCoat.intensity = 0.95;
   venousOpaqueMat.clearCoat.roughness = 0.035;
   venousOpaqueMat.backFaceCulling = false;
-  venousOpaqueMat.zOffset = -2;
+  // Blood trail layer sits above bruise (-2) and wound slit (-4) decals
+  venousOpaqueMat.zOffset = -6;
 
   // 3. Pooled AlphaBlend (organic Beer-Lambert floor pools: torso, head-side, limb pools)
   const pooledAlphaMat = new PBRMaterial('blood_factory_pooled_alpha', scene);
@@ -678,7 +680,8 @@ export function getSharedBloodMaterials(scene: Scene): BloodMaterialBundle {
   splatterAlphaMat.clearCoat.roughness = 0.045;
   splatterAlphaMat.backFaceCulling = false;
   splatterAlphaMat.forceDepthWrite = false;
-  splatterAlphaMat.zOffset = -2;
+  splatterAlphaMat.disableDepthWrite = true;
+  splatterAlphaMat.zOffset = -6;
 
   // 5. Weapon Stain AlphaBlend (wet blade blood film)
   const weaponStainAlphaMat = new PBRMaterial('blood_factory_weapon_stain_alpha', scene);
