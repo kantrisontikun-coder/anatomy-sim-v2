@@ -31,10 +31,6 @@
   `exitPoint` (exit decal, mist, Kill-Cam `ออก`). Channel = true lengths; temp cavity clipped to `[entry, end]`.
 - Previous: stab blade wet blood coat + cloth wicking (`bladeBloodCoatPlugin.ts`, `stabDecalLayers.ts`; see WORKLOG).
 
-## Previous Focus: Kill-Cam (Gun + Stab)
-- `killCamTargets.ts` + `killCamController.ts`: pure f(t) follow-cam, touch-to-inspect pause, exact camera restore;
-  `#btn-killcam` in `#replay-scrubber-bar` + `.killcam-pill`. Details in WORKLOG.
-
 ## Previous Milestone (Stab blood)
 - Stab blood = 3-phase hemodynamics driven by the deterministic stab timeline `t` (`src/scene/stabHemodynamics.ts`):
   - Phase 1 entry (contact 0.25..0.30): seam seep only (skin ribbons/cloth gated to <= 5%), NO airborne spray.
@@ -44,11 +40,6 @@
   - Events pre-baked per wound from a seeded RNG; `sync(woundId, t)` fires events in (lastT, t]; rewind clears that
     wound's droplets; forward jumps > 0.06 skip events (no burst on scrub). Same f(t) for live thrust + replay.
   - Surface gate = `WoundBloodSite.timelinePhaseFrac` (multiplies effective reveal in `applyWoundSiteScale`; null = done).
-- Stab droplets = GPU instances of 2 hidden low-poly spheres (venous/arterial glossy wet PBR, clearcoat), stretched
-  along velocity (volume preserving) each frame. Caps 56 high / 24 smooth. Stab ParticleSystems (round dots) removed.
-- After the timeline ends, realtime stab overhang drips + pulsatile jets also use the stretched droplets.
-- Delayed withdraw (`animateWithdrawOnly`) replays Phase 3 droplets via `syncStabLiveProgress(..., gateSurface=false)`.
-
 ## Mouth Bleeding (stab)
 - `recordStabTrauma`: mouth bleeds ONLY for lungs, trachea/bronchus/larynx (name match), heart, stomach, esophagus.
   Head/brain stabs keep nose/ear/eye bleeding but never mouth; liver/spleen/ribcage/neck-region rules removed for stab.
