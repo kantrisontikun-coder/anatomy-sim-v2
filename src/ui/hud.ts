@@ -14,6 +14,7 @@ import type { StabTraumaReport } from '../scene/stabEngine';
 import type { QuickArcOrientation, SlashUiState } from '../scene/slashController';
 import type { SlashTraumaReport } from '../scene/slashEngine';
 import { SLASH_WEAPON_LIST, type SlashWeaponId } from '../scene/slashWeapons';
+import type { OrganCategoryId } from '../scene/organManager';
 import type {
   AmmoTypeId,
   BackgroundPreset,
@@ -154,6 +155,18 @@ export class BallisticsHudController {
   private reportCumulativeBodyEl!: HTMLElement;
 
   private menuDrawerEl!: HTMLElement;
+  private quickCharSelect!: HTMLSelectElement;
+  private organPanelBtn!: HTMLButtonElement;
+  private organPanelDrawerEl!: HTMLElement;
+  private organPanelCountEl!: HTMLElement;
+  private organToggleOccludingBtn!: HTMLButtonElement;
+  private organShowAllBtn!: HTMLButtonElement;
+  private organSearchInput!: HTMLInputElement;
+  private organOpacityTargetLabelEl!: HTMLElement;
+  private organOpacityResetTargetBtn!: HTMLButtonElement;
+  private organOpacitySlider!: HTMLInputElement;
+  private organOpacityValEl!: HTMLElement;
+  private organCategoryListEl!: HTMLElement;
   private autoXRayCheckbox!: HTMLInputElement;
   private skeletonCheckbox!: HTMLInputElement;
   private landmarksCheckbox!: HTMLInputElement;
@@ -175,6 +188,9 @@ export class BallisticsHudController {
   private latestCumulativeReport: CumulativeTraumaReport | null = null;
   private lastCumulativeRenderKey = '';
   private lastTriggerWoundCount = 0;
+  private organSearchQuery = '';
+  private selectedOrganItemId: string | null = null;
+  private readonly expandedOrganCategories = new Set<OrganCategoryId>(['occluding']);
 
   constructor(root: HTMLElement, sceneManager: BallisticsSceneManager) {
     this.root = root;
@@ -191,6 +207,7 @@ export class BallisticsHudController {
     const layers = this.sceneManager.getMeshLayers();
     const activeWeaponId = this.sceneManager.getWeaponId();
     const dist = this.sceneManager.getFiringDistance();
+    const activeCharId = this.sceneManager.getCharacterId();
 
     this.root.innerHTML = `
       <!-- Tactical Aim Reticle, Tap Pulse & Screenshot Shutter Flash (behind HUD panels) -->
@@ -221,6 +238,63 @@ export class BallisticsHudController {
 
       <!-- Middle Floating Drawers (Hidden by default -> unobstructed 3D viewport) -->
       <main class="hud-middle">
+        <!-- Compact Top-Left Organ Visibility Toggle & Quick Character Selector -->
+        <div class="viewport-left-controls hud-interactive">
+          <button
+            type="button"
+            id="btn-organ-panel"
+            class="organ-toggle-btn glass-panel"
+            title="เปิด/ปิดแผงควบคุมชั้นอวัยวะภายใน"
+          >🫀 ชั้นอวัยวะ</button>
+          <select
+            id="quick-char-select"
+            class="quick-char-select glass-panel"
+            aria-label="ตัวละคร"
+            title="เลือกตัวละคร"
+          >
+            ${CHARACTER_LIST.map(
+              (ch) => `<option value="${ch.id}" ${ch.id === activeCharId ? 'selected' : ''}>${ch.nameTh}</option>`
+            ).join('')}
+          </select>
+        </div>
+
+        <!-- Collapsible Dynamic Organ Visibility Panel (ชั้นอวัยวะ) -->
+        <section id="organ-panel-drawer" class="floating-drawer organ-drawer glass-panel hud-interactive hidden" aria-label="แผงควบคุมชั้นอวัยวะ">
+          <div class="card-header">
+            <div>
+              <h2>ชั้นอวัยวะ</h2>
+              <div id="organ-panel-count" class="en-sub">กำลังสแกนโครงสร้างภายใน...</div>
+            </div>
+            <button type="button" id="btn-close-organ-panel" class="close-btn" aria-label="ปิดชั้นอวัยวะ">×</button>
+          </div>
+
+          <div class="organ-quick-row">
+            <button type="button" id="btn-toggle-occluding" class="btn btn-xs organ-occluding-btn" title="ซ่อนหรือแสดงชั้นบังสายตา เช่น เยื่อแขวนกระเพาะ ซี่โครง">👁 ซ่อนชั้นบังสายตา</button>
+            <button type="button" id="btn-organ-show-all" class="btn btn-xs" title="แสดงอวัยวะทั้งหมดและรีเซ็ตความทึบแสง">แสดงทั้งหมด</button>
+          </div>
+
+          <input
+            id="organ-search-input"
+            class="organ-search-input"
+            type="search"
+            placeholder="ค้นหาอวัยวะ..."
+            aria-label="ค้นหาอวัยวะ"
+          />
+
+          <div class="organ-opacity-box">
+            <div class="organ-opacity-hdr">
+              <span id="organ-opacity-target-label">ความทึบแสง: ชั้นบังสายตา</span>
+              <button type="button" id="btn-organ-opacity-reset-target" class="btn btn-xs hidden" title="กลับไปปรับความทึบแสงทั้งหมวดชั้นบังสายตา">ชั้นบังสายตา</button>
+            </div>
+            <div class="organ-opacity-row">
+              <input id="organ-opacity-slider" type="range" min="0" max="100" step="1" value="100" aria-label="ความทึบแสงชั้นอวัยวะ" />
+              <span id="organ-opacity-val" class="slider-num">100%</span>
+            </div>
+          </div>
+
+          <div id="organ-category-list" class="organ-category-list"></div>
+        </section>
+
         <!-- Unobtrusive 3D Viewport Screenshot Button (Top-Right, cleanly below 2-row Top Bar) -->
         <button
           type="button"
@@ -240,13 +314,13 @@ export class BallisticsHudController {
           </div>
 
           <div class="control-group">
-            <span class="section-label">ตัวละคร 3 มิติ</span>
+            <span class="section-label">ตัวละคร</span>
             <div class="segmented-group char-group${CHARACTER_LIST.length === 1 ? ' single-col' : ''}" role="group" aria-label="เลือกตัวละคร">
               ${CHARACTER_LIST.map(
                 (ch) => `
                 <button
                   type="button"
-                  class="btn char-btn ${ch.id === this.sceneManager.getCharacterId() ? 'active' : ''}"
+                  class="btn char-btn ${ch.id === activeCharId ? 'active' : ''}"
                   data-char="${ch.id}"
                 >${ch.nameTh}</button>`
               ).join('')}
@@ -698,6 +772,18 @@ export class BallisticsHudController {
     this.reportCumulativeBodyEl = this.root.querySelector('#report-cumulative-body')!;
 
     this.menuDrawerEl = this.root.querySelector('#menu-drawer')!;
+    this.quickCharSelect = this.root.querySelector('#quick-char-select')!;
+    this.organPanelBtn = this.root.querySelector('#btn-organ-panel')!;
+    this.organPanelDrawerEl = this.root.querySelector('#organ-panel-drawer')!;
+    this.organPanelCountEl = this.root.querySelector('#organ-panel-count')!;
+    this.organToggleOccludingBtn = this.root.querySelector('#btn-toggle-occluding')!;
+    this.organShowAllBtn = this.root.querySelector('#btn-organ-show-all')!;
+    this.organSearchInput = this.root.querySelector('#organ-search-input')!;
+    this.organOpacityTargetLabelEl = this.root.querySelector('#organ-opacity-target-label')!;
+    this.organOpacityResetTargetBtn = this.root.querySelector('#btn-organ-opacity-reset-target')!;
+    this.organOpacitySlider = this.root.querySelector('#organ-opacity-slider')!;
+    this.organOpacityValEl = this.root.querySelector('#organ-opacity-val')!;
+    this.organCategoryListEl = this.root.querySelector('#organ-category-list')!;
     this.autoXRayCheckbox = this.root.querySelector('#chk-auto-xray')!;
     this.skeletonCheckbox = this.root.querySelector('#chk-skeleton')!;
     this.landmarksCheckbox = this.root.querySelector('#chk-landmarks')!;
@@ -726,6 +812,7 @@ export class BallisticsHudController {
   private closeAllPopups(except?: HTMLElement): void {
     const panels = [
       this.menuDrawerEl,
+      this.organPanelDrawerEl,
       this.calibDrawerEl,
       this.weaponSheetEl,
       this.reportSheetEl,
@@ -736,6 +823,7 @@ export class BallisticsHudController {
       if (p !== except) p.classList.add('hidden');
     }
     if (except !== this.menuDrawerEl) this.menuBtn.classList.remove('active');
+    if (except !== this.organPanelDrawerEl) this.organPanelBtn.classList.remove('active');
     if (except !== this.weaponSheetEl) this.weaponPillBtn.classList.remove('active');
     if (except !== this.stabControlsPanelEl && except !== this.slashControlsPanelEl) {
       this.meleeSettingsBtn.classList.remove('active');
@@ -1279,23 +1367,129 @@ export class BallisticsHudController {
       });
     });
 
-    // Character Model Switcher inside Menu
+    // Character Model Switcher (Menu buttons + Quick Top-Left selector)
+    const switchCharacter = async (charId: CharacterId) => {
+      if (charId === this.sceneManager.getCharacterId()) return;
+      const charBtns = this.root.querySelectorAll<HTMLButtonElement>('.char-btn');
+      charBtns.forEach((b) => {
+        b.disabled = true;
+      });
+      this.quickCharSelect.disabled = true;
+      this.showToast(`กำลังโหลด ${CHARACTER_PROFILES[charId].nameTh}...`);
+      try {
+        await this.sceneManager.setCharacter(charId);
+        this.showToast(`เปลี่ยนตัวละคร: ${CHARACTER_PROFILES[charId].nameTh}`);
+      } catch (err) {
+        this.quickCharSelect.value = this.sceneManager.getCharacterId();
+        this.showToast(`โหลดตัวละครไม่สำเร็จ: ${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        charBtns.forEach((b) => {
+          b.disabled = false;
+        });
+        this.quickCharSelect.disabled = false;
+      }
+    };
+
     this.root.querySelectorAll<HTMLButtonElement>('.char-btn').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const charId = btn.dataset.char as CharacterId;
-        if (charId === this.sceneManager.getCharacterId()) return;
-        this.showToast(`กำลังโหลด ${CHARACTER_PROFILES[charId].nameTh}...`);
-        btn.disabled = true;
-        try {
-          await this.sceneManager.setCharacter(charId);
-          this.showToast(`เปลี่ยนตัวละคร: ${CHARACTER_PROFILES[charId].nameTh}`);
-        } catch (err) {
-          this.showToast(`โหลดตัวละครไม่สำเร็จ: ${err instanceof Error ? err.message : String(err)}`);
-        } finally {
-          btn.disabled = false;
-        }
+      btn.addEventListener('click', () => {
+        void switchCharacter(btn.dataset.char as CharacterId);
       });
     });
+    this.quickCharSelect.addEventListener('change', () => {
+      void switchCharacter(this.quickCharSelect.value as CharacterId);
+    });
+
+    // Dynamic Organ Visibility Panel (ชั้นอวัยวะ)
+    this.organPanelBtn.addEventListener('click', () => {
+      const willOpen = this.organPanelDrawerEl.classList.contains('hidden');
+      this.closeAllPopups(willOpen ? this.organPanelDrawerEl : undefined);
+      this.organPanelDrawerEl.classList.toggle('hidden', !willOpen);
+      this.organPanelBtn.classList.toggle('active', willOpen);
+      if (willOpen) {
+        this.renderOrganPanel();
+      }
+    });
+    this.root.querySelector('#btn-close-organ-panel')?.addEventListener('click', () => {
+      this.organPanelDrawerEl.classList.add('hidden');
+      this.organPanelBtn.classList.remove('active');
+    });
+    this.organToggleOccludingBtn.addEventListener('click', () => {
+      const nowHidden = this.sceneManager.getOrganManager().toggleOccludingLayer();
+      this.renderOrganPanel();
+      this.showToast(nowHidden ? 'ซ่อนชั้นบังสายตาแล้ว' : 'แสดงชั้นบังสายตาแล้ว');
+    });
+    this.organShowAllBtn.addEventListener('click', () => {
+      this.sceneManager.getOrganManager().showAll();
+      this.renderOrganPanel();
+      this.showToast('แสดงอวัยวะทั้งหมดแล้ว');
+    });
+    this.organSearchInput.addEventListener('input', () => {
+      this.organSearchQuery = this.organSearchInput.value;
+      this.renderOrganPanel();
+    });
+    this.organOpacityResetTargetBtn.addEventListener('click', () => {
+      this.selectedOrganItemId = null;
+      this.renderOrganPanel();
+    });
+    this.organOpacitySlider.addEventListener('input', () => {
+      const pct = Number(this.organOpacitySlider.value);
+      const opacity01 = Math.max(0, Math.min(1, pct / 100));
+      const om = this.sceneManager.getOrganManager();
+      if (this.selectedOrganItemId) {
+        om.setItemOpacity(this.selectedOrganItemId, opacity01);
+      } else {
+        om.setCategoryOpacity('occluding', opacity01);
+      }
+      this.organOpacityValEl.textContent = `${Math.round(pct)}%`;
+    });
+    this.organOpacitySlider.addEventListener('change', () => {
+      this.renderOrganPanel();
+    });
+    this.organCategoryListEl.addEventListener('click', (ev) => {
+      const target = ev.target as HTMLElement | null;
+      if (!target) return;
+      const om = this.sceneManager.getOrganManager();
+
+      const catEyeBtn = target.closest<HTMLButtonElement>('.organ-cat-eye');
+      if (catEyeBtn) {
+        ev.stopPropagation();
+        const catId = catEyeBtn.dataset.catId as OrganCategoryId;
+        const currentlyHidden = catEyeBtn.dataset.allHidden === '1';
+        om.setCategoryVisible(catId, currentlyHidden);
+        this.renderOrganPanel();
+        return;
+      }
+
+      const itemEyeBtn = target.closest<HTMLButtonElement>('.organ-item-eye');
+      if (itemEyeBtn) {
+        ev.stopPropagation();
+        const itemId = itemEyeBtn.dataset.itemId!;
+        const currentlyVisible = itemEyeBtn.dataset.visible === '1';
+        om.setItemVisible(itemId, !currentlyVisible);
+        this.renderOrganPanel();
+        return;
+      }
+
+      const catToggleBtn = target.closest<HTMLButtonElement>('.organ-cat-toggle');
+      if (catToggleBtn) {
+        const catId = catToggleBtn.dataset.catId as OrganCategoryId;
+        if (this.expandedOrganCategories.has(catId)) {
+          this.expandedOrganCategories.delete(catId);
+        } else {
+          this.expandedOrganCategories.add(catId);
+        }
+        this.renderOrganPanel();
+        return;
+      }
+
+      const itemSelectBtn = target.closest<HTMLButtonElement>('.organ-item-select');
+      if (itemSelectBtn) {
+        const itemId = itemSelectBtn.dataset.itemId!;
+        this.selectedOrganItemId = this.selectedOrganItemId === itemId ? null : itemId;
+        this.renderOrganPanel();
+      }
+    });
+    this.renderOrganPanel();
 
     // Dynamic character mesh layer list
     this.renderLayerList();
@@ -1741,6 +1935,109 @@ export class BallisticsHudController {
     this.pinsCheckbox.checked = visible;
   }
 
+  private escapeHtml(str: string): string {
+    return str
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  private renderOrganPanel(): void {
+    const om = this.sceneManager.getOrganManager();
+    const total = om.getTotalMeshCount();
+    this.organPanelCountEl.textContent = `พบ ${total} โครงสร้างภายใน`;
+
+    const occludingHidden = om.isOccludingHidden();
+    this.organToggleOccludingBtn.classList.toggle('active', occludingHidden);
+    this.organToggleOccludingBtn.textContent = occludingHidden
+      ? '👁 แสดงชั้นบังสายตา'
+      : '👁 ซ่อนชั้นบังสายตา';
+
+    const selectedItem = this.selectedOrganItemId ? om.getItem(this.selectedOrganItemId) : null;
+    if (!selectedItem) {
+      this.selectedOrganItemId = null;
+    }
+
+    const activeOpacity = selectedItem ? selectedItem.opacity : om.getCategoryOpacity('occluding');
+    const opacityPct = Math.round(activeOpacity * 100);
+    this.organOpacityTargetLabelEl.textContent = selectedItem
+      ? `ความทึบแสง: ${selectedItem.label}`
+      : 'ความทึบแสง: ชั้นบังสายตา';
+    this.organOpacityResetTargetBtn.classList.toggle('hidden', !selectedItem);
+    this.organOpacitySlider.value = String(opacityPct);
+    this.organOpacityValEl.textContent = `${opacityPct}%`;
+
+    const groups = om.getCategoryGroups(this.organSearchQuery);
+    if (groups.length === 0) {
+      this.organCategoryListEl.innerHTML = `<div class="organ-empty">ไม่พบอวัยวะที่ค้นหา</div>`;
+      return;
+    }
+
+    const hasSearch = this.organSearchQuery.trim().length > 0;
+    this.organCategoryListEl.innerHTML = groups
+      .map((g) => {
+        const expanded = hasSearch || this.expandedOrganCategories.has(g.id);
+        const visibleCount = g.items.filter((i) => i.visible).length;
+        const catEyeIcon = g.allHidden ? '🚫' : '👁';
+        const catEyeTitle = g.allHidden ? `แสดงหมวด${g.labelTh}` : `ซ่อนหมวด${g.labelTh}`;
+        const itemsHtml = expanded
+          ? `<div class="organ-mesh-list">${g.items
+              .map((item) => {
+                const isSelected = item.id === this.selectedOrganItemId;
+                const itemPct = Math.round(item.opacity * 100);
+                const alphaBadge =
+                  itemPct < 100 ? `<span class="organ-item-alpha">${itemPct}%</span>` : '';
+                const safeLabel = this.escapeHtml(item.label);
+                const safeId = this.escapeHtml(item.id);
+                return `
+                  <div class="organ-mesh-row">
+                    <button
+                      type="button"
+                      class="organ-item-select${isSelected ? ' selected' : ''}${item.visible ? '' : ' is-hidden'}"
+                      data-item-id="${safeId}"
+                      title="${safeLabel}"
+                    >
+                      <span class="organ-item-name">${safeLabel}</span>
+                      ${alphaBadge}
+                    </button>
+                    <button
+                      type="button"
+                      class="organ-eye-btn organ-item-eye${item.visible ? '' : ' is-hidden'}"
+                      data-item-id="${safeId}"
+                      data-visible="${item.visible ? '1' : '0'}"
+                      title="${item.visible ? 'ซ่อน' : 'แสดง'}"
+                      aria-label="${item.visible ? 'ซ่อน' : 'แสดง'} ${safeLabel}"
+                    >${item.visible ? '👁' : '🚫'}</button>
+                  </div>`;
+              })
+              .join('')}</div>`
+          : '';
+
+        return `
+          <div class="organ-cat-group${g.id === 'occluding' ? ' is-occluding' : ''}">
+            <div class="organ-cat-header">
+              <button type="button" class="organ-cat-toggle" data-cat-id="${g.id}">
+                <span>${expanded ? '▾' : '▸'}</span>
+                <span>${this.escapeHtml(g.labelTh)}</span>
+                <span class="organ-cat-count">${visibleCount}/${g.items.length}</span>
+              </button>
+              <button
+                type="button"
+                class="organ-eye-btn organ-cat-eye${g.allHidden ? ' is-hidden' : ''}"
+                data-cat-id="${g.id}"
+                data-all-hidden="${g.allHidden ? '1' : '0'}"
+                title="${catEyeTitle}"
+                aria-label="${catEyeTitle}"
+              >${catEyeIcon}</button>
+            </div>
+            ${itemsHtml}
+          </div>`;
+      })
+      .join('');
+  }
+
   private renderLayerList(): void {
     const listEl = this.root.querySelector<HTMLElement>('#layer-list');
     const countLabelEl = this.root.querySelector<HTMLElement>('#layers-count-label');
@@ -1761,7 +2058,7 @@ export class BallisticsHudController {
     });
 
     if (countLabelEl) {
-      countLabelEl.textContent = `ชิ้นส่วนตัวละคร (Layers • ${layers.length})`;
+      countLabelEl.textContent = `ชิ้นส่วนตัวละคร (${layers.length} ชิ้น)`;
     }
 
     listEl.innerHTML = layers
@@ -1786,7 +2083,16 @@ export class BallisticsHudController {
     this.root.querySelectorAll<HTMLButtonElement>('.char-btn').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.char === charId);
     });
+    if (this.quickCharSelect.value !== charId) {
+      this.quickCharSelect.value = charId;
+    }
+    this.selectedOrganItemId = null;
+    this.organSearchQuery = '';
+    this.organSearchInput.value = '';
+    this.expandedOrganCategories.clear();
+    this.expandedOrganCategories.add('occluding');
     this.resetReportUi();
+    this.renderOrganPanel();
     this.renderLayerList();
     this.syncCalibrationInputs(this.sceneManager.getCalibration());
   }

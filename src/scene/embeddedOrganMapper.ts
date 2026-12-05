@@ -198,25 +198,128 @@ const DAMAGE_RANK: Record<OrganDamageLevel, number> = {
 
 function inferFallbackSpec(mesh: AbstractMesh): EmbeddedOrganSpec {
   const matLow = (mesh.material?.name || '').toLowerCase();
-  if (matLow.includes('lung') || matLow.includes('bronch')) {
-    return { organId: 'lungs', isOrgan: true, isSkeleton: false };
-  }
-  if (matLow.includes('intestin')) {
-    return { organId: 'smallIntestine', isOrgan: true, isSkeleton: false };
-  }
-  if (matLow.includes('duct')) {
-    return { organId: 'gallbladder', isOrgan: true, isSkeleton: false };
-  }
-  if (matLow.includes('gland')) {
-    return { organId: 'pancreas', isOrgan: true, isSkeleton: false };
-  }
-  if (matLow.includes('mucosa')) {
-    return { organId: 'esophagus', isOrgan: true, isSkeleton: false };
-  }
-  if (matLow.includes('peritoneum') || matLow.includes('ligament') || matLow.includes('muscle')) {
+  const nodeLow = `${mesh.name} ${mesh.parent?.name || ''}`.toLowerCase();
+  const combined = `${nodeLow} ${matLow}`;
+
+  if (
+    combined.includes('omentum') ||
+    combined.includes('omental') ||
+    combined.includes('peritoneum') ||
+    combined.includes('mesentery') ||
+    combined.includes('mesocolon') ||
+    combined.includes('meso-appendix') ||
+    combined.includes('pleura') ||
+    combined.includes('taenia') ||
+    combined.includes('ligament') ||
+    combined.includes('muscle')
+  ) {
     return { organId: null, isOrgan: false, isSkeleton: false, isMembrane: true };
   }
-  if (matLow.includes('bone') || matLow.includes('cartilage') || matLow.includes('suture') || matLow.includes('teeth')) {
+  if (combined.includes('heart')) {
+    return { organId: 'heart', isOrgan: true, isSkeleton: false };
+  }
+  if (combined.includes('aorta') || combined.includes('vena')) {
+    return { organId: 'aorta', isOrgan: true, isSkeleton: false };
+  }
+  if (combined.includes('lung') || combined.includes('trachea') || combined.includes('bronch')) {
+    const organSide = combined.includes('left')
+      ? 'left'
+      : combined.includes('right')
+        ? 'right'
+        : undefined;
+    return { organId: 'lungs', isOrgan: true, isSkeleton: false, organSide };
+  }
+  if (combined.includes('esophagus') || combined.includes('oesophagus') || matLow.includes('mucosa')) {
+    return { organId: 'esophagus', isOrgan: true, isSkeleton: false };
+  }
+  if (combined.includes('liver')) {
+    return { organId: 'liver', isOrgan: true, isSkeleton: false };
+  }
+  if (combined.includes('stomach')) {
+    return { organId: 'stomach', isOrgan: true, isSkeleton: false };
+  }
+  if (combined.includes('spleen')) {
+    return { organId: 'spleen', isOrgan: true, isSkeleton: false };
+  }
+  if (combined.includes('gallbladder') || combined.includes('bile') || matLow.includes('duct')) {
+    return { organId: 'gallbladder', isOrgan: true, isSkeleton: false };
+  }
+  if (combined.includes('pancrea') || matLow.includes('gland')) {
+    return { organId: 'pancreas', isOrgan: true, isSkeleton: false };
+  }
+  if (combined.includes('duodenum')) {
+    return { organId: 'duodenum', isOrgan: true, isSkeleton: false };
+  }
+  if (
+    combined.includes('colon') ||
+    combined.includes('cecum') ||
+    combined.includes('caecum') ||
+    combined.includes('rectum') ||
+    combined.includes('appendix')
+  ) {
+    return { organId: 'largeIntestine', isOrgan: true, isSkeleton: false };
+  }
+  if (
+    combined.includes('jejunum') ||
+    combined.includes('ileum') ||
+    combined.includes('intestin')
+  ) {
+    return { organId: 'smallIntestine', isOrgan: true, isSkeleton: false };
+  }
+  if (combined.includes('kidney') || combined.includes('renal') || combined.includes('ureter')) {
+    return { organId: 'kidneys', isOrgan: true, isSkeleton: false };
+  }
+  if (
+    combined.includes('vertebra') ||
+    combined.includes('atlas') ||
+    combined.includes('axis') ||
+    combined.includes('sacrum') ||
+    combined.includes('coccyx') ||
+    combined.includes('spine')
+  ) {
+    return { organId: 'spine', isOrgan: true, isSkeleton: true };
+  }
+  if (
+    combined.includes('rib') ||
+    combined.includes('sternum') ||
+    combined.includes('xiphoid') ||
+    combined.includes('costal') ||
+    combined.includes('clavicle') ||
+    combined.includes('scapula')
+  ) {
+    return { organId: 'ribcage', isOrgan: true, isSkeleton: true };
+  }
+  if (
+    combined.includes('frontal bone') ||
+    combined.includes('parietal bone') ||
+    combined.includes('occipital bone') ||
+    combined.includes('temporal bone') ||
+    combined.includes('sphenoid') ||
+    combined.includes('ethmoid') ||
+    combined.includes('skull') ||
+    combined.includes('cranium')
+  ) {
+    return { organId: 'brain', isOrgan: true, isSkeleton: true };
+  }
+  if (
+    combined.includes('bone') ||
+    combined.includes('cartilage') ||
+    combined.includes('suture') ||
+    combined.includes('teeth') ||
+    combined.includes('tooth') ||
+    combined.includes('mandible') ||
+    combined.includes('maxilla') ||
+    combined.includes('vomer') ||
+    combined.includes('hyoid') ||
+    combined.includes('malleus') ||
+    combined.includes('incus') ||
+    combined.includes('stapes') ||
+    combined.includes('concha') ||
+    combined.includes('zygomatic') ||
+    combined.includes('nasal') ||
+    combined.includes('lacrimal') ||
+    combined.includes('palatine')
+  ) {
     return { organId: null, isOrgan: false, isSkeleton: true };
   }
   return { organId: null, isOrgan: false, isSkeleton: false, isMembrane: true };
@@ -260,7 +363,8 @@ export function resolveOrganIdAtWorldPoint(
 
 /**
  * Builds a `BuiltOrgansRig` backed strictly by real 3D internal organ meshes from
- * `Chisa_Anatomy_v01.glb` without creating procedural/placeholder organ hitboxes.
+ * embedded-anatomy GLBs (`Chisa_Anatomy_v01.glb`, `Qingxiao_anatomyV1มี_omentum.glb`)
+ * without creating procedural/placeholder organ hitboxes.
  *
  * `organRoot` is parented directly under `gltfRoot` so internal meshes inherit the exact
  * RH->LH glTF root conversion, uniform scaling, grounding, and `subjectRig` recoil.
@@ -272,9 +376,11 @@ export function buildEmbeddedOrgansRig(
 ): BuiltOrgansRig {
   const organRoot = new TransformNode('embedded_organs_root', scene);
   organRoot.parent = gltfRoot;
+  organRoot.computeWorldMatrix(true);
 
   const supportingGroup = new TransformNode('embedded_supporting_anatomy_group', scene);
   supportingGroup.parent = organRoot;
+  supportingGroup.computeWorldMatrix(true);
 
   const organGroups = {} as Record<OrganId, TransformNode>;
   const organMeshes = {} as Record<OrganId, Mesh[]>;
@@ -283,6 +389,7 @@ export function buildEmbeddedOrgansRig(
   for (const id of ALL_ORGAN_IDS) {
     const grp = new TransformNode(`embedded_organ_group_${id}`, scene);
     grp.parent = organRoot;
+    grp.computeWorldMatrix(true);
     organGroups[id] = grp;
     organMeshes[id] = [];
     matsByOrgan[id] = [];
@@ -330,7 +437,9 @@ export function buildEmbeddedOrgansRig(
     const spec = EMBEDDED_ORGAN_MAP[lookupName] ?? inferFallbackSpec(mesh);
 
     const targetParent = spec.organId ? organGroups[spec.organId] : supportingGroup;
-    mesh.parent = targetParent;
+    mesh.computeWorldMatrix(true);
+    targetParent.computeWorldMatrix(true);
+    mesh.setParent(targetParent);
 
     const ownerKey = spec.organId ?? (spec.isSkeleton ? 'supporting_bone' : 'supporting_membrane');
     const clonedMat = getClonedMaterial(mesh.material, ownerKey);
@@ -378,6 +487,12 @@ export function buildEmbeddedOrgansRig(
   const syncOrganLayerMasks = () => {
     for (const m of allVisualMeshes) {
       if (m.isDisposed()) continue;
+      if (m.metadata?.userHidden === true) {
+        m.layerMask = 0;
+        m.isVisible = false;
+        m.isPickable = false;
+        continue;
+      }
       const isSkel = m.metadata?.isSkeleton === true;
       // Hide from camera rendering while keeping isVisible=true so raycasts hit real 3D organ meshes even when X-Ray is OFF
       const showToCamera = severRevealOverride || (xrayVisible && (!isSkel || skeletonVisible));

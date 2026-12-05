@@ -618,4 +618,28 @@ export class LivingAnatomyController {
     }
     this.dynamicMeshes.length = 0;
   }
+
+  dispose(): void {
+    this.reset();
+    for (const m of [
+      this.pleuralFluidRight,
+      this.pleuralFluidLeft,
+      this.hemoperitoneumMesh,
+      this.tamponadeSacMesh,
+    ]) {
+      if (!m.isDisposed()) {
+        m.dispose(false, false);
+      }
+    }
+    this.matInternalBlood.dispose(true, true);
+    this.matPericardialBlood.dispose(true, true);
+    this.matGiBileLeak.dispose(true, true);
+    this.matFractureMark.dispose(true, true);
+    if (!this.organFXRoot.isDisposed()) {
+      this.organFXRoot.dispose(false, false);
+    }
+    if (!this.bodyFXRoot.isDisposed()) {
+      this.bodyFXRoot.dispose(false, false);
+    }
+  }
 }

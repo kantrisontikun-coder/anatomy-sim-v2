@@ -49,7 +49,7 @@ export type InteractionMode = 'orbit' | 'aim';
 
 export type SimulatorMode = 'firearm' | 'stab' | 'slash';
 
-export type CharacterId = 'char1' | 'lynae';
+export type CharacterId = 'chisa' | 'qingxiao';
 
 export type SurfaceType = 'skin' | 'cloth' | 'hair' | 'accessory';
 
@@ -95,17 +95,24 @@ export interface CharacterProfileConfig {
   nameTh: string;
   nameEn: string;
   modelFile: string;
+  modelPath?: string;
+  modelScale?: number;
+  modelYOffset?: number;
   storageKey: string;
   normalize: {
     targetHeight: number;
     rotateYRad: number;
-    /** True for Z-up static rigged GLBs (e.g. character.glb) whose sub-meshes need CPU applySkeleton() bake; false for already-upright MMD shared-buffer GLBs (e.g. lynae.glb) */
+    /** True for Z-up static rigged GLBs whose sub-meshes need CPU applySkeleton() bake; false for upright shared-buffer GLBs */
     bakeStaticSkeleton: boolean;
+    /** When true, static skinned meshes with identity skin matrices are reparented directly to gltfRoot before detaching skeleton */
+    reparentSkinnedToGltfRoot?: boolean;
     /** Material/layer substrings excluded from height & ground calculation (e.g. long back hair) */
     boundsExcludePatterns: string[];
   };
   /** Meshes/materials permanently hidden & non-pickable (Outlines, Colliders, Inverted Hulls) */
   ignoreMeshes: string[];
+  /** Ignore helper annotation meshes whose material name is exactly 'Text' */
+  ignoreTextMaterial?: boolean;
   /** Featured toggleable layers surfaced at top of Menu with clean Thai labels */
   toggleableLayers: CharacterToggleableLayer[];
   /** Surface type classification for Phase 3 Blood System (skin drips vs cloth wicking) */
@@ -117,6 +124,8 @@ export interface CharacterProfileConfig {
   hasEmbeddedOrgans?: boolean;
   /** Mesh/node name prefix identifying internal organ meshes (e.g. 'Organ_') */
   internalOrganPrefix?: string;
+  /** Ancestor node name containing internal organ meshes (e.g. 'Empty') */
+  internalOrganRootName?: string;
   calibration: CalibrationConfig;
 }
 

@@ -17,6 +17,7 @@ import {
 } from '@babylonjs/core';
 import { GunshotAudioSynth } from '../audio/gunshotAudio';
 import { CHARACTER_PROFILES } from '../config/characters';
+import { DEFAULT_MODEL_ID } from '../config/modelsConfig';
 import {
   analyzeCumulativeTrauma,
   type CumulativeTraumaReport,
@@ -65,6 +66,7 @@ import { EMBEDDED_ORGAN_MAP } from './embeddedOrganMapper';
 import { AnatomicalLandmarksRig } from './landmarks';
 import { LivingAnatomyController } from './livingAnatomy';
 import { buildFullBodyOrgansRig, type BuiltOrgansRig } from './organBuilder';
+import { OrganManager } from './organManager';
 import { StabController } from './stabController';
 import type { StabTraumaReport } from './stabEngine';
 import { SlashController, type SlashUiState } from './slashController';
@@ -73,11 +75,11 @@ import { createProceduralStudioEnvironment } from './studioEnvironment';
 import { TraumaRegistry } from './traumaRegistry';
 import { WeaponModelController } from './weaponModelController';
 
-export function getDefaultCalibration(charId: CharacterId = 'char1'): CalibrationConfig {
+export function getDefaultCalibration(charId: CharacterId = DEFAULT_MODEL_ID): CalibrationConfig {
   return JSON.parse(JSON.stringify(CHARACTER_PROFILES[charId].calibration)) as CalibrationConfig;
 }
 
-export function loadStoredCalibration(charId: CharacterId = 'char1'): CalibrationConfig {
+export function loadStoredCalibration(charId: CharacterId = DEFAULT_MODEL_ID): CalibrationConfig {
   const profile = CHARACTER_PROFILES[charId];
   const defaults = getDefaultCalibration(charId);
   try {
@@ -168,9 +170,11 @@ export class BallisticsSceneManager {
   private readonly canvas: HTMLCanvasElement;
   private readonly callbacks: BallisticsSceneCallbacks;
 
-  private activeCharacterId: CharacterId = 'char1';
+  private activeCharacterId: CharacterId = DEFAULT_MODEL_ID;
   private character: LoadedCharacter | null = null;
   private organsRig: BuiltOrgansRig | null = null;
+  private readonly organManager = new OrganManager();
+  private characterSwitchInFlight = false;
   private ballistics: BallisticsEngine | null = null;
   private bloodSystem: BloodSimulationSystem | null = null;
   private livingAnatomy: LivingAnatomyController | null = null;
@@ -540,6 +544,13 @@ export class BallisticsSceneManager {
     if (!this.organsRig.isEmbeddedAnatomy) {
       this.organsRig.organRoot.parent = this.subjectRig;
     }
+    this.organManager.scanCharacter(
+      this.character.rootNode,
+      this.character.meshes,
+      this.character.ignoredMeshes,
+      this.organsRig.allVisualMeshes ?? this.organsRig.allOrganMeshes,
+      () => this.syncOrganManagerVisibility()
+    );
     this.ballistics = new BallisticsEngine(
       this.scene,
       this.organsRig,
@@ -554,6 +565,7 @@ export class BallisticsSceneManager {
         },
         onScrubberStateChanged: (state) => {
           this.syncImpactProgress(state.progress, state.playing, state.speed);
+          this.syncGunVisibility();
           if (this.simulatorMode === 'firearm') {
             this.callbacks.onScrubberChanged?.(state);
           }
@@ -1134,6 +1146,7 @@ export class BallisticsSceneManager {
     }
     this.weaponModels.setCharacterHeight(this.character.worldBounds.size.y);
     this.weaponModels.setSimulatorMode(this.simulatorMode);
+    this.syncGunVisibility();
     this.weaponModels.ensureIsolation();
     this.weaponModels.update(this.camera, 0, this.camera.target);
   }
@@ -1145,6 +1158,26 @@ export class BallisticsSceneManager {
     return metaSurf ?? 'skin';
   }
 
+  getOrganManager(): OrganManager {
+    return this.organManager;
+  }
+
+  private syncOrganManagerVisibility(): void {
+    const xray = this.getXRayState();
+    this.organsRig?.setXRayVisible(xray.enabled);
+    this.organsRig?.setSkeletonVisible(this.isSkeletonVisible());
+    this.organManager.reapplyUserHiddenState();
+  }
+
+  public syncGunVisibility(): void {
+    if (!this.weaponModels) return;
+    const isGunWeapon = this.simulatorMode === 'firearm';
+    const isAimMode = this.interactionMode === 'aim';
+    const isFiringTimelinePlaying =
+      isGunWeapon && (this.ballistics?.getScrubberState().playing ?? false);
+    this.weaponModels.setGunVisible(isGunWeapon && (isAimMode || isFiringTimelinePlaying));
+  }
+
   getCharacterId(): CharacterId {
     return this.activeCharacterId;
   }
@@ -1154,49 +1187,143 @@ export class BallisticsSceneManager {
   }
 
   async setCharacter(charId: CharacterId): Promise<void> {
-    if (charId === this.activeCharacterId && this.character) return;
-
-    // Clear all shots, shells, vitals & highlights before swapping subject
-    this.resetAllShots();
-    const prevXRay = this.getXRayState();
-
-    // Fully dispose previous character meshes, materials, textures & skeleton
-    if (this.character) {
-      this.character.dispose();
-      this.character = null;
+    if ((charId === this.activeCharacterId && this.character) || this.characterSwitchInFlight) {
+      return;
     }
 
-    this.activeCharacterId = charId;
-    const profile = CHARACTER_PROFILES[charId];
-    this.calibration = loadStoredCalibration(charId);
+    this.characterSwitchInFlight = true;
+    try {
+      // Clear all wounds, shells, timelines, vitals & highlights before swapping subject
+      this.resetAllShots();
+      const prevXRay = this.getXRayState();
+      const prevSkeletonVisible = this.isSkeletonVisible();
+      const prevCharacter = this.character;
+      const prevOrgansRig = this.organsRig;
+      const profile = CHARACTER_PROFILES[charId];
+      const nextCalibration = loadStoredCalibration(charId);
 
-    this.character = await loadCharacterModel(
-      this.scene,
-      profile,
-      this.calibration.hiddenMeshesByDefault,
-      this.callbacks.onLoadProgress
-    );
-    this.character.rootNode.parent = this.subjectRig;
-    this.character.setXRayTheme(this.backgroundPreset);
-    this.character.setXRayMode(prevXRay.enabled, prevXRay.opacity);
-    this.dismembermentController?.bindCharacter(
-      this.character.meshes,
-      this.character.worldBounds,
-      this.organsRig
-    );
-    this.impactRecoil.reset();
-    this.visceralPhysics?.setCharacterBounds(this.character.worldBounds);
-    this.bloodSystem?.bindCharacterSkinMeshes(this.character.meshes);
-    this.orificeBleeding?.bindCharacter(
-      this.character.meshes,
-      this.character.worldBounds,
-      charId
-    );
+      let disposedPrev = false;
+      const disposePreviousCharacter = () => {
+        if (disposedPrev) return;
+        disposedPrev = true;
 
-    this.applyCalibration(this.calibration, false);
-    this.weaponModels?.setCharacterHeight(this.character.worldBounds.size.y);
-    this.callbacks.onXRayChanged?.(prevXRay.enabled, prevXRay.opacity);
-    this.callbacks.onCharacterChanged?.(charId);
+        // Dispose ONLY character-scoped controllers & previous character container (never scene lights/floor/weapons)
+        this.organManager.dispose();
+        this.organPhysics?.dispose();
+        this.organPhysics = null;
+        this.organVitality?.dispose();
+        this.organVitality = null;
+        this.visceralPhysics?.setOrganPhysics(null);
+        this.livingAnatomy?.dispose();
+        this.livingAnatomy = null;
+
+        if (prevCharacter) {
+          prevCharacter.dispose();
+        }
+        this.character = null;
+
+        if (prevOrgansRig && !prevOrgansRig.isEmbeddedAnatomy) {
+          for (const m of prevOrgansRig.allOrganMeshes) {
+            if (!m.isDisposed()) m.dispose(false, false);
+          }
+          if (prevOrgansRig.materials) {
+            for (const mat of Object.values(prevOrgansRig.materials)) {
+              mat.dispose(true, true);
+            }
+          }
+          if (!prevOrgansRig.organRoot.isDisposed()) {
+            prevOrgansRig.organRoot.dispose(false, false);
+          }
+        }
+        this.organsRig = null;
+      };
+
+      const nextCharacter = await loadCharacterModel(
+        this.scene,
+        profile,
+        nextCalibration.hiddenMeshesByDefault,
+        this.callbacks.onLoadProgress,
+        disposePreviousCharacter,
+        (stageTh) => {
+          this.debugState.lastHitSummary = `${profile.nameTh}: ${stageTh}`;
+          this.callbacks.onDebugUpdated?.({ ...this.debugState });
+        }
+      );
+      disposePreviousCharacter();
+
+      this.activeCharacterId = charId;
+      this.calibration = nextCalibration;
+      this.character = nextCharacter;
+      this.character.rootNode.parent = this.subjectRig;
+
+      this.organsRig = this.character.embeddedOrgansRig ?? buildFullBodyOrgansRig(this.scene);
+      if (!this.organsRig.isEmbeddedAnatomy) {
+        this.organsRig.organRoot.parent = this.subjectRig;
+      }
+
+      this.ballistics?.setOrgansRig(this.organsRig);
+      this.stabController?.setOrgansRig(this.organsRig);
+      this.slashController?.setOrgansRig(this.organsRig);
+
+      this.livingAnatomy = new LivingAnatomyController(
+        this.scene,
+        this.organsRig,
+        this.subjectRig
+      );
+      this.organVitality = new OrganVitalityController(this.organsRig, {
+        isEmbeddedAnatomy: this.organsRig.isEmbeddedAnatomy === true,
+      });
+      this.organPhysics = new OrganPhysicsController(this.organsRig.organRoot, {
+        worldUnitsPerCm: 0.01,
+        maxDisplacementCm: this.organsRig.isEmbeddedAnatomy ? 0.45 : 1.1,
+        includeAuxiliarySoftOrgans: true,
+        externalVitality: this.organVitality,
+      });
+      this.visceralPhysics?.setOrganPhysics(this.organPhysics);
+      this.visceralPhysics?.setCharacterBounds(this.character.worldBounds);
+
+      this.dismembermentController?.bindCharacter(
+        this.character.meshes,
+        this.character.worldBounds,
+        this.organsRig
+      );
+      this.impactRecoil.reset();
+      this.prevRigPos.copyFrom(this.subjectRig.position);
+      this.prevRigRot.copyFrom(this.subjectRig.rotation);
+      this.bloodSystem?.bindCharacterSkinMeshes(this.character.meshes);
+      this.orificeBleeding?.bindCharacter(
+        this.character.meshes,
+        this.character.worldBounds,
+        charId
+      );
+
+      this.organManager.scanCharacter(
+        this.character.rootNode,
+        this.character.meshes,
+        this.character.ignoredMeshes,
+        this.organsRig.allVisualMeshes ?? this.organsRig.allOrganMeshes,
+        () => this.syncOrganManagerVisibility()
+      );
+
+      this.character.setXRayTheme(this.backgroundPreset);
+      this.setXRayMode(prevXRay.enabled, prevXRay.opacity);
+      this.setSkeletonVisible(prevSkeletonVisible);
+      this.applyCalibration(this.calibration, false);
+      this.weaponModels?.setCharacterHeight(this.character.worldBounds.size.y);
+      this.weaponModels?.ensureIsolation();
+      this.syncGunVisibility();
+      this.callbacks.onXRayChanged?.(prevXRay.enabled, prevXRay.opacity);
+      this.debugState.lastHitSummary = `เปลี่ยนตัวละครสำเร็จ: ${profile.nameTh}`;
+      this.callbacks.onDebugUpdated?.({ ...this.debugState });
+      this.callbacks.onCharacterChanged?.(charId);
+    } catch (err) {
+      this.recordError(
+        `เปลี่ยนตัวละครไม่สำเร็จ (${charId}): ${err instanceof Error ? err.message : String(err)}`
+      );
+      throw err;
+    } finally {
+      this.characterSwitchInFlight = false;
+    }
   }
 
   private triggerFirearmImpactRecoil(report: ShotReport, rayDir: Vector3): void {
@@ -1298,6 +1425,9 @@ export class BallisticsSceneManager {
     let fpsFrames = 0;
 
     this.engine.runRenderLoop(() => {
+      if (this.characterSwitchInFlight) {
+        return;
+      }
       const dt = Math.min(this.engine.getDeltaTime() / 1000, 0.1);
       const physDt = Math.min(dt, 0.05);
       this.elapsedTotalSec += dt;
@@ -1398,6 +1528,7 @@ export class BallisticsSceneManager {
     } else {
       this.camera.detachControl();
     }
+    this.syncGunVisibility();
     this.callbacks.onModeChanged?.(mode);
   }
 
@@ -1444,6 +1575,7 @@ export class BallisticsSceneManager {
     }
 
     this.weaponModels?.setSimulatorMode(mode);
+    this.syncGunVisibility();
     this.callbacks.onSimulatorModeChanged?.(mode);
     this.callbacks.onScrubberChanged?.(this.getScrubberState());
   }
@@ -1472,6 +1604,7 @@ export class BallisticsSceneManager {
   setWeapon(weaponId: WeaponId): void {
     this.activeWeaponId = weaponId;
     this.activeAmmoId = getDefaultAmmoForWeapon(weaponId);
+    this.syncGunVisibility();
   }
 
   getWeaponId(): WeaponId {
@@ -1577,6 +1710,7 @@ export class BallisticsSceneManager {
 
     // Play procedural Web Audio gunshot & 3D weapon recoil/muzzle flash/shell ejection
     this.audio.playShot(weapon, this.firingDistanceMeters);
+    this.syncGunVisibility();
     if (report.primaryHitWorldPos) {
       const hitPos = new Vector3(
         report.primaryHitWorldPos.x,
@@ -1780,6 +1914,7 @@ export class BallisticsSceneManager {
     this.ballistics?.setPlaybackProgress(u01);
     this.syncImpactProgress(u01, false, this.ballistics?.getSlowMoSpeed());
     this.ballistics?.updateScreenPins(this.camera, this.canvas);
+    this.syncGunVisibility();
   }
 
   setPlaybackPlaying(playing: boolean): void {
@@ -1792,6 +1927,7 @@ export class BallisticsSceneManager {
       return;
     }
     this.ballistics?.setPlaybackPlaying(playing);
+    this.syncGunVisibility();
   }
 
   getScrubberState(): ReplayScrubberState {
@@ -1849,6 +1985,7 @@ export class BallisticsSceneManager {
     }
     const ok = this.ballistics?.replayLastShot() ?? false;
     if (ok) {
+      this.syncGunVisibility();
       const latest = this.ballistics?.getLatestReport();
       this.audio.playShot(latest?.weapon ?? this.getEffectiveWeaponSpec(), this.firingDistanceMeters);
       if (latest?.primaryHitWorldPos) {
@@ -1891,6 +2028,7 @@ export class BallisticsSceneManager {
     this.prevRigPos.copyFrom(this.subjectRig.position);
     this.prevRigRot.copyFrom(this.subjectRig.rotation);
     this.weaponModels?.reset();
+    this.syncGunVisibility();
     this.vitals.reset();
     this.timeLapseMinutes = 0;
     this.timeLapsePlaying = false;
@@ -1964,6 +2102,7 @@ export class BallisticsSceneManager {
     this.stabController?.setXRayState(st.enabled, st.opacity);
     this.slashController?.setXRayMode(st.enabled);
     this.traumaRegistry.setXRayVisible(st.enabled);
+    this.organManager.reapplyUserHiddenState();
     this.weaponModels?.ensureIsolation();
     this.callbacks.onXRayChanged?.(st.enabled, st.opacity);
   }
@@ -1987,6 +2126,7 @@ export class BallisticsSceneManager {
 
   setSkeletonVisible(visible: boolean): void {
     this.organsRig?.setSkeletonVisible(visible);
+    this.organManager.reapplyUserHiddenState();
     this.callbacks.onSkeletonChanged?.(visible);
   }
 
@@ -2132,6 +2272,9 @@ export class BallisticsSceneManager {
   dispose(): void {
     this.engine.stopRenderLoop();
     this.traumaRegistry.resetAll();
+    this.organManager.dispose();
+    this.livingAnatomy?.dispose();
+    this.livingAnatomy = null;
     this.organPhysics?.dispose();
     this.organPhysics = null;
     this.organVitality?.dispose();

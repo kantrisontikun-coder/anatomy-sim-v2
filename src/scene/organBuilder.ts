@@ -1020,6 +1020,12 @@ export function buildFullBodyOrgansRig(scene: Scene): BuiltOrgansRig {
   const syncOrganLayerMasks = () => {
     for (const m of allOrganMeshes) {
       if (m.isDisposed()) continue;
+      if (m.metadata?.userHidden === true) {
+        m.layerMask = 0;
+        m.isVisible = false;
+        m.isPickable = false;
+        continue;
+      }
       const isSkel = m.metadata?.isSkeleton === true;
       // Hide from camera rendering while keeping isVisible=true so ballistic/stab/slash raycasting still hits organs
       const showToCamera = xrayVisible && (!isSkel || skeletonVisible);

@@ -216,7 +216,7 @@ class CommittedStabWound {
 export class StabController {
   private readonly scene: Scene;
   private readonly canvas: HTMLCanvasElement;
-  private readonly organsRig: BuiltOrgansRig | null;
+  private organsRig: BuiltOrgansRig | null;
   private readonly subjectRig: TransformNode | null;
   private readonly traumaRegistry: TraumaRegistry | null;
   private readonly bloodSystem: BloodSimulationSystem | null;
@@ -1848,6 +1848,10 @@ export class StabController {
         this.organsRig.setOrganDamageState(s.organId, s.isBoneStopImpact ? 'shockwave' : 'direct');
       }
     }
+  }
+
+  setOrgansRig(rig: BuiltOrgansRig | null): void {
+    this.organsRig = rig;
   }
 
   dispose(): void {

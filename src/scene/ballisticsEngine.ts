@@ -241,7 +241,7 @@ export interface BallisticsEngineHooks {
 
 export class BallisticsEngine {
   private readonly scene: Scene;
-  private readonly organsRig: BuiltOrgansRig;
+  private organsRig: BuiltOrgansRig;
   private readonly glowLayer: GlowLayer;
   private readonly hooks: BallisticsEngineHooks;
   private readonly traumaRegistry: TraumaRegistry | null;
@@ -447,6 +447,10 @@ export class BallisticsEngine {
 
   getSlowMoSpeed(): SlowMoSpeed {
     return this.slowMoSpeed;
+  }
+
+  setOrgansRig(rig: BuiltOrgansRig): void {
+    this.organsRig = rig;
   }
 
   setPinsVisible(visible: boolean): void {

@@ -464,7 +464,7 @@ export class SlashController {
   private readonly scene: Scene;
   private readonly canvas: HTMLCanvasElement;
   private readonly camera: ArcRotateCamera;
-  private readonly organsRig: BuiltOrgansRig | null;
+  private organsRig: BuiltOrgansRig | null;
   private readonly subjectRig: TransformNode | null;
   private readonly getCharacterBounds: () => { min: Vector3; max: Vector3 } | null;
   private readonly callbacks: SlashControllerCallbacks;
@@ -1345,6 +1345,7 @@ export class SlashController {
   getLatestReport(): SlashTraumaReport | null { return this.latestCommitted?.result.report ?? null; }
   hasValidArc(): boolean { return this.resampledArc !== null && this.resampledArc.points.length >= 2; }
   getIsAnimating(): boolean { return this.isAnimating; }
+  setOrgansRig(rig: BuiltOrgansRig | null): void { this.organsRig = rig; }
 
   dispose(): void {
     this.canvas.removeEventListener('pointerdown', this.onPointerDownBound);

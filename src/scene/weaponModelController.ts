@@ -188,6 +188,7 @@ export class WeaponModelController {
   private disposed = false;
 
   private simulatorMode: WeaponSimMode = 'firearm';
+  private gunVisible = false;
   private characterHeightM = REFERENCE_CHAR_HEIGHT_M;
   private pistolNormScale = 1;
   private katanaNormScale = 1;
@@ -655,23 +656,35 @@ export class WeaponModelController {
     this.syncVisibility();
   }
 
-  private syncVisibility(): void {
-    if (this.pistol) {
-      const showPistol = !this.disposed && this.simulatorMode === 'firearm';
-      this.pistol.root.setEnabled(showPistol);
-      this.pistol.animNode.setEnabled(showPistol);
-      this.pistol.pivot.setEnabled(showPistol);
-      this.pistol.gltfRoot.setEnabled(showPistol);
-      for (const m of this.pistol.meshes) {
-        m.setEnabled(showPistol);
-        m.isVisible = showPistol;
-        m.visibility = 1;
-      }
-      if (!showPistol) {
-        this.muzzleFlashRoot.setEnabled(false);
-        this.muzzleLight.intensity = 0;
-      }
+  setGunVisible(visible: boolean): void {
+    const wasVisible = this.gunVisible;
+    this.gunVisible = visible;
+    if (!wasVisible && visible) {
+      this.hasPistolAimDir = false;
     }
+    this.syncPistolVisibility();
+  }
+
+  private syncPistolVisibility(): void {
+    if (!this.pistol) return;
+    const showPistol = !this.disposed && this.simulatorMode === 'firearm' && this.gunVisible;
+    this.pistol.root.setEnabled(showPistol);
+    this.pistol.animNode.setEnabled(showPistol);
+    this.pistol.pivot.setEnabled(showPistol);
+    this.pistol.gltfRoot.setEnabled(showPistol);
+    for (const m of this.pistol.meshes) {
+      m.setEnabled(showPistol);
+      m.isVisible = showPistol;
+      m.visibility = 1;
+    }
+    if (!showPistol) {
+      this.muzzleFlashRoot.setEnabled(false);
+      this.muzzleLight.intensity = 0;
+    }
+  }
+
+  private syncVisibility(): void {
+    this.syncPistolVisibility();
     if (this.katana) {
       const showKatana =
         !this.disposed && (this.simulatorMode === 'stab' || this.simulatorMode === 'slash');
@@ -1121,7 +1134,7 @@ export class WeaponModelController {
   update(camera: Camera, dt: number, fallbackTarget: Vector3): void {
     if (this.disposed) return;
 
-    if (this.simulatorMode === 'firearm' && this.pistol && this.pistolLoaded) {
+    if (this.simulatorMode === 'firearm' && this.gunVisible && this.pistol && this.pistolLoaded) {
       this.computePistolAnchor(camera);
       this.pistol.root.position.copyFrom(this.scratchAnchor);
 

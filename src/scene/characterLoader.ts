@@ -3,17 +3,18 @@ import {
   AnimationGroup,
   Color3,
   DracoCompression,
+  LoadAssetContainerAsync,
   Material,
   Mesh,
   PBRMaterial,
   Scene,
-  SceneLoader,
   Skeleton,
   StandardMaterial,
   TransformNode,
   Vector3,
 } from '@babylonjs/core';
 import '@babylonjs/loaders/glTF';
+import { resolveModelAssetUrl } from '../config/modelsConfig';
 import type {
   BackgroundPreset,
   CharacterProfileConfig,
@@ -28,6 +29,8 @@ export interface LoadedCharacter {
   profile: CharacterProfileConfig;
   rootNode: TransformNode;
   meshes: AbstractMesh[];
+  internalMeshes: readonly AbstractMesh[];
+  ignoredMeshes: readonly AbstractMesh[];
   bodyHitMeshes: AbstractMesh[];
   layers: MeshLayerItem[];
   spineNode: TransformNode | null;
@@ -66,22 +69,25 @@ function classifyMeshLayer(
     (t) => t.id === layerId || t.id.toLowerCase() === matName.toLowerCase()
   );
 
-  const m = matName.toLowerCase().trim();
+  const mRaw = matName.toLowerCase().trim();
+  const m = mRaw.replace(/\.\d+$/, '');
   const idLow = layerId.toLowerCase().trim();
 
   // Surface type classification (skin vs cloth vs hair vs accessory)
-  const isSkin = profile.surfaceTypes.skinMeshes.some(
-    (p) => m === p.toLowerCase() || m.includes(p.toLowerCase())
-  );
-  const isCloth = profile.surfaceTypes.clothMeshes.some(
-    (p) => m === p.toLowerCase() || m.includes(p.toLowerCase())
-  );
+  const isSkin = profile.surfaceTypes.skinMeshes.some((p) => {
+    const pLow = p.toLowerCase();
+    return mRaw === pLow || m === pLow || mRaw.includes(pLow) || m.includes(pLow);
+  });
+  const isCloth = profile.surfaceTypes.clothMeshes.some((p) => {
+    const pLow = p.toLowerCase();
+    return mRaw === pLow || m === pLow || mRaw.includes(pLow) || m.includes(pLow);
+  });
 
   let category: MeshLayerItem['category'] = 'body';
   let surfaceType: SurfaceType = isSkin ? 'skin' : isCloth ? 'cloth' : 'accessory';
   let labelTh = featured?.labelTh ?? `${matName || layerId}`;
 
-  if (m.includes('hair_back') || m === 'hair back' || layerId === 'Object_556') {
+  if (m.includes('hair_back') || m === 'hair back' || m === 'hair back+' || layerId === 'Object_556') {
     category = 'hair';
     surfaceType = 'hair';
     labelTh = featured?.labelTh ?? 'ผมด้านหลัง (Hair Back)';
@@ -101,10 +107,10 @@ function classifyMeshLayer(
     category = 'clothing';
     surfaceType = 'cloth';
     labelTh = featured?.labelTh ?? 'เสื้อคลุมใส (Glass Shirt)';
-  } else if (m === 'cloth') {
+  } else if (m === 'cloth' || m.startsWith('cloth ') || m.startsWith('alpha ')) {
     category = 'clothing';
     surfaceType = 'cloth';
-    labelTh = featured?.labelTh ?? 'ผ้าคลุมหลัง (Cloth)';
+    labelTh = featured?.labelTh ?? `ผ้าคลุม/ชุด (${matName})`;
   } else if (
     m.includes('glass') ||
     m.includes('star') ||
@@ -116,12 +122,19 @@ function classifyMeshLayer(
     m.includes('peal') ||
     m.includes('shell') ||
     m.includes('metal') ||
-    m.includes('sticker')
+    m.includes('sticker') ||
+    m.includes('jade') ||
+    m.includes('rope') ||
+    m.includes('silver') ||
+    m.includes('armring') ||
+    m.includes('zanzi') ||
+    m.includes('ear') ||
+    m.includes('horn')
   ) {
     category = 'clothing';
     surfaceType = isCloth ? 'cloth' : 'accessory';
     labelTh = featured?.labelTh ?? `เครื่องประดับ (${matName})`;
-  } else if (m.includes('up_nail') || m === 'up skin') {
+  } else if (m.includes('up_nail') || m === 'up skin' || m === 'up nail') {
     category = 'body';
     surfaceType = 'skin';
     labelTh = 'ผิวลำตัวส่วนบน & แขน (Upper Skin)';
@@ -129,7 +142,14 @@ function classifyMeshLayer(
     category = 'body';
     surfaceType = 'skin';
     labelTh = 'ผิวช่วงล่าง & ขา (Lower Skin)';
-  } else if (m === 'up' || m === 'up pants' || m === 'up glove' || m === 'up belt') {
+  } else if (
+    m === 'up' ||
+    m === 'up pants' ||
+    m === 'up glove' ||
+    m === 'up belt' ||
+    m === 'up sleeve' ||
+    m === 'up in'
+  ) {
     category = 'body';
     surfaceType = 'cloth';
     labelTh = `ชุดช่วงบน (${matName})`;
@@ -139,7 +159,8 @@ function classifyMeshLayer(
     m === 'down pants' ||
     m === 'down belt' ||
     m === 'down band' ||
-    m === 'down shoe'
+    m === 'down shoe' ||
+    m === 'down sock'
   ) {
     category = 'body';
     surfaceType = 'cloth';
@@ -161,79 +182,254 @@ function classifyMeshLayer(
   return { labelTh, category, surfaceType };
 }
 
-function isIgnoredMesh(nodeName: string, matName: string, ignorePatterns: string[]): boolean {
+function isIgnoredMesh(
+  nodeName: string,
+  matName: string,
+  ignorePatterns: string[],
+  ignoreTextMaterial = false
+): boolean {
+  if (ignoreTextMaterial && matName.trim().toLowerCase() === 'text') {
+    return true;
+  }
   const combined = `${nodeName} ${matName}`.toLowerCase();
   return ignorePatterns.some((pat) => combined.includes(pat.toLowerCase()));
 }
 
-function isInternalOrganMesh(mesh: AbstractMesh, prefix: string): boolean {
-  return mesh.name.startsWith(prefix) || (mesh.parent?.name?.startsWith(prefix) ?? false);
+function isInternalOrganMesh(mesh: AbstractMesh, profile: CharacterProfileConfig): boolean {
+  const prefix = profile.internalOrganPrefix;
+  if (prefix && (mesh.name.startsWith(prefix) || (mesh.parent?.name?.startsWith(prefix) ?? false))) {
+    return true;
+  }
+  const rootName = profile.internalOrganRootName;
+  if (rootName) {
+    let cur = mesh.parent;
+    while (cur) {
+      if (cur.name === rootName) return true;
+      cur = cur.parent;
+    }
+  }
+  return false;
 }
+
+let dracoConfigured = false;
 
 /** Configure Babylon Draco decoder paths cleanly for both compressed and standard glTF/GLB assets */
 export function configureDracoSupport(): void {
+  if (dracoConfigured) return;
+  dracoConfigured = true;
   DracoCompression.Configuration = {
     decoder: {
       wasmUrl: 'https://cdn.babylonjs.com/draco_wasm_wrapper_gltf.js',
       wasmBinaryUrl: 'https://cdn.babylonjs.com/draco_decoder_gltf.wasm',
       fallbackUrl: 'https://cdn.babylonjs.com/draco_decoder_gltf.js',
+      numWorkers: 0,
     },
   };
+}
+
+interface GltfJsonLike {
+  scene?: number;
+  scenes?: Array<{ nodes?: number[] }>;
+  nodes?: Array<{
+    name?: string;
+    mesh?: number;
+    skin?: number;
+    children?: number[];
+  }>;
+  meshes?: Array<{
+    primitives?: Array<{ material?: number }>;
+  }>;
+  materials?: Array<{ name?: string }>;
+  skins?: unknown[];
+  animations?: unknown[];
 }
 
 export async function loadCharacterModel(
   scene: Scene,
   profile: CharacterProfileConfig,
   hiddenMeshesByDefault: string[],
-  onProgress?: (pct: number) => void
+  onProgress?: (pct: number) => void,
+  onBeforeAddToScene?: () => void,
+  onStage?: (stageTh: string) => void
 ): Promise<LoadedCharacter> {
   configureDracoSupport();
 
-  const baseUrl = import.meta.env.BASE_URL.endsWith('/')
-    ? import.meta.env.BASE_URL
-    : `${import.meta.env.BASE_URL}/`;
-  const modelsRootUrl = `${baseUrl}models/`;
-
-  const result = await SceneLoader.ImportMeshAsync(
-    '',
-    modelsRootUrl,
-    profile.modelFile,
-    scene,
-    (evt) => {
-      if (evt.lengthComputable && onProgress) {
-        onProgress(Math.round((evt.loaded / evt.total) * 100));
-      }
-    }
+  const { rootUrl: modelsRootUrl, fileName: modelFileName } = resolveModelAssetUrl(
+    profile.modelPath ?? `./models/${profile.modelFile}`
   );
 
+  const assetUrl = encodeURI(`${modelsRootUrl}${modelFileName}`);
+  onStage?.('กำลังดาวน์โหลดโมเดล 3 มิติ...');
+  onProgress?.(10);
+
+  const response = await fetch(assetUrl);
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status} (${assetUrl})`);
+  }
+  const glbBytes = new Uint8Array(await response.arrayBuffer());
+  onProgress?.(55);
+  onStage?.('กำลังถอดรหัสโครงสร้างและอวัยวะ 3 มิติ...');
+
+  const strippedSkinnedNodeNames = new Set<string>();
+  const spineBone = profile.calibration.spineReferenceBone;
+
+  const container = await LoadAssetContainerAsync(glbBytes, scene, {
+    pluginExtension: '.glb',
+    pluginOptions: {
+      gltf: {
+        onParsed: (loaderData) => {
+          const gltfJson = loaderData.json as GltfJsonLike | undefined;
+          if (!gltfJson || !Array.isArray(gltfJson.nodes)) {
+            onStage?.('กำลังถอดรหัสเมชและพื้นผิว 3 มิติ...');
+            return;
+          }
+
+          const hasNoAnimations =
+            !Array.isArray(gltfJson.animations) || gltfJson.animations.length === 0;
+
+          if (
+            profile.ignoreTextMaterial === true &&
+            Array.isArray(gltfJson.materials) &&
+            Array.isArray(gltfJson.meshes)
+          ) {
+            const textMatIndices = new Set<number>();
+            gltfJson.materials.forEach((m, i) => {
+              if ((m.name || '').trim().toLowerCase() === 'text') {
+                textMatIndices.add(i);
+              }
+            });
+            if (textMatIndices.size > 0) {
+              const allTextMeshIndices = new Set<number>();
+              gltfJson.meshes.forEach((m, i) => {
+                if (
+                  Array.isArray(m.primitives) &&
+                  m.primitives.length > 0 &&
+                  m.primitives.every(
+                    (p) => p.material !== undefined && textMatIndices.has(p.material)
+                  )
+                ) {
+                  allTextMeshIndices.add(i);
+                }
+              });
+              if (allTextMeshIndices.size > 0) {
+                for (const node of gltfJson.nodes) {
+                  if (node.mesh !== undefined && allTextMeshIndices.has(node.mesh)) {
+                    delete node.mesh;
+                  }
+                }
+              }
+            }
+          }
+
+          if (profile.normalize.reparentSkinnedToGltfRoot === true && hasNoAnimations) {
+            for (const node of gltfJson.nodes) {
+              if (node.skin !== undefined) {
+                if (node.mesh !== undefined && node.name) {
+                  strippedSkinnedNodeNames.add(node.name);
+                }
+                delete node.skin;
+              }
+            }
+            delete gltfJson.skins;
+          }
+
+          const hasNoSkins = !Array.isArray(gltfJson.skins) || gltfJson.skins.length === 0;
+          if (
+            (profile.ignoreTextMaterial === true ||
+              profile.normalize.reparentSkinnedToGltfRoot === true) &&
+            hasNoAnimations &&
+            hasNoSkins &&
+            Array.isArray(gltfJson.scenes)
+          ) {
+            const nodes = gltfJson.nodes;
+            const memo = new Map<number, boolean>();
+            const hasKept = (idx: number): boolean => {
+              const cached = memo.get(idx);
+              if (cached !== undefined) return cached;
+              memo.set(idx, false);
+              const n = nodes[idx];
+              if (!n) return false;
+              let keep = n.mesh !== undefined || (Boolean(spineBone) && n.name === spineBone);
+              if (Array.isArray(n.children)) {
+                const keptChildren: number[] = [];
+                for (const c of n.children) {
+                  if (hasKept(c)) keptChildren.push(c);
+                }
+                n.children = keptChildren;
+                if (keptChildren.length > 0) keep = true;
+              }
+              memo.set(idx, keep);
+              return keep;
+            };
+            const activeScene = gltfJson.scenes[gltfJson.scene ?? 0];
+            if (activeScene && Array.isArray(activeScene.nodes)) {
+              activeScene.nodes = activeScene.nodes.filter((r) => hasKept(r));
+            }
+          }
+
+          onStage?.('กำลังถอดรหัสเมชและพื้นผิว 3 มิติ...');
+        },
+      },
+    },
+  });
+
+  onProgress?.(90);
+  onStage?.('กำลังจัดวางและปรับขนาดโมเดล...');
+  onBeforeAddToScene?.();
+  container.addAllToScene();
+
   const rootNode = new TransformNode(`character_root_${profile.id}`, scene);
-  const gltfRoot = result.meshes[0];
+  const gltfRoot = container.meshes[0];
   if (gltfRoot) {
     gltfRoot.parent = rootNode;
   }
 
-  const importedSkeletons: Skeleton[] = [...result.skeletons];
-  for (const sk of importedSkeletons) {
-    sk.prepare();
+  const importedSkeletons: Skeleton[] = [...container.skeletons];
+  const isStaticRig = container.animationGroups.length === 0;
+  if (isStaticRig && profile.normalize.bakeStaticSkeleton && importedSkeletons.length > 0) {
+    for (const sk of importedSkeletons) {
+      sk.prepare();
+    }
+    scene.render();
   }
-  scene.render();
 
-  const allRenderMeshes = result.meshes.filter(
+  const allRenderMeshes = container.meshes.filter(
     (m) => m.getTotalVertices() > 0 && m.name !== '__root__'
   );
 
-  // Bake static rigs on CPU only when profile explicitly requests it (e.g., Z-up static rigged GLBs)
-  const isStaticRig = result.animationGroups.length === 0;
+  // Bake static rigs on CPU or reparent identity-skinned meshes to gltfRoot when configured
   if (isStaticRig) {
     for (const abstractMesh of allRenderMeshes) {
-      if (abstractMesh instanceof Mesh && abstractMesh.skeleton) {
+      const wasStrippedSkinned =
+        profile.normalize.reparentSkinnedToGltfRoot === true &&
+        (strippedSkinnedNodeNames.has(abstractMesh.name) ||
+          (abstractMesh.parent !== null && strippedSkinnedNodeNames.has(abstractMesh.parent.name)));
+      if (abstractMesh instanceof Mesh && (abstractMesh.skeleton || wasStrippedSkinned)) {
         abstractMesh.computeWorldMatrix(true);
-        if (profile.normalize.bakeStaticSkeleton) {
+        if (profile.normalize.bakeStaticSkeleton && abstractMesh.skeleton) {
           abstractMesh.applySkeleton(abstractMesh.skeleton);
+          abstractMesh.skeleton = null;
+          abstractMesh.refreshBoundingInfo(false, false);
+        } else if (profile.normalize.reparentSkinnedToGltfRoot && gltfRoot) {
+          abstractMesh.skeleton = null;
+          abstractMesh.parent = gltfRoot;
+          abstractMesh.position.set(0, 0, 0);
+          abstractMesh.rotationQuaternion = null;
+          abstractMesh.rotation.set(0, 0, 0);
+          abstractMesh.scaling.set(1, 1, 1);
+          abstractMesh.computeWorldMatrix(true);
+          abstractMesh.refreshBoundingInfo(false, false);
+        } else {
+          abstractMesh.skeleton = null;
+          abstractMesh.refreshBoundingInfo(false, false);
         }
-        abstractMesh.skeleton = null;
-        abstractMesh.refreshBoundingInfo(false, false);
       }
+    }
+    if (importedSkeletons.length > 0) {
+      for (const sk of importedSkeletons) {
+        sk.dispose();
+      }
+      importedSkeletons.length = 0;
     }
   }
 
@@ -241,15 +437,15 @@ export async function loadCharacterModel(
   const outerMeshes: AbstractMesh[] = [];
   const internalMeshes: AbstractMesh[] = [];
   const ignoredMeshes: AbstractMesh[] = [];
-  const organPrefix = profile.internalOrganPrefix ?? 'Organ_';
 
   for (const mesh of allRenderMeshes) {
     const matName = mesh.material?.name || '';
-    if (isIgnoredMesh(mesh.name, matName, profile.ignoreMeshes)) {
+    if (isIgnoredMesh(mesh.name, matName, profile.ignoreMeshes, profile.ignoreTextMaterial === true)) {
       mesh.isVisible = false;
       mesh.isPickable = false;
+      mesh.layerMask = 0;
       ignoredMeshes.push(mesh);
-    } else if (profile.hasEmbeddedOrgans && isInternalOrganMesh(mesh, organPrefix)) {
+    } else if (profile.hasEmbeddedOrgans && isInternalOrganMesh(mesh, profile)) {
       internalMeshes.push(mesh);
     } else {
       outerMeshes.push(mesh);
@@ -285,14 +481,16 @@ export async function loadCharacterModel(
   }
 
   const rawHeight = Number.isFinite(rawMinY) && rawMaxY - rawMinY > 0.1 ? rawMaxY - rawMinY : 1.62;
-  const uniformScale = profile.normalize.targetHeight / rawHeight;
+  const modelScaleMult = profile.modelScale ?? 1;
+  const modelYOffset = profile.modelYOffset ?? 0;
+  const uniformScale = (profile.normalize.targetHeight / rawHeight) * modelScaleMult;
 
   if (Math.abs(uniformScale - 1) > 0.005) {
     rootNode.scaling.set(uniformScale, uniformScale, uniformScale);
   }
   rootNode.computeWorldMatrix(true);
 
-  // Re-measure post-scale bounds to ground feet strictly at y = 0
+  // Re-measure post-scale bounds to ground feet strictly at y = 0 (+ yOffset)
   let minX = Infinity;
   let minY = Infinity;
   let minZ = Infinity;
@@ -314,14 +512,14 @@ export async function loadCharacterModel(
 
   if (!Number.isFinite(minY)) {
     minY = 0;
-    maxY = profile.normalize.targetHeight;
+    maxY = profile.normalize.targetHeight * modelScaleMult;
     minX = -0.55;
     maxX = 0.55;
     minZ = -0.18;
     maxZ = 0.14;
   }
 
-  rootNode.position.y = -minY;
+  rootNode.position.y = -minY + modelYOffset;
   rootNode.computeWorldMatrix(true);
 
   const originalInternalMats = new Set<Material>();
@@ -346,8 +544,8 @@ export async function loadCharacterModel(
   }
 
   const worldBounds = {
-    min: new Vector3(minX, 0, minZ),
-    max: new Vector3(maxX, maxY - minY, maxZ),
+    min: new Vector3(minX, modelYOffset, minZ),
+    max: new Vector3(maxX, maxY - minY + modelYOffset, maxZ),
     size: new Vector3(maxX - minX, maxY - minY, maxZ - minZ),
   };
 
@@ -355,8 +553,8 @@ export async function loadCharacterModel(
   let spineNode: TransformNode | null = null;
   if (profile.calibration.spineReferenceBone) {
     spineNode =
-      result.transformNodes.find((n) => n.name === profile.calibration.spineReferenceBone) ||
-      result.transformNodes.find((n) => /spine|上半身/i.test(n.name)) ||
+      container.transformNodes.find((n) => n.name === profile.calibration.spineReferenceBone) ||
+      container.transformNodes.find((n) => /spine|上半身/i.test(n.name)) ||
       null;
   }
 
@@ -462,7 +660,7 @@ export async function loadCharacterModel(
   let xrayOpacity = 0.28;
 
   const isLegacyOuterAccessory = (mesh: AbstractMesh): boolean => {
-    const matName = (originalMaterials.get(mesh)?.name || '').toLowerCase();
+    const matName = (originalMaterials.get(mesh)?.name || '').toLowerCase().replace(/\.\d+$/, '');
     return (
       matName.includes('hair') ||
       matName.includes('sleeve') ||
@@ -493,6 +691,13 @@ export async function loadCharacterModel(
   };
 
   const applyOuterMeshXRayState = (mesh: AbstractMesh) => {
+    if (mesh.metadata?.userHidden === true) {
+      mesh.isVisible = false;
+      mesh.isPickable = false;
+      mesh.layerMask = 0;
+      return;
+    }
+
     if (!profile.hasEmbeddedOrgans) {
       if (xrayEnabled) {
         mesh.material = isLegacyOuterAccessory(mesh) ? xrayHairMat : xrayMat;
@@ -586,7 +791,7 @@ export async function loadCharacterModel(
   };
 
   const setAnimationPaused = (paused: boolean) => {
-    for (const ag of result.animationGroups) {
+    for (const ag of container.animationGroups) {
       if (paused) ag.pause();
       else ag.play(true);
     }
@@ -609,40 +814,63 @@ export async function loadCharacterModel(
 
   const dispose = () => {
     setSkinPallor(0);
-    for (const ag of result.animationGroups) {
+    for (const ag of container.animationGroups) {
       ag.dispose();
     }
     for (const sk of importedSkeletons) {
       sk.dispose();
     }
     embeddedOrgansRig?.dispose?.();
-    for (const mesh of [...outerMeshes, ...internalMeshes, ...ignoredMeshes]) {
+    const allOwnedMeshes = new Set<AbstractMesh>([
+      ...container.meshes,
+      ...outerMeshes,
+      ...internalMeshes,
+      ...ignoredMeshes,
+    ]);
+    for (const mesh of allOwnedMeshes) {
       if (!mesh.isDisposed()) {
         mesh.dispose(false, false);
       }
     }
-    for (const mat of uniqueOriginalMats) {
+    const allOwnedMats = new Set<Material>([
+      ...uniqueOriginalMats,
+      ...originalInternalMats,
+      ...container.materials,
+    ]);
+    for (const mat of allOwnedMats) {
       mat.dispose(true, true);
     }
-    for (const mat of originalInternalMats) {
-      mat.dispose(true, false);
+    for (const tex of container.textures) {
+      if (scene.textures.includes(tex)) {
+        tex.dispose();
+      }
+    }
+    for (const tn of container.transformNodes) {
+      if (!tn.isDisposed()) {
+        tn.dispose(false, false);
+      }
     }
     xrayMat?.dispose(true, true);
     xrayHairMat?.dispose(true, true);
-    rootNode.dispose(false, false);
+    if (!rootNode.isDisposed()) {
+      rootNode.dispose(false, false);
+    }
   };
 
   setXRayMode(false, 0.28);
+  onProgress?.(100);
 
   return {
     profile,
     rootNode,
     meshes: outerMeshes,
+    internalMeshes,
+    ignoredMeshes,
     bodyHitMeshes,
     layers,
     spineNode,
     embeddedOrgansRig,
-    animationGroups: result.animationGroups,
+    animationGroups: container.animationGroups,
     worldBounds,
     setXRayMode,
     setXRayTheme,

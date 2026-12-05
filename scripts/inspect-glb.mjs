@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Inspects public/models/character.glb via direct GLB binary/JSON chunk parsing,
+ * Inspects public/models/Chisa_Anatomy_v01.glb (or a CLI-provided GLB) via direct GLB binary/JSON chunk parsing,
  * including full Linear Blend Skinning (JOINTS_0 + WEIGHTS_0 + IBM) so skinned
  * character meshes are measured in their true posed world space (not bind-local Z-up space).
  *
@@ -12,7 +12,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const GLB_PATH = path.resolve('public/models/character.glb');
+const GLB_REL_PATH = process.argv[2] || 'public/models/Chisa_Anatomy_v01.glb';
+const GLB_PATH = path.resolve(GLB_REL_PATH);
 const OUT_INSPECTION = path.resolve('docs/model-inspection.json');
 const OUT_CALIBRATION = path.resolve('src/config/calibration.json');
 
@@ -507,7 +508,7 @@ function main() {
 
   const inspection = {
     inspectedAt: new Date().toISOString(),
-    file: 'public/models/character.glb',
+    file: GLB_REL_PATH,
     fileSizeBytes: totalLength,
     glbVersion: version,
     generator: gltf.asset?.generator || 'unknown',
