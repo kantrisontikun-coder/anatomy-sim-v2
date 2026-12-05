@@ -29,13 +29,20 @@
   `BallisticsSceneManager.setXRayMode` via `computeOuterShellAlpha`). FIFO cap 28 / 14 smooth. Rewind before the
   event clears its stains; reset/bindCharacter clear all; dispose frees mats/texture/base meshes.
 
+## Stab Garment-Shell Entry (clothed models)
+- `StabController.pickGarmentShellEntry`: if the aim ray hits organs/bones BEFORE any flesh, the body there is only a
+  garment shell (Qingxiao chest `UNKNOWN_Up`); entry = innermost character shell mesh within 6 cm in front of the
+  anatomy. Before: entry fell on the BACK skin (no organs, hidden blood). Verified X-Ray OFF (headless):
+  Qingxiao entry `UNKNOWN_Up` -> lungs+ribcage, exit back skin, 3 decal layers, mouth stains visible;
+  Zhezhi entry `char_zhezhi_12` (mixed) -> liver+lungs, entry/exit decals, trickle on dress, mouth stains.
+
 ## Stab Decal Layers
 - `src/scene/stabDecalLayers.ts` owns stab bruise (skin only) + soaked cloth stains (clothing crossed by stab line).
 - All stab decal visuals = f(t) via `CommittedStabWound.applyDecalTimeline` (live + replay) x X-Ray shell alpha.
 - zOffset: bruise -2 < wound slit -4 < blood stain/trail/mouth stains -6. Never scale CreateDecal meshes.
 
 ## Recently Modified Files
-- `src/scene/stabHemodynamics.ts` (new), `src/scene/bloodSystem.ts`, `src/scene/stabController.ts`
+- `src/scene/stabHemodynamics.ts` (new), `src/scene/bloodSystem.ts`, `src/scene/stabController.ts` (+ shell entry)
 - `src/orificeBleedingEngine.ts`, `src/scene/BallisticsSceneManager.ts` (hitOrganIds to blood, X-Ray -> mouth stains)
 
 ## Protected & Do-Not-Break Rules
@@ -54,6 +61,7 @@
 - Draco decoder loads from `cdn.babylonjs.com` (headless tests must route it to `node_modules/@babylonjs/core/assets/Draco`).
 
 ## Immediate Next Step
+- Device check on Qingxiao/Zhezhi with X-Ray OFF: stab chest through the dress -> dress soaks, mouth blood.
 - Device check: stab chest (lung/heart) -> scrub t: no spray at contact, slow drops mid, release on withdraw;
   mouth drops leave small glossy stains on sternum/clothing; X-Ray slider fades them; rewind removes them.
 - Stab abdomen (liver only) -> confirm NO mouth bleeding; stab stomach -> venous hematemesis.

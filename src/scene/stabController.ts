@@ -6,6 +6,7 @@ import {
   MeshBuilder,
   Observer,
   PickingInfo,
+  type Ray,
   Quaternion,
   Scene,
   StandardMaterial,
@@ -1021,7 +1022,14 @@ export class StabController {
       )
       .sort((a, b) => a.distance - b.distance);
 
-    const pickInfo = sortedSkinHits[0];
+    let pickInfo: PickingInfo | undefined = sortedSkinHits[0];
+    // Garment-shell fallback: some body regions are modelled ONLY as an outer garment/body shell (e.g. Qingxiao
+    // chest `UNKNOWN_Up`, no skin underneath). If internal anatomy is hit before any flesh, the first flesh hit is
+    // the far (back) wall: enter through the innermost outer shell in front of the organs instead.
+    const shellHit = this.callbacks.withRestPose
+      ? this.callbacks.withRestPose(() => this.pickGarmentShellEntry(pickRay, pickInfo))
+      : this.pickGarmentShellEntry(pickRay, pickInfo);
+    if (shellHit) pickInfo = shellHit;
     if (!pickInfo || !pickInfo.pickedMesh || !isFiniteVector3(pickInfo.pickedPoint)) {
       return false;
     }
@@ -1051,6 +1059,55 @@ export class StabController {
     this.rebuildGhostPreview();
     this.callbacks.onAimChanged?.(true);
     return true;
+  }
+
+  /**
+   * Returns the innermost outer shell (clothing / mixed / flesh character mesh, no hair) hit in front of the
+   * first internal-anatomy hit, ONLY when that anatomy lies in front of the first flesh hit; otherwise null.
+   */
+  private pickGarmentShellEntry(pickRay: Ray, firstFlesh: PickingInfo | undefined): PickingInfo | null {
+    const organSet = new Set<AbstractMesh>();
+    if (this.organsRig) {
+      for (const list of Object.values(this.organsRig.organMeshes)) {
+        for (const m of list) if (m && !m.isDisposed()) organSet.add(m);
+      }
+    }
+    const isAnatomy = (m: AbstractMesh): boolean => {
+      if (!m.isEnabled() || m.getTotalVertices() <= 0) return false;
+      if (organSet.has(m)) return true;
+      const meta = (m.metadata ?? {}) as { isOrgan?: boolean; isSkeleton?: boolean; organId?: string };
+      return Boolean(meta.isOrgan || meta.isSkeleton || meta.organId);
+    };
+    let firstAnatomyDist = Infinity;
+    for (const h of this.scene.multiPickWithRay(pickRay, isAnatomy) ?? []) {
+      if (h.hit && Number.isFinite(h.distance) && h.distance > 0) firstAnatomyDist = Math.min(firstAnatomyDist, h.distance);
+    }
+    if (!Number.isFinite(firstAnatomyDist)) return null;
+    if (firstFlesh && firstFlesh.distance <= firstAnatomyDist) return null;
+
+    const isShell = (m: AbstractMesh): boolean => {
+      if (!m.isEnabled() || !m.isVisible || m.getTotalVertices() <= 0) return false;
+      const meta = (m.metadata ?? {}) as {
+        isCharacterMesh?: boolean;
+        meshClass?: string;
+        category?: string;
+        userHidden?: boolean;
+        isBloodVisual?: boolean;
+        isWoundDecal?: boolean;
+      };
+      if (!meta.isCharacterMesh || meta.userHidden || meta.isBloodVisual || meta.isWoundDecal) return false;
+      if (meta.category === 'hair' || /hair|eye/i.test(m.name)) return false;
+      return meta.meshClass === 'clothing' || meta.meshClass === 'mixed' || meta.meshClass === 'flesh';
+    };
+    let best: PickingInfo | null = null;
+    for (const h of this.scene.multiPickWithRay(pickRay, isShell) ?? []) {
+      if (!h.hit || !h.pickedMesh || !isFiniteVector3(h.pickedPoint) || !(h.distance > 0)) continue;
+      if (h.distance >= firstAnatomyDist) continue;
+      // Shell must hug the body (<= 6 cm outside the anatomy): skips floating sleeves/ribbons/accessories
+      if (firstAnatomyDist - h.distance > 0.06) continue;
+      if (!best || h.distance > best.distance) best = h;
+    }
+    return best;
   }
 
   private rebuildGhostPreview(): void {
