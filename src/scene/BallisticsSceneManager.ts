@@ -406,6 +406,8 @@ export class BallisticsSceneManager {
       },
     });
 
+    this.killCam.onStateChanged(() => this.syncGunVisibility());
+
     window.addEventListener('resize', () => {
       this.engine.resize();
     });
@@ -1208,9 +1210,13 @@ export class BallisticsSceneManager {
     if (!this.weaponModels) return;
     const isGunWeapon = this.simulatorMode === 'firearm';
     const isAimMode = this.interactionMode === 'aim';
-    const isFiringTimelinePlaying =
-      isGunWeapon && (this.ballistics?.getScrubberState().playing ?? false);
-    this.weaponModels.setGunVisible(isGunWeapon && (isAimMode || isFiringTimelinePlaying));
+    // The 3D gun is only for live aiming: hide it while a replay plays, is scrubbed
+    // mid-shot, or Kill-Cam is active (only bullet/trajectory/wounds/blood remain).
+    const scrub = isGunWeapon ? this.ballistics?.getScrubberState() : undefined;
+    const replayActive =
+      !!scrub && scrub.hasShot && (scrub.playing || (scrub.progress > 0 && scrub.progress < 1));
+    const killCamActive = this.killCam?.isEnabled() ?? false;
+    this.weaponModels.setGunVisible(isGunWeapon && isAimMode && !replayActive && !killCamActive);
   }
 
   getCharacterId(): CharacterId {
