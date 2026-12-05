@@ -18,9 +18,11 @@ import { resolveModelAssetUrl } from '../config/modelsConfig';
 import type {
   BackgroundPreset,
   CharacterProfileConfig,
+  MeshClass,
   MeshLayerItem,
   SurfaceType,
 } from '../types';
+import { classifyOuterMesh, isAnatomyOrganMesh, prepareMixedMeshTexels } from './meshClassifier';
 import { buildEmbeddedOrgansRig } from './embeddedOrganMapper';
 import { applyXRayTheme, createXRayHologramMaterial, updateXRayOpacity } from './materials';
 import type { BuiltOrgansRig } from './organBuilder';
@@ -193,22 +195,6 @@ function isIgnoredMesh(
   }
   const combined = `${nodeName} ${matName}`.toLowerCase();
   return ignorePatterns.some((pat) => combined.includes(pat.toLowerCase()));
-}
-
-function isInternalOrganMesh(mesh: AbstractMesh, profile: CharacterProfileConfig): boolean {
-  const prefix = profile.internalOrganPrefix;
-  if (prefix && (mesh.name.startsWith(prefix) || (mesh.parent?.name?.startsWith(prefix) ?? false))) {
-    return true;
-  }
-  const rootName = profile.internalOrganRootName;
-  if (rootName) {
-    let cur = mesh.parent;
-    while (cur) {
-      if (cur.name === rootName) return true;
-      cur = cur.parent;
-    }
-  }
-  return false;
 }
 
 let dracoConfigured = false;
@@ -445,11 +431,17 @@ export async function loadCharacterModel(
       mesh.isPickable = false;
       mesh.layerMask = 0;
       ignoredMeshes.push(mesh);
-    } else if (profile.hasEmbeddedOrgans && isInternalOrganMesh(mesh, profile)) {
+    } else if (isAnatomyOrganMesh(mesh, profile)) {
       internalMeshes.push(mesh);
     } else {
       outerMeshes.push(mesh);
     }
+  }
+
+  // Real 3D anatomy present → never build procedural organs, X-Ray fades only the outer shell
+  const hasEmbeddedOrgans = internalMeshes.length > 0;
+  if (profile.hasEmbeddedOrgans && !hasEmbeddedOrgans) {
+    console.warn(`[characterLoader] ${profile.id}: no 3D organ meshes detected, using procedural organs`);
   }
 
   // Apply facing rotation first if specified
@@ -530,7 +522,7 @@ export async function loadCharacterModel(
   }
 
   const embeddedOrgansRig =
-    profile.hasEmbeddedOrgans && internalMeshes.length > 0
+    hasEmbeddedOrgans
       ? buildEmbeddedOrgansRig(scene, gltfRoot ?? rootNode, internalMeshes)
       : undefined;
 
@@ -564,10 +556,10 @@ export async function loadCharacterModel(
   const origMatStates = new Map<Material, OriginalOuterMatState>();
   const baseSkinAlbedos = new Map<Material, Color3>();
 
-  const xrayMat = profile.hasEmbeddedOrgans
+  const xrayMat = hasEmbeddedOrgans
     ? null
     : createXRayHologramMaterial(`mat_xray_${profile.id}`, scene, 0.28);
-  const xrayHairMat = profile.hasEmbeddedOrgans
+  const xrayHairMat = hasEmbeddedOrgans
     ? null
     : createXRayHologramMaterial(`mat_xray_hair_${profile.id}`, scene, 0.14);
 
@@ -575,6 +567,7 @@ export async function loadCharacterModel(
   const meshesByLayerId = new Map<string, AbstractMesh[]>();
   const bodyHitMeshes: AbstractMesh[] = [];
   const skinMaterials = new Set<Material>();
+  const meshClassCounts: Record<MeshClass, number> = { clothing: 0, flesh: 0, organ: internalMeshes.length, mixed: 0 };
 
   outerMeshes.forEach((mesh, idx) => {
     const mat = mesh.material;
@@ -608,7 +601,16 @@ export async function loadCharacterModel(
           ? matName
           : mesh.name || `mesh_${idx}`;
 
-    const { labelTh, category, surfaceType } = classifyMeshLayer(layerId, matName, profile);
+    const classified = classifyMeshLayer(layerId, matName, profile);
+    const { labelTh, category } = classified;
+    const meshClass = classifyOuterMesh(mesh, profile, category, classified.surfaceType);
+    let surfaceType = classified.surfaceType;
+    if (meshClass === 'flesh' && surfaceType !== 'skin' && category !== 'hair') surfaceType = 'skin';
+    if (meshClass === 'clothing' && surfaceType === 'skin') surfaceType = 'cloth';
+    meshClassCounts[meshClass] += 1;
+    if (meshClass === 'mixed') {
+      void prepareMixedMeshTexels(mesh);
+    }
     const shouldHide =
       hiddenMeshesByDefault.includes(layerId) ||
       hiddenMeshesByDefault.includes(mesh.name) ||
@@ -624,8 +626,9 @@ export async function loadCharacterModel(
       }
     }
 
-    // Core anatomical body/head meshes are pickable for bullet/stab/slash entry & exit raycasting
-    const isCharacterBody = category === 'body' || category === 'face';
+    // Only FLESH (and mixed skin/garment atlases, resolved per hit) is pickable for bullet/stab/slash
+    // entry & exit raycasting; clothing/hair/accessories are passed through to flesh/organs behind.
+    const isCharacterBody = meshClass === 'flesh' || meshClass === 'mixed';
     mesh.isPickable = isCharacterBody;
     mesh.metadata = {
       isCharacterMesh: true,
@@ -633,6 +636,7 @@ export async function loadCharacterModel(
       layerId,
       category,
       surfaceType,
+      meshClass,
       materialName: matName,
     };
 
@@ -698,7 +702,7 @@ export async function loadCharacterModel(
       return;
     }
 
-    if (!profile.hasEmbeddedOrgans) {
+    if (!hasEmbeddedOrgans) {
       if (xrayEnabled) {
         mesh.material = isLegacyOuterAccessory(mesh) ? xrayHairMat : xrayMat;
       } else {
@@ -856,6 +860,8 @@ export async function loadCharacterModel(
       rootNode.dispose(false, false);
     }
   };
+
+  console.info(`[characterLoader] ${profile.id} mesh classes`, meshClassCounts);
 
   setXRayMode(false, 0.28);
   onProgress?.(100);

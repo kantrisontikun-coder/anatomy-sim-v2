@@ -59,7 +59,7 @@ export const CHARACTER_PROFILES: Record<CharacterId, CharacterProfileConfig> = {
     modelYOffset: qingxiaoMeta.yOffset,
     storageKey: 'ballistics_cal_qingxiao',
     hasEmbeddedOrgans: true,
-    internalOrganRootName: 'Empty',
+    // Organs/bones auto-detected by `ORG_` / `BONE_` prefixes (see scene/meshClassifier.ts)
     ignoreTextMaterial: true,
     normalize: {
       targetHeight: 1.623,
@@ -114,6 +114,21 @@ CHARACTER_PROFILES.zhezhi = {
   modelScale: zhezhiMeta.scale,
   modelYOffset: zhezhiMeta.yOffset,
   storageKey: 'ballistics_cal_zhezhi',
+  // Zhezhi outer meshes carry no semantic names; classes verified from their textures.
+  meshClassOverrides: {
+    char_zhezhi_01: 'clothing', // front hair
+    char_zhezhi_02: 'mixed', // legs/stockings + props atlas
+    char_zhezhi_03: 'flesh', // eyes
+    char_zhezhi_04: 'flesh', // face/head skin
+    char_zhezhi_05: 'clothing', // back hair
+    char_zhezhi_06: 'clothing', // sparkle accessory
+    char_zhezhi_07: 'mixed', // torso/arms skin + dress atlas
+    char_zhezhi_08: 'clothing', // thin accessory strip
+    char_zhezhi_09: 'clothing', // untextured accessory
+    char_zhezhi_10: 'mixed',
+    char_zhezhi_11: 'mixed',
+    char_zhezhi_12: 'mixed',
+  },
 };
 
 export const CHARACTER_LIST: CharacterProfileConfig[] = MODELS_CONFIG.map(

@@ -54,6 +54,15 @@ export type CharacterId = 'chisa' | 'qingxiao' | 'zhezhi';
 
 export type SurfaceType = 'skin' | 'cloth' | 'hair' | 'accessory';
 
+/**
+ * Hit-detection class of every character mesh:
+ * - `clothing`: garments, hair, accessories (never bleeds, rays pass through)
+ * - `flesh`: skin/body/face (wounds & blood)
+ * - `organ`: real 3D bones & internal organs
+ * - `mixed`: single mesh baking skin + garment into one texture atlas; resolved per hit by texel colour
+ */
+export type MeshClass = 'clothing' | 'flesh' | 'organ' | 'mixed';
+
 export type CameraPreset = 'front' | 'right' | 'back' | 'iso';
 
 export type BackgroundPreset = 'dark' | 'neutral' | 'light';
@@ -127,6 +136,8 @@ export interface CharacterProfileConfig {
   internalOrganPrefix?: string;
   /** Ancestor node name containing internal organ meshes (e.g. 'Empty') */
   internalOrganRootName?: string;
+  /** Explicit mesh class per mesh/node name (for GLBs with meaningless names, e.g. `char_zhezhi_07`) */
+  meshClassOverrides?: Record<string, MeshClass>;
   calibration: CalibrationConfig;
 }
 
