@@ -38,3 +38,6 @@
 
 ## Immediate Next Step
 - User review of weapon visuals on mobile; re-export GLBs if exact sizes/BladeBase are desired.
+
+## Latest (agent/fix-xray-glow-zhezhi)
+- GlowLayer disabled (bullet glow gone); organ emissive zeroed on load. Zhezhi mesh names reuse Qingxiao config (untested in-browser).

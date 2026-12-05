@@ -1,4 +1,4 @@
-export type ModelId = 'chisa' | 'qingxiao';
+export type ModelId = 'chisa' | 'qingxiao' | 'zhezhi';
 
 export interface ModelMetadata {
   readonly id: ModelId;
@@ -18,8 +18,15 @@ export const MODELS_CONFIG: readonly ModelMetadata[] = [
   },
   {
     id: 'qingxiao',
-    name: 'Qingxiao (อวัยวะครบ + Omentum)',
-    path: './models/Qingxiao_anatomyV1มี_omentum.glb',
+    name: 'Qingxiao (อวัยวะครบ V2)',
+    path: './models/Qingxiao_anatomy_v02.glb',
+    scale: 1,
+    yOffset: 0,
+  },
+  {
+    id: 'zhezhi',
+    name: 'Zhezhi (กายวิภาค V1)',
+    path: './models/Zhezhi_anatomyV1.glb',
     scale: 1,
     yOffset: 0,
   },
