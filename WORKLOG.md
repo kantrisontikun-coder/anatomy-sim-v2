@@ -1,6 +1,15 @@
 # Agent Worklog
 > Newest entries at the top. Each entry mirrors its corresponding Pull Request.
 
+## 2026-12-05 | feat: stab blade wet blood coat (f(t)) + cloth capillary wicking & withdrawal surge
+- New `bladeBloodCoatPlugin.ts`: world-space PBR material plugin on the melee GLB (knife/katana, no UVs). Coat length =
+  max penetration up to t (clamped short of the guard), streaked organic front, wet dielectric (rough 0.06-0.12).
+- `stabController.ts`/`weaponModelController.ts`: `StabKatanaPose.bloodCoatDepthWorld/Intensity` (replay analytic,
+  live running max); slash/idle poses clear the coat.
+- `stabDecalLayers.ts`: cloth stain = gravity-aligned canvas wicking map (radial lobes + down streams + lower splatter),
+  redrawn from `computeStabClothSoakFrac(t)`; accelerated soak after withdrawal; severity from hit organs/vessels.
+- `stabHemodynamics.ts`: stronger Phase 3 release, downward gush, splatter fan, more post-release drops.
+
 ## 2026-12-05 | fix: gun garment-shell entry/exit, dress cloth soak + drips, exit blood mist & bullet-tip smear
 - `ballisticsEngine.ts`: `pickGarmentShellEntry` mirrors the stab rule (anatomy hit before flesh -> enter through the
   innermost outer shell <= 6 cm in front of it); `findBodyExit` falls back to the farthest outer shell (dress back).

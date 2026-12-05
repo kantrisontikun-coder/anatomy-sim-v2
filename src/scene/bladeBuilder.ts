@@ -71,7 +71,7 @@ function tagNonPickable(mesh: AbstractMesh, isWoundDecal = false): void {
  * so the projected decal's local +X (+U texture axis, long axis of the wound slit) aligns
  * with `cuttingEdgeTangent` (`dot === +1.0` for all normals and roll angles).
  */
-function computeDecalAngleForSlit(surfaceNormal: Vector3, cuttingEdgeTangent: Vector3): number {
+export function computeDecalAngleForSlit(surfaceNormal: Vector3, cuttingEdgeTangent: Vector3): number {
   const yaw = -Math.atan2(surfaceNormal.z, surfaceNormal.x) - Math.PI / 2;
   const len = Math.sqrt(surfaceNormal.x * surfaceNormal.x + surfaceNormal.z * surfaceNormal.z);
   const pitch = Math.atan2(surfaceNormal.y, len);
