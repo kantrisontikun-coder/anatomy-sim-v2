@@ -1,6 +1,6 @@
 # Handoff State
 - **Last Updated:** 2026-12-05
-- **Base Commit:** `80c26ba` (origin/main)
+- **Base Commit:** `8f630eb` (origin/main)
 - **Build Status:** Passing (`npx tsc --noEmit` + `npm run build`; Vite warns about >3 MB chunk)
 - **Live URL:** `https://kantrisontikun-coder.github.io/anatomy-sim-v2/` (inferred from Pages workflow)
 
@@ -48,6 +48,11 @@
   Qingxiao entry `UNKNOWN_Up` -> lungs+ribcage, exit back skin, 3 decal layers, mouth stains visible;
   Zhezhi entry `char_zhezhi_12` (mixed) -> liver+lungs, entry/exit decals, trickle on dress, mouth stains.
 
+## Gun Garment Shell + Dress Blood (ballisticsEngine.ts)
+- `BallisticsEngine.pickGarmentShellEntry` = stab rule; exit falls back to the farthest outer shell (<= 42 cm).
+- Cloth soak decals (core/halo, alphaIndex 230/232, no depth write, disc fallback) + outer drips, f(u); exit mist cone,
+  droplets and bullet-tip smear from u >= 0.85 (severity-scaled, hash-seeded). Not yet device-verified (no browser run).
+
 ## Stab Decal Layers
 - `src/scene/stabDecalLayers.ts` owns stab bruise (skin only) + soaked cloth stains (clothing crossed by stab line).
 - All stab decal visuals = f(t) via `CommittedStabWound.applyDecalTimeline` (live + replay) x X-Ray shell alpha.
@@ -75,6 +80,7 @@
 - Draco decoder loads from `cdn.babylonjs.com` (headless tests must route it to `node_modules/@babylonjs/core/assets/Draco`).
 
 ## Immediate Next Step
+- Device check Qingxiao gun chest shot (X-Ray OFF): entry on dress, soak + drips, exit mist; scrub back hides all.
 - Device check Kill-Cam at 390px: 🎥 fits in bar; gun shot follows + slows at penetration; scrub is deterministic;
   stab 3/4 entry -> depth arc -> pullback; drag pauses; Reset/char/weapon switch restore the exact prior view.
 - Device check on Qingxiao/Zhezhi with X-Ray OFF: stab chest through the dress -> dress soaks, mouth blood.

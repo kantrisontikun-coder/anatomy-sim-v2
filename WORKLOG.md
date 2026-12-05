@@ -1,6 +1,15 @@
 # Agent Worklog
 > Newest entries at the top. Each entry mirrors its corresponding Pull Request.
 
+## 2026-12-05 | fix: gun garment-shell entry/exit, dress cloth soak + drips, exit blood mist & bullet-tip smear
+- `ballisticsEngine.ts`: `pickGarmentShellEntry` mirrors the stab rule (anatomy hit before flesh -> enter through the
+  innermost outer shell <= 6 cm in front of it); `findBodyExit` falls back to the farthest outer shell (dress back).
+- Cloth soak on garments crossed near entry/exit (core + halo `CreateDecal` localMode, alphaIndex 230/232,
+  `disableDepthWrite`, zOffset -6; flush disc patch if the decal has 0 vertices) + 1-3 tangent-down drips.
+- Exit breach (u >= 0.85): wet crimson smear shell on the bullet nose + seeded mist droplets/cone along the exit vector,
+  scaled by organ bleed severity; all pure f(u). Explicit dispose in `disposeSingleShotVisual`.
+- X-Ray: `setXRayMode(enabled, opacity)` (one-line wiring in `BallisticsSceneManager`) fades soak/drips like stab cloth.
+
 ## 2026-12-05 | feat: Kill-Cam wound follow-cam for Gun & Stab (deterministic f(t), mobile inspector pill)
 - New `killCamTargets.ts` (read-only `KillCamWoundTarget[]` adapter) + `killCamController.ts` (camera choreography,
   touch-to-inspect pause, exact camera save/restore, `mountKillCamUi`). Gun exposes all accumulated hitting shots.

@@ -2163,7 +2163,7 @@ export class BallisticsSceneManager {
     this.character?.setXRayMode(enabled, opacity);
     this.dismembermentController?.syncStandingMaterialsFromOriginals();
     const st = this.getXRayState();
-    this.ballistics?.setXRayMode(st.enabled);
+    this.ballistics?.setXRayMode(st.enabled, st.opacity);
     this.organsRig?.setXRayVisible(st.enabled);
     this.livingAnatomy?.setXRayVisible(st.enabled);
     this.organVitality?.setXRayVisible(st.enabled);
