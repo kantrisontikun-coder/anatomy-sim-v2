@@ -419,6 +419,9 @@ export class BloodSimulationSystem {
   private poolCenterX = 0;
   private poolCenterZ = 0.02;
   private poolCurrentScale = 0;
+  /** Stab replay timeline t driving the floor pool deterministically (null = live simulation) */
+  private replayPoolT: number | null = null;
+  private lastReplaySyncT = -1;
 
   private readonly woundSites: WoundBloodSite[] = [];
   private readonly droplets: AnimatedBloodDroplet[] = [];
@@ -1297,6 +1300,13 @@ export class BloodSimulationSystem {
     const t = Math.max(0, Math.min(1, progress01));
     const timeLapseT01 = Math.pow(Math.min(1, this.timeLapseMinutes / 30), 0.62);
 
+    // Rewind / scrub jump: drop airborne droplets spawned after the new t (they re-spawn on forward play)
+    if (this.lastReplaySyncT >= 0 && (t < this.lastReplaySyncT - 1e-4 || t - this.lastReplaySyncT > 0.06)) {
+      this.clearAirborneDroplets();
+    }
+    this.lastReplaySyncT = t;
+    this.replayPoolT = t;
+
     for (let i = 0; i < this.woundSites.length; i++) {
       const site = this.woundSites[i];
       if (site.woundId !== woundId) continue;
@@ -1381,8 +1391,17 @@ export class BloodSimulationSystem {
     }
   }
 
+  private clearAirborneDroplets(): void {
+    for (const d of this.droplets) {
+      d.mesh.dispose(false, false);
+    }
+    this.droplets.length = 0;
+  }
+
   /** Restores a wound's blood sites and particles to their final t = 1 visible state */
   restoreWoundReplayVisuals(woundId: string): void {
+    this.replayPoolT = null;
+    this.lastReplaySyncT = -1;
     const timeLapseT01 = Math.pow(Math.min(1, this.timeLapseMinutes / 30), 0.62);
     for (let i = 0; i < this.woundSites.length; i++) {
       const site = this.woundSites[i];
@@ -2742,8 +2761,15 @@ export class BloodSimulationSystem {
         ? 0
         : Math.min(1.0, 0.24 + Math.sqrt(Math.min(2200, lossMl) / 2200) * 0.76);
 
-    const lerpK = Math.min(1, dt * 7.0);
-    this.poolCurrentScale += (targetScale - this.poolCurrentScale) * lerpK;
+    if (this.replayPoolT !== null) {
+      // Stab replay: pool scale is a pure function of t (0 until t = 0.45, then smoothstep to max)
+      const maxScale = hasVisibleWound ? Math.max(0.24, targetScale) : 0;
+      const g = Math.max(0, Math.min(1, (this.replayPoolT - 0.45) / 0.55));
+      this.poolCurrentScale = this.replayPoolT < 0.45 ? 0 : maxScale * g * g * (3 - 2 * g);
+    } else {
+      const lerpK = Math.min(1, dt * 7.0);
+      this.poolCurrentScale += (targetScale - this.poolCurrentScale) * lerpK;
+    }
 
     if (this.poolCurrentScale <= 0.015) {
       this.groundPoolMesh.setEnabled(false);
@@ -2812,6 +2838,8 @@ export class BloodSimulationSystem {
     this.latestShotNumber = 0;
     this.timeLapseMinutes = 0;
     this.poolCurrentScale = 0;
+    this.replayPoolT = null;
+    this.lastReplaySyncT = -1;
     this.heartPulseAccum = 0;
     this.groundPoolMesh.setEnabled(false);
   }
