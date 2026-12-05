@@ -1,6 +1,13 @@
 # Agent Worklog
 > Newest entries at the top. Each entry mirrors its corresponding Pull Request.
 
+## 2026-12-05 | fix: mouth-blood drops reach chest/dress with impact stains + gravity trickles (Gun + Stab)
+- `orificeBleedingEngine.ts` only: chin drip-tip + mouth burst drops collide in BOTH modes (seeded, real gravity, inward
+  nudge retry); catch set includes clothing torsos (`UNKNOWN_Up`), excludes hair/ribbons/pendants/eyes/mouth interior.
+- Impact = irregular glossy `CreateDecal` splat (alphaIndex 238, no depth write, disc fallback); repeated drops feed
+  the same stain; heavy/fed stains grow a surface-hugging downward trickle (pre-walked once, indexCount reveal).
+- X-Ray alpha sync, rewind/reset/bindCharacter disposal. Typecheck + build pass (no browser run).
+
 ## 2026-12-05 | feat: stab blade wet blood coat (f(t)) + cloth capillary wicking & withdrawal surge
 - New `bladeBloodCoatPlugin.ts`: world-space PBR material plugin on the melee GLB (knife/katana, no UVs). Coat length =
   max penetration up to t (clamped short of the guard), streaked organic front, wet dielectric (rough 0.06-0.12).

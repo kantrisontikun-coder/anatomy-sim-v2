@@ -1,6 +1,6 @@
 # Handoff State
 - **Last Updated:** 2026-12-05
-- **Base Commit:** `fbbbf74` (origin/main)
+- **Base Commit:** `74d5b0d` (origin/main)
 - **Build Status:** Passing (`npx tsc --noEmit` + `npm run build`; Vite warns about >3 MB chunk)
 - **Live URL:** `https://kantrisontikun-coder.github.io/anatomy-sim-v2/` (inferred from Pages workflow)
 
@@ -39,13 +39,14 @@
 ## Mouth Bleeding (stab)
 - `recordStabTrauma`: mouth bleeds ONLY for lungs, trachea/bronchus/larynx (name match), heart, stomach, esophagus.
   Head/brain stabs keep nose/ear/eye bleeding but never mouth; liver/spleen/ribcage/neck-region rules removed for stab.
-- Stab mouth bursts are seeded per wound (identical on every replay) and spill downward (speed x0.4).
-- Each stab mouth droplet is pre-raycast ONCE at spawn (3 chord rays along its parabola, `multiPickWithRay` against
-  outer flesh/mixed/clothing meshes, head/face hits ignored) -> on landing it becomes a small glossy stain instance
-  flush on the hit surface (oriented to normal, elongated along travel), parented to `subjectRig`.
-- Stains: 2 materials (skin vs cloth) whose alpha follows X-Ray shell opacity (`setOuterShellAlpha`, wired in
-  `BallisticsSceneManager.setXRayMode` via `computeOuterShellAlpha`). FIFO cap 28 / 14 smooth. Rewind before the
-  event clears its stains; reset/bindCharacter clear all; dispose frees mats/texture/base meshes.
+- Mouth drops (Gun + Stab, shared path in `orificeBleedingEngine.ts`): bursts + chin drip-tip drips are seeded per
+  event (chin drips: event id + `chinDripSeq`), fall under 9.81 m/s^2 and pre-raycast ONCE (6 chords). A miss retries
+  with a small inward nudge toward the torso plane (-mouth normal, horizontal). Catch set = visible outer flesh/mixed/
+  clothing incl. clothing-only torsos (`UNKNOWN_Up`); hair/piaodai/ribbon/band/pendant/eye/teeth excluded.
+- Hit -> irregular splat `CreateDecal` (localMode, +U = travel, alphaIndex 238, no depth write; flush-disc instance
+  fallback on 0 verts). Drops within 1.3 cm of a stain feed it. Heavy hits / fed stains build a surface-walk trickle
+  (gravity on tangent plane, re-snapped by 1 short ray/step, stops on ledges / curve-away) revealed via indexCount.
+- Stains/trickles: X-Ray alpha via `setOuterShellAlpha`; rewind before the event, reset and bindCharacter dispose them.
 
 ## Stab Garment-Shell Entry
 - `StabController.pickGarmentShellEntry`: anatomy hit before flesh -> enter through innermost shell <= 6 cm (see WORKLOG).
@@ -82,6 +83,8 @@
 - Draco decoder loads from `cdn.babylonjs.com` (headless tests must route it to `node_modules/@babylonjs/core/assets/Draco`).
 
 ## Immediate Next Step
+- Device check mouth blood (Gun + Stab, Chisa/Zhezhi/Qingxiao): chin drips land on collarbone/chest/dress, stains
+  are irregular, trickles run DOWN the contour; X-Ray fades them; rewind/reset removes them.
 - Device check stab (katana + knife): blade clean before contact, coats tip-up while thrusting, stays bloody on
   pullout, scrub back cleans it; no blood on guard; slash/idle blade clean. Shader compile errors in console = check
   the regex anchor after a Babylon upgrade.
