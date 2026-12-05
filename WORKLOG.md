@@ -1,6 +1,11 @@
 # Agent Worklog
 > Newest entries at the top. Each entry mirrors its corresponding Pull Request.
 
+## 2026-12-05 | fix: deterministic stab replay blood pool / droplets (function of t)
+- `src/scene/bloodSystem.ts`: floor pool during stab replay is now a pure function of t (0 for t < 0.45, smoothstep to max after);
+  `update()` no longer lerps it while a replay drives it. Rewind/scrub jumps clear airborne droplets (`clearAirborneDroplets`).
+- Replay hook resets in `restoreWoundReplayVisuals` / session reset. Bruise & trails were already t-driven (no `+=`).
+
 ## 2026-12-05 | fix: unified mesh classes (clothing/flesh/organ), X-Ray shell-only, dynamic orifice anchors
 - Root cause: Qingxiao V2/Zhezhi organs (`ORG_*`/`BONE_*`) were not detected (profile looked for an `Empty` root) →
   organs treated as outer skin (faded by X-Ray, pickable as flesh) and procedural organs were built on top.

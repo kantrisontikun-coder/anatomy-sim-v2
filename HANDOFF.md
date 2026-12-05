@@ -18,6 +18,7 @@
   mouth/nose from 3D incisors / alar cartilage when they fit face proportions; nose sweep clamped to 24–38% of face height.
 
 ## Recently Modified Files
+- `src/scene/bloodSystem.ts` (stab replay floor pool = f(t), droplets cleared on rewind/scrub)
 - `src/scene/meshClassifier.ts` (new), `src/scene/characterLoader.ts`, `src/orificeBleedingEngine.ts`
 - `src/scene/BallisticsSceneManager.ts`, `ballisticsEngine.ts`, `slashController.ts`, `slashEngine.ts`, `stabController.ts`, `stabEngine.ts`
 - `src/config/characters.ts` (Qingxiao: removed wrong `internalOrganRootName: 'Empty'`; Zhezhi `meshClassOverrides`), `src/types/index.ts`
