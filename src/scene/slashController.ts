@@ -1,5 +1,5 @@
 import {
-  AbstractMesh, ArcRotateCamera, Color3, Color4, Curve3, DynamicTexture, Matrix, Mesh, MeshBuilder,
+  AbstractMesh, ArcRotateCamera, Color3, Curve3, DynamicTexture, Matrix, Mesh, MeshBuilder,
   Observer, ParticleSystem, Quaternion, Ray, Scene, StandardMaterial, TransformNode, Vector3,
 } from '@babylonjs/core';
 import {
@@ -11,6 +11,7 @@ import {
   type SeverSubRegion,
 } from '../dismembermentEngine';
 import { meleeAudioEngine } from '../meleeAudioEngine';
+import { BLOOD_HEX, BLOOD_PRESETS, bloodColor4 } from './bloodPalette';
 import type { BloodSimulationSystem } from './bloodSystem';
 import type { BuiltOrgansRig } from './organBuilder';
 import {
@@ -2417,9 +2418,9 @@ export class SlashController {
     castOff.minSize = 0.006; castOff.maxSize = 0.015; castOff.minLifeTime = 0.24; castOff.maxLifeTime = 0.52;
     castOff.emitRate = 0; castOff.minEmitPower = 0.72; castOff.maxEmitPower = 1.8;
     castOff.gravity = new Vector3(0, -3.2, 0);
-    castOff.color1 = new Color4(0.82, 0.06, 0.09, 0.95);
-    castOff.color2 = new Color4(0.55, 0.03, 0.05, 0.90);
-    castOff.colorDead = new Color4(0.32, 0.015, 0.025, 0.0);
+    castOff.color1 = bloodColor4(BLOOD_PRESETS.freshFlow.hex, 0.95, 1.3);
+    castOff.color2 = bloodColor4(BLOOD_PRESETS.freshFlow.hex, 0.90, 0.85);
+    castOff.colorDead = bloodColor4(BLOOD_PRESETS.woundCore.hex, 0.0);
     castOff.blendMode = ParticleSystem.BLENDMODE_STANDARD;
     castOff.start();
     this.bloodSystem?.registerBleedingParticleSystem(castOff, 90, woundId, 'transient');
@@ -2432,8 +2433,9 @@ export class SlashController {
     woundDrips.minSize = 0.0065; woundDrips.maxSize = 0.0155; woundDrips.minLifeTime = 0.72; woundDrips.maxLifeTime = 1.6;
     woundDrips.emitRate = 0; woundDrips.direction1 = new Vector3(-0.08, -0.2, -0.08); woundDrips.direction2 = new Vector3(0.08, -0.04, 0.08);
     woundDrips.minEmitPower = 0.06; woundDrips.maxEmitPower = 0.22; woundDrips.gravity = new Vector3(0, -2.0, 0);
-    woundDrips.color1 = new Color4(0.82, 0.06, 0.09, 0.95); woundDrips.color2 = new Color4(0.55, 0.03, 0.05, 0.90);
-    woundDrips.colorDead = new Color4(0.32, 0.015, 0.025, 0.0);
+    woundDrips.color1 = bloodColor4(BLOOD_PRESETS.freshFlow.hex, 0.95, 1.3);
+    woundDrips.color2 = bloodColor4(BLOOD_PRESETS.freshFlow.hex, 0.90, 0.85);
+    woundDrips.colorDead = bloodColor4(BLOOD_PRESETS.woundCore.hex, 0.0);
     woundDrips.blendMode = ParticleSystem.BLENDMODE_STANDARD;
     woundDrips.start();
     this.bloodSystem?.registerBleedingParticleSystem(woundDrips, 105, woundId, 'slash_drip');
@@ -2451,8 +2453,9 @@ export class SlashController {
       arterialSpurt.direction1 = outDir.scale(0.95).add(new Vector3(-0.18, 0.16, -0.18));
       arterialSpurt.direction2 = outDir.scale(1.38).add(new Vector3(0.18, 0.48, 0.18));
       arterialSpurt.minEmitPower = 0.82; arterialSpurt.maxEmitPower = 1.65; arterialSpurt.gravity = new Vector3(0, -3.5, 0);
-      arterialSpurt.color1 = new Color4(0.82, 0.06, 0.09, 0.95); arterialSpurt.color2 = new Color4(0.55, 0.03, 0.05, 0.90);
-      arterialSpurt.colorDead = new Color4(0.32, 0.015, 0.025, 0.0);
+      arterialSpurt.color1 = bloodColor4(BLOOD_HEX.arterial, 0.95, 1.4);
+      arterialSpurt.color2 = bloodColor4(BLOOD_HEX.arterial, 0.90, 0.9);
+      arterialSpurt.colorDead = bloodColor4(BLOOD_PRESETS.woundCore.hex, 0.0);
       arterialSpurt.blendMode = ParticleSystem.BLENDMODE_STANDARD;
       arterialSpurt.start();
       this.bloodSystem?.registerBleedingParticleSystem(arterialSpurt, 100, woundId, 'slash_arterial', { isArterial: true });

@@ -14,6 +14,11 @@ import {
 } from '@babylonjs/core';
 import { computeDecalAngleForSlit } from './bladeBuilder';
 import { createSeededRng } from './stabHemodynamics';
+import { applyBloodPreset, BLOOD_HEX, BLOOD_PRESETS, bloodRgb } from './bloodPalette';
+
+const SOAK_MARGIN_RGB = bloodRgb(BLOOD_HEX.soakMargin);
+const SOAK_CORE_RGB = bloodRgb(BLOOD_PRESETS.clothSoak.hex);
+const SOAK_CLOT_RGB = bloodRgb(BLOOD_HEX.clot);
 
 /**
  * Shared clothed-body blood visuals (Gun + Stab):
@@ -200,9 +205,9 @@ export function paintFabricWick(map: FabricWickMap, soak: number): void {
     const depth = wet <= 0 ? 0 : wet >= 0.38 ? 1 : wet / 0.38;
     const d = Math.pow(depth, 0.75);
     // Diluted capillary margin (brown-crimson, low alpha) -> saturated wet core (deep crimson)
-    let rC = 112 + (46 - 112) * d;
-    let gC = 20 + (2 - 20) * d;
-    let bC = 22 + (6 - 22) * d;
+    let rC = SOAK_MARGIN_RGB[0] + (SOAK_CORE_RGB[0] - SOAK_MARGIN_RGB[0]) * d;
+    let gC = SOAK_MARGIN_RGB[1] + (SOAK_CORE_RGB[1] - SOAK_MARGIN_RGB[1]) * d;
+    let bC = SOAK_MARGIN_RGB[2] + (SOAK_CORE_RGB[2] - SOAK_MARGIN_RGB[2]) * d;
     // Faint tide line right at the wicking front
     const tide = edge > 0 && edge < 1 ? 1 - Math.abs(edge - 0.55) * 2.2 : 0;
     const tideK = Math.max(0, tide) * 0.18;
@@ -212,9 +217,9 @@ export function paintFabricWick(map: FabricWickMap, soak: number): void {
     let al = smooth01(edge) * (0.3 + 0.62 * d) * map.weave[p];
     if (tr > 0.001) {
       // Torn hole + clotted fibre rim: near-black crimson, opaque
-      rC += (20 - rC) * tr;
-      gC += (0 - gC) * tr;
-      bC += (3 - bC) * tr;
+      rC += (SOAK_CLOT_RGB[0] - rC) * tr;
+      gC += (SOAK_CLOT_RGB[1] - gC) * tr;
+      bC += (SOAK_CLOT_RGB[2] - bC) * tr;
       al = al + (0.98 - al) * tr;
     }
     data[o] = rC;
@@ -237,12 +242,12 @@ export function createWetBloodPbr(
     mat.useAlphaFromAlbedoTexture = true;
     mat.albedoColor = Color3.White();
   } else {
-    mat.albedoColor = new Color3(0.3, 0.012, 0.022);
-    mat.emissiveColor = new Color3(0.045, 0.0, 0.004);
+    applyBloodPreset(mat, 'freshFlow');
   }
   mat.transparencyMode = PBRMaterial.PBRMATERIAL_ALPHABLEND;
+  mat.emissiveColor = Color3.Black();
   mat.metallic = 0;
-  mat.roughness = 0.11;
+  mat.roughness = albedo ? BLOOD_PRESETS.clothSoak.roughness : BLOOD_PRESETS.freshFlow.roughness;
   mat.backFaceCulling = false;
   mat.disableDepthWrite = true;
   mat.zOffset = zOffset;
@@ -518,7 +523,8 @@ export class SurfaceBloodFlow {
       for (const b of beads) bead += 0.55 * Math.exp(-(((s - b) / 0.006) ** 2));
       const tip = smooth01((total - s) / 0.02) * 0.6 + 0.4;
       const startRound = 0.55 + 0.45 * smooth01(s / 0.01);
-      return w0 * taper * wob * bead * tip * startRound;
+      const rootThick = 1 + 0.22 * Math.exp(-s / 0.05);
+      return w0 * taper * wob * bead * tip * startRound * rootThick;
     });
   }
 
@@ -527,8 +533,17 @@ export class SurfaceBloodFlow {
     const positions: number[] = [];
     const normals: number[] = [];
     const indices: number[] = [];
+    const colors: number[] = [];
+    const total = path.cum[path.cum.length - 1];
     const tan = new Vector3();
     for (let i = 0; i < pts.length; i++) {
+      // Darker + more opaque right under the wound, tapering to a soft translucent tail; edges darken + fade.
+      const s = path.cum[i];
+      const body = 0.6 + 0.4 * smooth01(s / 0.14);
+      const tail = 0.55 + 0.45 * smooth01((total - s) / 0.06);
+      const aC = Math.min(1, tail * (1.0 - 0.18 * smooth01(s / 0.14)));
+      const aE = aC * 0.5;
+      colors.push(body * 0.8, body * 0.8, body * 0.8, aE, body, body, body, aC, body * 0.8, body * 0.8, body * 0.8, aE);
       const a = pts[Math.max(0, i - 1)];
       const b = pts[Math.min(pts.length - 1, i + 1)];
       b.subtractToRef(a, tan);
@@ -557,8 +572,10 @@ export class SurfaceBloodFlow {
     const vd = new VertexData();
     vd.positions = positions;
     vd.normals = normals;
+    vd.colors = colors;
     vd.indices = indices;
     vd.applyToMesh(mesh, false);
+    mesh.hasVertexAlpha = true;
     this.decorate(mesh);
     return mesh;
   }

@@ -30,6 +30,7 @@ import type {
 } from './types';
 import { applyWetSurfaceOptics, getSharedBloodMaterials } from './bloodMaterialFactory';
 import { isFleshHit } from './scene/meshClassifier';
+import { BLOOD_PRESETS } from './scene/bloodPalette';
 import { createSeededRng, seedFromString } from './scene/stabHemodynamics';
 import { computeDecalAngleForSlit } from './scene/bladeBuilder';
 
@@ -723,7 +724,7 @@ export class OrificeBleedingEngine {
       m.useAlphaFromAlbedoTexture = true;
       m.transparencyMode = PBRMaterial.PBRMATERIAL_ALPHABLEND;
       applyWetSurfaceOptics(m, scene, {
-        hexColor: '#420208',
+        hexColor: BLOOD_PRESETS.freshFlow.hex,
         roughness: 0.12,
         clearCoatIntensity: 1.0,
         clearCoatRoughness: 0.035,
@@ -765,8 +766,8 @@ export class OrificeBleedingEngine {
       m.zOffset = -6;
       return m;
     };
-    this.matTrickleSkin = makeTrickleMat('mat_mouth_blood_trickle_skin', '#4a030a');
-    this.matTrickleCloth = makeTrickleMat('mat_mouth_blood_trickle_cloth', '#3a0207');
+    this.matTrickleSkin = makeTrickleMat('mat_mouth_blood_trickle_skin', BLOOD_PRESETS.freshFlow.hex);
+    this.matTrickleCloth = makeTrickleMat('mat_mouth_blood_trickle_cloth', BLOOD_PRESETS.clothSoak.hex);
   }
 
   /** X-Ray sync: stains on skin / clothing fade exactly like the outer shell they sit on. */
