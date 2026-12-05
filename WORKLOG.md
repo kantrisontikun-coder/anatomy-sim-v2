@@ -1,6 +1,12 @@
 # Agent Worklog
 > Newest entries at the top. Each entry mirrors its corresponding Pull Request.
 
+## 2026-12-05 | fix: stab entry through garment-only body shell (Qingxiao chest), clothed-model verification
+- `stabController.ts` `pickGarmentShellEntry`: when organs/bones are hit before any flesh along the aim ray, enter
+  through the innermost character shell mesh (<= 6 cm outside the anatomy) instead of the back-wall skin.
+- Verified with X-Ray OFF on Qingxiao + Zhezhi via in-page checks (entry mesh, organs, decal/stain meshes visible with
+  vertices > 0, mouth stains alpha 0.95). Chisa unchanged (flesh hit precedes anatomy).
+
 ## 2026-12-05 | feat: 3-phase stab hemodynamics, velocity-stretched wet droplets, mouth-drop chest stains
 - New `src/scene/stabHemodynamics.ts`: stab blood as a pure f(t) schedule (seeded per wound). Phase 1 entry seep only
   (no spray), Phase 2 tamponade trickle + rare slow drops, Phase 3 withdrawal release along the wound normal scaled
