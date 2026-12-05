@@ -8,6 +8,16 @@
   the same stain; heavy/fed stains grow a surface-hugging downward trickle (pre-walked once, indexCount reveal).
 - X-Ray alpha sync, rewind/reset/bindCharacter disposal. Typecheck + build pass (no browser run).
 
+## 2026-12-05 | fix: dual-direction exit solver - no more mid-air lodging / cavity in open air (all guns & pellets)
+- `ballisticsEngine.ts`: `solveBodyExit` replaces the reverse-only "farthest exit <= 42 cm" rule (which spanned air
+  gaps to T-pose arms / skirts, so energy ran out in air -> false `ฝังใน`, no `exitPoint`, Kill-Cam `ออก` disabled).
+  Forward + reverse `multiPickWithRay` on `isExitShellMesh` (body + garment shells; no hair/accessories/VFX/organs/
+  bones), projected on `d`, dedup 0.4 cm, normal-sense depth walk -> first exit of the pierced volume (min 0.6 cm,
+  hugging cloth <= 2.5 cm crossed with it). Re-solved after bone deflection. Safety net = pierced (sub)mesh AABB,
+  capped before the next entering surface / 42 cm.
+- Invariants: drag/lodging only in `[0, bodyExitDist]`; reaching it => through-and-through with `exitPoint`.
+- Wound channel uses true lengths (no 1.2-1.5 cm inflation); temp cavity axially clipped to `[entry, end]`.
+
 ## 2026-12-05 | feat: stab blade wet blood coat (f(t)) + cloth capillary wicking & withdrawal surge
 - New `bladeBloodCoatPlugin.ts`: world-space PBR material plugin on the melee GLB (knife/katana, no UVs). Coat length =
   max penetration up to t (clamped short of the guard), streaked organic front, wet dielectric (rough 0.06-0.12).

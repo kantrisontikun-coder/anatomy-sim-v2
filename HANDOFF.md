@@ -4,19 +4,17 @@
 - **Build Status:** Passing (`npx tsc --noEmit` + `npm run build`; Vite warns about >3 MB chunk)
 - **Live URL:** `https://kantrisontikun-coder.github.io/anatomy-sim-v2/` (inferred from Pages workflow)
 
-## Current Focus: Stab blade wet blood coat + cloth capillary wicking
-- `src/scene/bladeBloodCoatPlugin.ts` (new): `MaterialPluginBase` on every PBR material of the melee GLB. World-space
-  coat (no UVs): `along = dot(tip - posW, fwd)`; coated where `along <= coatLen` (fbm-streaked front), coat clamped to
-  0.95 x blade length (never guard/hilt). Blood -> F0 0.02 (metallic 0), roughness 0.06-0.12, darker near tip/edge.
-  Injected via regex anchor `float microSurface=reflectivityOut.microSurface;` (GLSL only; no match = no-op).
-- `StabKatanaPose.bloodCoatDepthWorld/Intensity`: replay = analytic max penetration f(t) (0 before contact, stays at
-  full depth on withdrawal); live = running max. Slash pose / null pose clear the coat (slash untouched otherwise).
-- `stabDecalLayers.ts` cloth stain: gravity-aligned wide decal (+U = world down) with a seeded per-texel "arrival"
-  map (lobed radial + down streams + lower splatter, severity scaled); `paintClothWick(soak)` redraws the canvas only
-  when the quantised soak changes. Soak = `computeStabClothSoakFrac` (stabHemodynamics): sqrt wicking under tamponade,
-  accelerated surge after withdrawal (penEndT 0.70). No `mesh.scaling`. X-Ray alpha = clothAlpha.
-- Phase 3 (stabHemodynamics): bigger release, heavy downward gush, lower-clothing splatter fan, 4 post-release drop
-  waves (all severity scaled); skin reveal surge exponent 2.4 -> 3.4; droplet caps 80 / 32.
+## Current Focus: Gun exit solver (ballisticsEngine.ts, all guns / every pellet)
+- `solveBodyExit(origin, dir, minDist, segLen, pierced)`: forward + reverse `multiPickWithRay` on `isExitShellMesh`
+  (isCharacterBody OR garment shell; excludes hair/belts/straps/ribbons/pendants/VFX/organs/bones), hits projected on
+  `d = dot(p - origin, dir)`, dedup 0.4 cm, depth walk (normal.dir > 0 leaves, < 0 enters, unknown = parity) ->
+  first exit of the pierced volume (min thickness 0.6 cm); clothing <= 2.5 cm behind it is crossed with it.
+  NEVER spans an air gap to a T-pose arm/hand/skirt. Re-run after bone deflection from `secStart` along `finalDir`.
+- Safety net (non-watertight GLB): far side of the pierced entry (sub)mesh AABB, capped before the next entering
+  surface and at 42 cm.
+- Invariants: organ spans/drag/lodging only in `[0, dExit)`; a stop at `d >= dExit` -> through-and-through with
+  `exitPoint` (exit decal, mist, Kill-Cam `ออก`). Channel = true lengths; temp cavity clipped to `[entry, end]`.
+- Previous: stab blade wet blood coat + cloth wicking (`bladeBloodCoatPlugin.ts`, `stabDecalLayers.ts`; see WORKLOG).
 
 ## Previous Focus: Kill-Cam (Gun + Stab)
 - `killCamTargets.ts` + `killCamController.ts`: pure f(t) follow-cam, touch-to-inspect pause, exact camera restore;
@@ -85,6 +83,8 @@
 ## Immediate Next Step
 - Device check mouth blood (Gun + Stab, Chisa/Zhezhi/Qingxiao): chin drips land on collarbone/chest/dress, stains
   are irregular, trickles run DOWN the contour; X-Ray fades them; rewind/reset removes them.
+- Device check exit solver: waist / ribs / limb / angled T-pose shots (pistol, SMG, rifle, sniper, shotgun) ->
+  exit pin + `ออก` button, no red channel/cavity in air; low-energy pistol into thick torso still `ฝังใน`.
 - Device check stab (katana + knife): blade clean before contact, coats tip-up while thrusting, stays bloody on
   pullout, scrub back cleans it; no blood on guard; slash/idle blade clean. Shader compile errors in console = check
   the regex anchor after a Babylon upgrade.
