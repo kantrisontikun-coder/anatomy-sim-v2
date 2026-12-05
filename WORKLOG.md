@@ -10,6 +10,13 @@
 - `stabDecalLayers.ts`: shared wick map (in-canvas streams removed, roughness 0.12) + 3D flows from the outer garment.
 - Typecheck + build pass; not browser-verified (per request).
 
+## 2026-12-05 | fix: mouth-blood drops reach chest/dress with impact stains + gravity trickles (Gun + Stab)
+- `orificeBleedingEngine.ts` only: chin drip-tip + mouth burst drops collide in BOTH modes (seeded, real gravity, inward
+  nudge retry); catch set includes clothing torsos (`UNKNOWN_Up`), excludes hair/ribbons/pendants/eyes/mouth interior.
+- Impact = irregular glossy `CreateDecal` splat (alphaIndex 238, no depth write, disc fallback); repeated drops feed
+  the same stain; heavy/fed stains grow a surface-hugging downward trickle (pre-walked once, indexCount reveal).
+- X-Ray alpha sync, rewind/reset/bindCharacter disposal. Typecheck + build pass (no browser run).
+
 ## 2026-12-05 | fix: dual-direction exit solver - no more mid-air lodging / cavity in open air (all guns & pellets)
 - `ballisticsEngine.ts`: `solveBodyExit` replaces the reverse-only "farthest exit <= 42 cm" rule (which spanned air
   gaps to T-pose arms / skirts, so energy ran out in air -> false `ฝังใน`, no `exitPoint`, Kill-Cam `ออก` disabled).
