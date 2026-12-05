@@ -1,6 +1,18 @@
 # Agent Worklog
 > Newest entries at the top. Each entry mirrors its corresponding Pull Request.
 
+## 2026-12-05 | feat: multi-layer stab decals (skin bruise/slit vs. cloth soak), t-driven, X-Ray synced
+- New `src/scene/stabDecalLayers.ts`: skin target = `isOuterBodySkinMesh` + `meshClass` flesh/mixed (no hair/eyes);
+  cloth target = `meshClass` clothing (+ garment texels of `mixed` via `isFleshHit`). Bruise projects only on skin;
+  each clothing mesh the stab line crosses (entry & exit) gets a dark-red soaked PBR stain decal.
+- Geometry built once at max size (shallow `size.z`, `cullBackFaces`); bruise growth / cloth wicking via texture UV
+  transform + material alpha as pure f(t). Live thrust and replay scrub share `CommittedStabWound.applyDecalTimeline`.
+- Layering: zOffset bruise -2 < slit -4 < stain/trail -6, `disableDepthWrite`, fixed `alphaIndex` order.
+- Slit: removed baked purple halo + guard-size inflation, added thin moist rim, roughness 0.07–0.14. Floor pool edge thinner.
+- X-Ray: all outer stab decals × shell opacity (skin `o`, cloth `o*0.65`, as characterLoader). Layers + per-wound
+  DynamicTextures disposed with the wound (reset / FIFO). bloodSystem no longer builds a stab hematoma.
+- Files: stabDecalLayers.ts (new), stabController.ts, bladeBuilder.ts, woundMaterials.ts, bloodSystem.ts, bloodMaterialFactory.ts
+
 ## 2026-12-05 | fix: deterministic stab replay blood pool / droplets (function of t)
 - `src/scene/bloodSystem.ts`: floor pool during stab replay is now a pure function of t (0 for t < 0.45, smoothstep to max after);
   `update()` no longer lerps it while a replay drives it. Rewind/scrub jumps clear airborne droplets (`clearAirborneDroplets`).

@@ -486,7 +486,9 @@ export class BloodSimulationSystem {
     this.matClothStain.specularColor = new Color3(0.18, 0.04, 0.05);
     this.matClothStain.specularPower = 48;
     this.matClothStain.backFaceCulling = false;
-    this.matClothStain.zOffset = -3.8;
+    // Decal layer hierarchy: bruise (-2) < wound slit (-4) < blood stain/trail (-6)
+    this.matClothStain.zOffset = -6;
+    this.matClothStain.disableDepthWrite = true;
 
     // 5. Translucent subcutaneous hematoma (bruising) material
     this.matHematoma = new StandardMaterial('mat_blood_hematoma', scene);
@@ -496,7 +498,8 @@ export class BloodSimulationSystem {
     this.matHematoma.emissiveColor = Color3.Black();
     this.matHematoma.specularColor = new Color3(0.04, 0.02, 0.04);
     this.matHematoma.backFaceCulling = false;
-    this.matHematoma.zOffset = -1.6;
+    this.matHematoma.zOffset = -2;
+    this.matHematoma.disableDepthWrite = true;
 
     this.groundPoolMesh = MeshBuilder.CreateDisc(
       'ground_blood_pool_disc',
@@ -2375,12 +2378,11 @@ export class BloodSimulationSystem {
       }
     }
 
-    // Subcutaneous Hematoma (bluish-purple contusion halo around skin wound)
-    // For Stab wounds: project via CreateDecal onto static skin mesh slightly wider than blade guard/tsuba
-    // so it wraps cleanly on slim waists without clipping and NEVER scales/shifts during Slow-Mo!
-    if (opts.surfaceType !== 'cloth' && opts.sourceMode !== 'slash') {
+    // Subcutaneous Hematoma (bluish-purple contusion halo around skin wound).
+    // Stab bruises are owned by the skin-only, t-driven decal layer (stabDecalLayers.ts), never built here.
+    if (opts.surfaceType !== 'cloth' && opts.sourceMode !== 'slash' && opts.sourceMode !== 'stab') {
       const rawHemScale =
-        (opts.isExit ? 0.115 : opts.sourceMode === 'stab' ? 0.088 : 0.078) *
+        (opts.isExit ? 0.115 : 0.078) *
         Math.min(1.65, 0.85 + opts.momentumFactor * 0.42);
       hematomaMaxScale = opts.sourceMode === 'firearm' ? Math.min(0.068, rawHemScale) : rawHemScale;
       hematomaIntensity = Math.min(
@@ -2388,36 +2390,7 @@ export class BloodSimulationSystem {
         (opts.heavyBruising ? 0.94 : 0.62) * (0.85 + opts.momentumFactor * 0.2)
       );
 
-      let bru: Mesh | null = null;
-      if (opts.sourceMode === 'stab' && opts.sourceMesh && !opts.sourceMesh.isDisposed()) {
-        try {
-          opts.sourceMesh.computeWorldMatrix(true);
-          const decalExtent = Math.max(0.068, hematomaMaxScale * 1.12);
-          const dec = MeshBuilder.CreateDecal(`${siteId}_hematoma`, opts.sourceMesh, {
-            position: opts.worldPos.clone(),
-            normal: nWorld,
-            size: new Vector3(decalExtent, decalExtent * 0.88, 0.018),
-            cullBackFaces: true,
-          });
-          if (dec.getTotalVertices() > 0) {
-            dec.material = this.matHematoma;
-            dec.isPickable = false;
-            dec.metadata = { isBloodVisual: true };
-            dec.setParent(root);
-            dec.scaling.set(1, 1, 1);
-            dec.visibility = hematomaIntensity;
-            dec.renderingGroupId = 0;
-            bru = dec;
-            hematomaIsDecal = true;
-          } else {
-            dec.dispose(false, false);
-          }
-        } catch {
-          bru = null;
-        }
-      }
-
-      if (!bru) {
+      {
         const plane = MeshBuilder.CreatePlane(`${siteId}_hematoma`, { size: 1 }, this.scene);
         plane.material = this.matHematoma;
         plane.isPickable = false;
@@ -2426,15 +2399,13 @@ export class BloodSimulationSystem {
         const bruWorld = opts.worldPos.add(nWorld.scale(0.0016 + liftExtra));
         plane.position.copyFrom(Vector3.TransformCoordinates(bruWorld, invBodyWorldMat));
         plane.rotationQuaternion = makeAlignedQuat();
-        const initScale = opts.sourceMode === 'stab' ? hematomaMaxScale * 0.92 : hematomaMaxScale * 0.38;
+        const initScale = hematomaMaxScale * 0.38;
         plane.scaling.set(initScale, initScale, 1);
-        plane.visibility = opts.sourceMode === 'stab' ? hematomaIntensity : 0.24 * hematomaIntensity;
-        bru = plane;
+        plane.visibility = 0.24 * hematomaIntensity;
         hematomaIsDecal = false;
+        hematomaMesh = plane;
+        meshes.push(plane);
       }
-
-      hematomaMesh = bru;
-      meshes.push(bru);
     }
 
     root.setEnabled(opts.startEnabled);
