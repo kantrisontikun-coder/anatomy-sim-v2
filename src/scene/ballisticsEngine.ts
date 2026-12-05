@@ -38,7 +38,19 @@ import { resolveOrganIdAtWorldPoint } from './embeddedOrganMapper';
 import type { BuiltOrgansRig } from './organBuilder';
 import type { CommittedOrganDamage, TraumaRegistry } from './traumaRegistry';
 import { multiPickFlesh } from './meshClassifier';
-import { buildGunKillCamTargets, type GunShotTimeline, type KillCamWoundTarget } from './killCamTargets';
+import {
+  buildGunKillCamTargets,
+  type GunShotTimeline,
+  type KillCamAmmoCategory,
+  type KillCamWoundTarget,
+} from './killCamTargets';
+import {
+  BulletDeformationRig,
+  createBulletKinematics,
+  resolveAmmoCategory,
+  sampleBulletState,
+  type BulletKinematics,
+} from './bulletDeformation';
 import { computeOuterShellAlpha } from './stabDecalLayers';
 import { computeGravityDecalAngle, FabricWickStain, SurfaceBloodFlow } from './clothBloodFlow';
 
@@ -211,6 +223,11 @@ interface AnimatedPelletVisual {
   /** High-speed directional exit mist trailing the bullet along the exit vector */
   exitMist: ExitMistDroplet[];
   exitMistCone: Mesh | null;
+  pelletIndex: number;
+  /** Frozen path used by both the bullet mesh placement and the Kill-Cam bullet sampler (zero drift) */
+  kinematics: BulletKinematics;
+  /** Deterministic spin / deformation / fragmentation (null for secondary shotgun pellets) */
+  deformRig: BulletDeformationRig | null;
 }
 
 interface ClothSoakVisual {
@@ -239,6 +256,9 @@ interface ShotVisualRecord {
   progress: number; // 0..1
   duration: number;
   playing: boolean;
+  ammo: KillCamAmmoCategory;
+  /** Tracked projectile (center pellet for shotgun spreads) */
+  primaryPellet: AnimatedPelletVisual | null;
 }
 
 function toVec3Config(v: Vector3): Vec3Config {
@@ -635,7 +655,14 @@ export class BallisticsEngine {
   getKillCamTargets(): KillCamWoundTarget[] {
     const timelines = new Map<number, GunShotTimeline>();
     for (const sv of this.shotVisuals) {
-      timelines.set(sv.shotNumber, { progress: sv.progress, playing: sv.playing });
+      const primary = sv.primaryPellet;
+      const kin = primary ? primary.kinematics : null;
+      timelines.set(sv.shotNumber, {
+        progress: sv.progress,
+        playing: sv.playing,
+        ammo: sv.ammo,
+        sampleAt: kin ? (t: number) => sampleBulletState(kin, t) : undefined,
+      });
     }
     return buildGunKillCamTargets(this.shotHistory, timelines);
   }
@@ -2080,6 +2107,22 @@ export class BallisticsEngine {
           ? 10
           : 12;
 
+    // Tracked (primary) projectile: the pellet closest to the aim axis (single-projectile weapons => 0)
+    const ammoCategory = resolveAmmoCategory(weapon);
+    let primaryIdx = 0;
+    if (hitProjectiles.length > 1) {
+      let best = -Infinity;
+      hitProjectiles.forEach((proj, i) => {
+        const v = new Vector3(proj.entryPoint!.x, proj.entryPoint!.y, proj.entryPoint!.z).subtract(baseRay.origin);
+        const len = v.length();
+        const dot = len > 1e-6 && Number.isFinite(len) ? Vector3.Dot(v, baseDir) / len : -Infinity;
+        if (dot > best) {
+          best = dot;
+          primaryIdx = i;
+        }
+      });
+    }
+
     hitProjectiles.forEach((proj, idx) => {
       const isDetailed = idx < maxDetailedPellets;
       const entry = new Vector3(proj.entryPoint!.x, proj.entryPoint!.y, proj.entryPoint!.z);
@@ -2126,6 +2169,40 @@ export class BallisticsEngine {
       );
       bulletRoot.position.copyFrom(startMuzzle);
       alignUpAxis(bulletRoot, airDir);
+
+      // 1a. Deterministic bullet kinematics + deformation / fragmentation rig (pure f(u))
+      const kinematics = createBulletKinematics({
+        muzzle: startMuzzle,
+        entry,
+        deflection: deflectionPoint && isDetailed ? deflectionPoint : null,
+        deflectFrac,
+        end,
+        exitOut,
+        airDir,
+        tissueDir,
+        seg2Dir,
+        isRetained: proj.isRetained,
+        isThroughAndThrough: proj.isThroughAndThrough,
+      });
+      const isPrimaryPellet = idx === primaryIdx;
+      const deformRig =
+        ammoCategory !== 'shotgun' || isPrimaryPellet
+          ? new BulletDeformationRig({
+              scene: this.scene,
+              category: ammoCategory,
+              kinematics,
+              bulletRoot,
+              bulletCore,
+              jhpPetals,
+              fragmentParent: shotRoot,
+              jacketMaterial: this.matBulletCopper,
+              leadMaterial: this.matBulletLead,
+              seed: report.shotNumber * 7919 + proj.pelletIndex * 104729 + 17,
+              hitBone: proj.hitBone,
+              yawStartFrac,
+              isPrimary: isPrimaryPellet,
+            })
+          : null;
 
       // 1b. Faint Supersonic Mach Shock Cone (> 343 m/s) attached to primary projectile during air flight
       let machConeMesh: Mesh | null = null;
@@ -2597,6 +2674,9 @@ export class BallisticsEngine {
         tipSmearMesh,
         exitMist,
         exitMistCone,
+        pelletIndex: proj.pelletIndex,
+        kinematics,
+        deformRig,
       });
     });
 
@@ -2609,6 +2689,8 @@ export class BallisticsEngine {
       progress: 0,
       duration: SPEED_DURATIONS_SEC[this.slowMoSpeed],
       playing: true,
+      ammo: ammoCategory,
+      primaryPellet: pellets[primaryIdx] ?? pellets[0] ?? null,
     };
 
     this.shotVisuals.push(record);
@@ -2706,6 +2788,8 @@ export class BallisticsEngine {
       p.exitMist.length = 0;
       if (p.exitMistCone && !p.exitMistCone.isDisposed()) p.exitMistCone.dispose(false, false);
       if (p.tipSmearMesh && !p.tipSmearMesh.isDisposed()) p.tipSmearMesh.dispose(false, false);
+      p.deformRig?.dispose();
+      p.deformRig = null;
     }
 
     if (!sv.root.isDisposed()) {
@@ -2783,7 +2867,6 @@ export class BallisticsEngine {
         if (p.isRifle) {
           p.bulletRoot.rotate(p.airDir, u * 45);
         }
-        this.applyJhpExpansion(p, 0);
         if (p.machConeMesh) p.machConeMesh.isVisible = t > 0.05 && t < 0.96;
 
         const airLen = Math.max(0.005, Vector3.Distance(p.muzzleOrigin, curPos));
@@ -2904,16 +2987,14 @@ export class BallisticsEngine {
         alignUpAxis(p.bulletRoot, curDir);
         if (p.isRifle) {
           // Rifle Yaw/Tumble after penetrating yawStartFrac (~10–12cm for FMJ, ~5cm for SP)!
-          if (easedT > p.yawStartFrac) {
+          // (When a deformation rig exists it owns the whole-projectile tumble instead.)
+          if (easedT > p.yawStartFrac && !p.deformRig) {
             const yawT = Math.min(1, (easedT - p.yawStartFrac) / Math.max(0.15, 1 - p.yawStartFrac));
             p.bulletCore.rotation.x = Math.sin(yawT * Math.PI * 0.72) * (Math.PI * 0.48);
           } else {
             p.bulletCore.rotation.x = 0;
           }
           p.bulletRoot.rotate(curDir, u * 45);
-        }
-        if (p.isJhp) {
-          this.applyJhpExpansion(p, Math.min(1, easedT * 1.15));
         }
 
         if (p.tempCavityMesh) {
@@ -3028,21 +3109,11 @@ export class BallisticsEngine {
         }
       }
 
+      // Deterministic spin / mushrooming / tumbling / fragments (pure f(u), after the engine placed the bullet)
+      p.deformRig?.apply(u);
+
       this.applyBloodExtras(p, u);
     }
-  }
-
-  /** Animates 9mm JHP mushroom expansion petals flaring outward inside tissue */
-  private applyJhpExpansion(p: AnimatedPelletVisual, amount01: number): void {
-    if (!p.isJhp || p.jhpPetals.length === 0) return;
-    const expand = Math.max(0, Math.min(1, amount01));
-    p.bulletCore.scaling.set(1 + 0.55 * expand, 1 - 0.28 * expand, 1 + 0.55 * expand);
-    p.jhpPetals.forEach((petal, i) => {
-      const ang = (i / p.jhpPetals.length) * Math.PI * 2;
-      const rad = 0.006 + 0.0065 * expand;
-      petal.position.set(Math.cos(ang) * rad, 0.009 - 0.003 * expand, Math.sin(ang) * rad);
-      petal.rotation.x = 1.25 * expand;
-    });
   }
 
   /** Snaps the latest shot (and its wounds) to u = 1.0 and stops playback — used when switching simulator modes mid-replay */
