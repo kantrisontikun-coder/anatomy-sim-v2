@@ -50,7 +50,7 @@ export type InteractionMode = 'orbit' | 'aim';
 
 export type SimulatorMode = 'firearm' | 'stab' | 'slash';
 
-export type CharacterId = 'chisa' | 'qingxiao';
+export type CharacterId = 'chisa' | 'qingxiao' | 'zhezhi';
 
 export type SurfaceType = 'skin' | 'cloth' | 'hair' | 'accessory';
 

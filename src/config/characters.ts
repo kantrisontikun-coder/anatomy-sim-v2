@@ -12,6 +12,7 @@ qingxiaoCalibration.hiddenMeshesByDefault = [];
 
 const chisaMeta = getModelMetadata('chisa');
 const qingxiaoMeta = getModelMetadata('qingxiao');
+const zhezhiMeta = getModelMetadata('zhezhi');
 
 function fileNameFromPath(modelPath: string): string {
   const idx = modelPath.lastIndexOf('/');
@@ -19,6 +20,7 @@ function fileNameFromPath(modelPath: string): string {
 }
 
 export const CHARACTER_PROFILES: Record<CharacterId, CharacterProfileConfig> = {
+  zhezhi: undefined as unknown as CharacterProfileConfig,
   chisa: {
     id: 'chisa',
     nameTh: chisaMeta.name,
@@ -50,7 +52,7 @@ export const CHARACTER_PROFILES: Record<CharacterId, CharacterProfileConfig> = {
   qingxiao: {
     id: 'qingxiao',
     nameTh: qingxiaoMeta.name,
-    nameEn: 'Qingxiao (Full Anatomy + Omentum)',
+    nameEn: 'Qingxiao (Full Anatomy V2)',
     modelFile: fileNameFromPath(qingxiaoMeta.path),
     modelPath: qingxiaoMeta.path,
     modelScale: qingxiaoMeta.scale,
@@ -100,6 +102,18 @@ export const CHARACTER_PROFILES: Record<CharacterId, CharacterProfileConfig> = {
     },
     calibration: qingxiaoCalibration,
   },
+};
+
+CHARACTER_PROFILES.zhezhi = {
+  ...CHARACTER_PROFILES.qingxiao,
+  id: 'zhezhi',
+  nameTh: zhezhiMeta.name,
+  nameEn: 'Zhezhi (Anatomy V1)',
+  modelFile: fileNameFromPath(zhezhiMeta.path),
+  modelPath: zhezhiMeta.path,
+  modelScale: zhezhiMeta.scale,
+  modelYOffset: zhezhiMeta.yOffset,
+  storageKey: 'ballistics_cal_zhezhi',
 };
 
 export const CHARACTER_LIST: CharacterProfileConfig[] = MODELS_CONFIG.map(

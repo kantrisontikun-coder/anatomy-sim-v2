@@ -374,7 +374,8 @@ export class BallisticsSceneManager {
       blurKernelSize: 28,
       mainTextureFixedSize: 256,
     });
-    this.glowLayer.intensity = 0.9;
+    this.glowLayer.intensity = 0;
+    this.glowLayer.isEnabled = false; // X-Ray organ white-bloom fix
 
     // Direct canvas pointer handling:
     // - In 'orbit' mode: Babylon camera handles 1-finger orbit + 2-finger zoom normally
@@ -1899,7 +1900,6 @@ export class BallisticsSceneManager {
     this.orificeBleeding?.setGraphicsMode(mode);
     this.ballistics?.setGraphicsMode(mode);
     this.glowLayer.blurKernelSize = mode === 'smooth' ? 14 : 28;
-    this.glowLayer.intensity = mode === 'smooth' ? 0.55 : 0.9;
     this.callbacks.onGraphicsQualityChanged?.(mode);
   }
 

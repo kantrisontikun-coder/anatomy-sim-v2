@@ -1,6 +1,7 @@
 import {
   AbstractMesh,
   Color3,
+  Constants,
   Material,
   Mesh,
   PBRMaterial,
@@ -411,6 +412,14 @@ export function buildEmbeddedOrgansRig(
     if (!cloned) return origMat;
 
     if (cloned instanceof PBRMaterial || cloned instanceof StandardMaterial) {
+      cloned.emissiveColor.set(0, 0, 0);
+      if (cloned instanceof PBRMaterial) {
+        cloned.emissiveIntensity = 0;
+        cloned.emissiveTexture = null;
+      } else {
+        cloned.emissiveTexture = null;
+      }
+      if (cloned.alphaMode === Constants.ALPHA_ADD) cloned.alphaMode = Constants.ALPHA_COMBINE;
       baseEmissiveByMat.set(cloned, cloned.emissiveColor.clone());
     }
     if (isMaterialTranslucent(cloned)) {

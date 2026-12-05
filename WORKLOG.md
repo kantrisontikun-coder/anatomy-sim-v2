@@ -1,6 +1,11 @@
 # Agent Worklog
 > Newest entries at the top. Each entry mirrors its corresponding Pull Request.
 
+## 2026-12-05 | fix: X-Ray organ white glow + Qingxiao V2 + Zhezhi
+- Qingxiao -> `Qingxiao_anatomy_v02.glb`; added `Zhezhi` (`Zhezhi_anatomyV1.glb`, reuses Qingxiao profile).
+- Root cause: GlowLayer with empty includedOnly list glows every emissive mesh (organs). Disabled layer; organ materials reset emissive to 0 on load.
+- Files: characters.ts, modelsConfig.ts, types/index.ts, BallisticsSceneManager.ts, embeddedOrganMapper.ts
+
 ## 2026-12-05 | feat: central weapons config + new 3D weapon GLBs
 - **Goal:** Single weapon config; load all new weapon GLBs; dispose on switch; wire MuzzlePoint/BladeBase/BladeTip.
 - **Changed Files:**
