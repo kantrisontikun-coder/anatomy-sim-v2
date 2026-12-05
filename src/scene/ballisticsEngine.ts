@@ -37,6 +37,7 @@ import { resolveOrganIdAtWorldPoint } from './embeddedOrganMapper';
 import type { BuiltOrgansRig } from './organBuilder';
 import type { CommittedOrganDamage, TraumaRegistry } from './traumaRegistry';
 import { multiPickFlesh } from './meshClassifier';
+import { buildGunKillCamTargets, type GunShotTimeline, type KillCamWoundTarget } from './killCamTargets';
 
 const SPEED_DURATIONS_SEC: Record<SlowMoSpeed, number> = {
   normal: 0.4,
@@ -469,6 +470,22 @@ export class BallisticsEngine {
 
   getLatestReport(): ShotReport | null {
     return this.shotHistory.length > 0 ? this.shotHistory[this.shotHistory.length - 1] : null;
+  }
+
+  /** Kill-Cam playback dt multiplier (speed only; progress -> pose mapping f(t) is unchanged) */
+  private playbackTimeScale = 1;
+
+  setPlaybackTimeScale(scale: number): void {
+    this.playbackTimeScale = Number.isFinite(scale) ? Math.max(0.05, Math.min(1, scale)) : 1;
+  }
+
+  /** Read-only Kill-Cam targets for every accumulated shot that struck the character */
+  getKillCamTargets(): KillCamWoundTarget[] {
+    const timelines = new Map<number, GunShotTimeline>();
+    for (const sv of this.shotVisuals) {
+      timelines.set(sv.shotNumber, { progress: sv.progress, playing: sv.playing });
+    }
+    return buildGunKillCamTargets(this.shotHistory, timelines);
   }
 
   private getLatestVisual(): ShotVisualRecord | null {
@@ -2435,7 +2452,7 @@ export class BallisticsEngine {
       const isLatest = sv === latest;
 
       if (sv.playing) {
-        sv.progress = Math.min(1, sv.progress + dt / Math.max(0.1, sv.duration));
+        sv.progress = Math.min(1, sv.progress + (dt * this.playbackTimeScale) / Math.max(0.1, sv.duration));
         this.applyShotAtProgress(sv, sv.progress, isLatest);
         if (sv.progress >= 1) {
           sv.playing = false;

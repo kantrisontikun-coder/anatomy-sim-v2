@@ -69,6 +69,7 @@ import { LivingAnatomyController } from './livingAnatomy';
 import { buildFullBodyOrgansRig, type BuiltOrgansRig } from './organBuilder';
 import { OrganManager } from './organManager';
 import { StabController } from './stabController';
+import { KillCamController } from './killCamController';
 import { computeOuterShellAlpha } from './stabDecalLayers';
 import type { StabTraumaReport } from './stabEngine';
 import { SlashController, type SlashUiState } from './slashController';
@@ -253,6 +254,10 @@ export class BallisticsSceneManager {
   private lastCumulativeEmitTimeSec = -1;
 
   private camLerpTarget: { alpha: number; beta: number; radius: number; target: Vector3 } | null = null;
+  /** Kill-Cam wound follow-cam (read-only on wounds; owns only the camera while enabled) */
+  public readonly killCam: KillCamController;
+  /** Live stab thrust t of the latest wound while animating (null when idle) */
+  private stabLiveProgress: number | null = null;
   private elapsedTotalSec = 0;
 
   // Debug telemetry for mobile inspection panel
@@ -383,6 +388,23 @@ export class BallisticsSceneManager {
     // - In 'orbit' mode: Babylon camera handles 1-finger orbit + 2-finger zoom normally
     // - In 'aim' mode: 1-finger tap (<=10px, no multi-touch) fires; 2-finger drag/pinch orbits & zooms smoothly!
     this.bindCanvasPointerHandlers();
+
+    this.killCam = new KillCamController(this.scene, this.camera, this.canvas, {
+      getTargets: () => {
+        if (this.simulatorMode === 'firearm') return this.ballistics?.getKillCamTargets() ?? [];
+        if (this.simulatorMode === 'stab') return this.stabController?.getKillCamTargets(this.stabLiveProgress) ?? [];
+        return [];
+      },
+      getCharacterHeight: () => this.character?.worldBounds.size.y ?? 0,
+      setPlaybackTimeScale: (scale) => {
+        this.ballistics?.setPlaybackTimeScale(scale);
+        this.stabController?.setReplayTimeScale(scale);
+      },
+      getPresetBlend: () => this.camLerpTarget,
+      setPresetBlend: (blend) => {
+        this.camLerpTarget = blend;
+      },
+    });
 
     window.addEventListener('resize', () => {
       this.engine.resize();
@@ -799,7 +821,10 @@ export class BallisticsSceneManager {
           this.emitCumulativeTraumaReport(true);
           this.callbacks.onStabCompleted?.(report);
         },
-        onAnimationStateChanged: (anim) => this.callbacks.onStabAnimatingChanged?.(anim),
+        onAnimationStateChanged: (anim) => {
+          if (!anim) this.stabLiveProgress = null;
+          this.callbacks.onStabAnimatingChanged?.(anim);
+        },
         onAutoXRayRequest: () => {
           if (!this.autoXRayOnShot) return;
           const xray = this.getXRayState();
@@ -816,6 +841,7 @@ export class BallisticsSceneManager {
           }
         },
         onLiveProgress: (progress01) => {
+          this.stabLiveProgress = this.stabController?.getIsAnimating() ? progress01 : null;
           this.impactRecoil.onScrub(progress01);
         },
         onKatanaPose: (pose) => {
@@ -1200,6 +1226,7 @@ export class BallisticsSceneManager {
       return;
     }
 
+    this.killCam.deactivate();
     this.characterSwitchInFlight = true;
     try {
       // Clear all wounds, shells, timelines, vitals & highlights before swapping subject
@@ -1549,6 +1576,7 @@ export class BallisticsSceneManager {
   // --- Simulator Mode (Firearm vs Stab vs Standalone Slash Mode) ---
   setSimulatorMode(mode: SimulatorMode): void {
     if (this.simulatorMode === mode) return;
+    this.killCam.deactivate();
     // Interrupt guard: snap any paused/scrubbed latest viscera, orifice & impact recoil state to resting u = 1.0 before switching modes
     this.visceralPhysics?.commitLatestToFinal();
     this.orificeBleeding?.commitLatestToFinal();
@@ -1613,6 +1641,7 @@ export class BallisticsSceneManager {
 
   // --- Weapon, Ammo & Distance ---
   setWeapon(weaponId: WeaponId): void {
+    this.killCam.deactivate();
     this.activeWeaponId = weaponId;
     this.activeAmmoId = getDefaultAmmoForWeapon(weaponId);
     // Load the new 3D firearm (MuzzlePoint) and dispose the previous GLB
@@ -1934,6 +1963,7 @@ export class BallisticsSceneManager {
   }
 
   setPlaybackProgress(u01: number): void {
+    this.killCam.resumeFollow();
     if (this.simulatorMode === 'stab') {
       this.stabController?.setReplayProgress(u01);
       this.visceralPhysics?.onScrub(u01, 'stab', true);
@@ -1953,6 +1983,7 @@ export class BallisticsSceneManager {
   }
 
   setPlaybackPlaying(playing: boolean): void {
+    if (playing) this.killCam.resumeFollow();
     if (this.simulatorMode === 'stab') {
       this.stabController?.setReplayPlaying(playing);
       return;
@@ -2012,6 +2043,7 @@ export class BallisticsSceneManager {
   }
 
   replayLastShot(): boolean {
+    this.killCam.resumeFollow();
     if (this.simulatorMode === 'stab') {
       return this.stabController?.replayLastStab() ?? false;
     }
@@ -2040,6 +2072,7 @@ export class BallisticsSceneManager {
   }
 
   resetAllShots(): void {
+    this.killCam.deactivate();
     this.pendingImpactRecoil = null;
     this.leftLungTrauma = false;
     this.rightLungTrauma = false;
@@ -2086,6 +2119,7 @@ export class BallisticsSceneManager {
 
   // --- Camera Presets ---
   setCameraPreset(preset: CameraPreset, instant = false): void {
+    this.killCam.deactivate();
     const isPortrait = window.innerHeight > window.innerWidth;
     const bodyTarget = new Vector3(0, 0.85, 0);
     let alpha = Math.PI / 2;
@@ -2308,6 +2342,7 @@ export class BallisticsSceneManager {
   /** Clean teardown of organ physics, weapon controllers, character, scene, and engine */
   dispose(): void {
     this.engine.stopRenderLoop();
+    this.killCam.dispose();
     this.traumaRegistry.resetAll();
     this.organManager.dispose();
     this.livingAnatomy?.dispose();

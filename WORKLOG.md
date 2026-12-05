@@ -1,6 +1,13 @@
 # Agent Worklog
 > Newest entries at the top. Each entry mirrors its corresponding Pull Request.
 
+## 2026-12-05 | feat: Kill-Cam wound follow-cam for Gun & Stab (deterministic f(t), mobile inspector pill)
+- New `killCamTargets.ts` (read-only `KillCamWoundTarget[]` adapter) + `killCamController.ts` (camera choreography,
+  touch-to-inspect pause, exact camera save/restore, `mountKillCamUi`). Gun exposes all accumulated hitting shots.
+- Live playback slow-mo (~0.35x dt) only while Kill-Cam is ON and the timeline plays; f(t) unchanged.
+- 🎥 toggle in `#replay-scrubber-bar` (default OFF) + floating pill (`ตามวิถี` / `เข้า` / `ออก` / `ข้าง`, `< i/N >`).
+- No changes to wound decals, blood, organ hit detection, X-Ray, weapon models or slash mode.
+
 ## 2026-12-05 | fix: stab entry through garment-only body shell (Qingxiao chest), clothed-model verification
 - `stabController.ts` `pickGarmentShellEntry`: when organs/bones are hit before any flesh along the aim ray, enter
   through the innermost character shell mesh (<= 6 cm outside the anatomy) instead of the back-wall skin.

@@ -1537,6 +1537,105 @@ body.mode-aim-cursor #render-canvas {
   cursor: pointer;
 }
 
+/* Kill-Cam toggle (inside scrubber bar) + floating inspector pill */
+.replay-scrubber-wrap {
+  position: relative;
+}
+
+.scrubber-killcam-btn {
+  appearance: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(26, 39, 50, 0.7);
+  font-size: 0.8rem;
+  line-height: 1;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  opacity: 0.72;
+}
+
+.scrubber-killcam-btn.active {
+  opacity: 1;
+  border-color: rgba(244, 63, 94, 0.7);
+  background: rgba(244, 63, 94, 0.24);
+  box-shadow: 0 0 0 1px rgba(244, 63, 94, 0.25);
+}
+
+.killcam-pill {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  max-width: calc(100vw - 16px);
+  padding: 3px;
+  border-radius: 99px;
+  white-space: nowrap;
+  z-index: 2;
+}
+
+.killcam-pill.hidden,
+.killcam-pill .hidden {
+  display: none;
+}
+
+.killcam-view-btn,
+.killcam-nav-btn {
+  appearance: none;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 99px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #e2e8f0;
+  font-family: var(--font-sans);
+  font-size: 0.68rem;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.killcam-view-btn.active {
+  border-color: rgba(244, 63, 94, 0.6);
+  background: rgba(244, 63, 94, 0.22);
+  color: #fecdd3;
+}
+
+.killcam-view-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.killcam-nav-btn {
+  width: 26px;
+  padding: 0;
+  font-size: 0.9rem;
+}
+
+.killcam-counter {
+  font-family: var(--font-mono);
+  font-size: 0.64rem;
+  color: var(--text-secondary);
+  min-width: 24px;
+  text-align: center;
+}
+
+@media (max-width: 420px) {
+  .replay-scrubber {
+    gap: 5px;
+  }
+  .killcam-view-btn {
+    padding: 0 7px;
+  }
+}
+
 /* Ballistic Path Flowchart inside Medical Report */
 .ballistic-flowchart {
   display: flex;
