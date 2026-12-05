@@ -1,10 +1,22 @@
 # Handoff State
 - **Last Updated:** 2026-12-05
-- **Base Commit:** `fcb12cd` (origin/main)
+- **Base Commit:** `80c26ba` (origin/main)
 - **Build Status:** Passing (`npx tsc --noEmit` + `npm run build`; Vite warns about >3 MB chunk)
 - **Live URL:** `https://kantrisontikun-coder.github.io/anatomy-sim-v2/` (inferred from Pages workflow)
 
-## Current Focus & Recent Milestone
+## Current Focus: Kill-Cam (wound follow-cam, Gun + Stab)
+- `src/scene/killCamTargets.ts`: read-only `KillCamWoundTarget[]` (cloned entry/exit/dir/depth/t/playing) built from
+  `BallisticsEngine.getKillCamTargets()` (all accumulated hitting shots) and `StabController.getKillCamTargets(liveT)`.
+- `src/scene/killCamController.ts`: Auto-Follow pose = pure f(t) keyframes (radius = fraction of character height,
+  min 0.16H; beta clamped [0.25, PI-0.25]; shortest-angle alpha; near-vertical dir -> fallback side axis). Views:
+  follow / entry / exit / side; `< i/N >` cycles wounds. Drag > 4px / pinch / wheel pauses (manual orbit); scrub,
+  Play/Replay, `ตามวิถี`, or a new shot/stab resumes. Live playback slow-mo = dt x0.35 from contact (speed only).
+- Saves/restores alpha, beta, radius, target, radius/beta limits, minZ (0.015 while on), and `camLerpTarget`.
+  `killCam.deactivate()` on toggle OFF, `resetAllShots`, `setCharacter`, `setWeapon`, `setSimulatorMode`, `setCameraPreset`.
+- UI: `#btn-killcam` (🎥) in `#replay-scrubber-bar`; pill `.killcam-pill` mounted by `mountKillCamUi` above the bar.
+- Stab live thrust itself is not slowed (only stab replay + gun playback). Slash: no targets.
+
+## Previous Milestone (Stab blood)
 - Stab blood = 3-phase hemodynamics driven by the deterministic stab timeline `t` (`src/scene/stabHemodynamics.ts`):
   - Phase 1 entry (contact 0.25..0.30): seam seep only (skin ribbons/cloth gated to <= 5%), NO airborne spray.
   - Phase 2 tamponade (0.30..0.65): slow skin-hugging trickle (gate -> 42% withdrawn / 58% embedded) + 2-3 slow drops.
@@ -42,6 +54,8 @@
 - zOffset: bruise -2 < wound slit -4 < blood stain/trail/mouth stains -6. Never scale CreateDecal meshes.
 
 ## Recently Modified Files
+- Kill-Cam: `killCamController.ts`, `killCamTargets.ts` (new); hooks in `BallisticsSceneManager.ts`, `ballisticsEngine.ts`,
+  `stabController.ts` (read-only getters + playback dt scale), `hud.ts` (button + mount), `styles/main.css`.
 - `src/scene/stabHemodynamics.ts` (new), `src/scene/bloodSystem.ts`, `src/scene/stabController.ts` (+ shell entry)
 - `src/orificeBleedingEngine.ts`, `src/scene/BallisticsSceneManager.ts` (hitOrganIds to blood, X-Ray -> mouth stains)
 
@@ -61,6 +75,8 @@
 - Draco decoder loads from `cdn.babylonjs.com` (headless tests must route it to `node_modules/@babylonjs/core/assets/Draco`).
 
 ## Immediate Next Step
+- Device check Kill-Cam at 390px: 🎥 fits in bar; gun shot follows + slows at penetration; scrub is deterministic;
+  stab 3/4 entry -> depth arc -> pullback; drag pauses; Reset/char/weapon switch restore the exact prior view.
 - Device check on Qingxiao/Zhezhi with X-Ray OFF: stab chest through the dress -> dress soaks, mouth blood.
 - Device check: stab chest (lung/heart) -> scrub t: no spray at contact, slow drops mid, release on withdraw;
   mouth drops leave small glossy stains on sternum/clothing; X-Ray slider fades them; rewind removes them.

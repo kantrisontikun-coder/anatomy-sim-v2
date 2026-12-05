@@ -44,6 +44,7 @@ import {
   type StabDecalSideInput,
 } from './stabDecalLayers';
 import type { ReplayScrubberState, SlowMoSpeed } from '../types';
+import { buildStabKillCamTargets, type KillCamWoundTarget, type StabWoundSample } from './killCamTargets';
 import {
   createStabReplayPhases,
   getMeleePhaseLabel,
@@ -573,6 +574,37 @@ export class StabController {
     };
   }
 
+  /** Kill-Cam replay dt multiplier (speed only; f(t) unchanged) */
+  private replayTimeScale = 1;
+
+  setReplayTimeScale(scale: number): void {
+    this.replayTimeScale = Number.isFinite(scale) ? Math.max(0.05, Math.min(1, scale)) : 1;
+  }
+
+  /**
+   * Read-only Kill-Cam targets for every committed stab wound. `liveProgress` is the live thrust t of the
+   * latest wound while it is still animating (null when idle).
+   */
+  getKillCamTargets(liveProgress: number | null): KillCamWoundTarget[] {
+    const samples: StabWoundSample[] = [];
+    for (const w of this.committedWounds) {
+      if (w.isDisposed()) continue;
+      const isLive = this.isAnimating && w === this.latestCommitted && liveProgress !== null;
+      const isReplay = !isLive && w === this.replayWound && this.replaySnapshot !== null;
+      samples.push({
+        woundId: w.woundId,
+        entry: w.result.entryPoint,
+        exit: w.result.exitPoint,
+        forward: w.result.basis.forward,
+        depthWorld: w.result.actualDepthCm * CM_TO_WORLD,
+        t: isLive ? (liveProgress ?? 1) : isReplay ? this.replayProgress : 1,
+        playing: isLive || (isReplay && this.replayPlaying),
+        penetrationEndT: isReplay && this.replaySnapshot ? this.replaySnapshot.penetrationEndT : 0.75,
+      });
+    }
+    return buildStabKillCamTargets(samples);
+  }
+
   private emitReplayState(): void {
     this.callbacks.onReplayStateChanged?.(this.getReplayScrubberState());
   }
@@ -694,7 +726,7 @@ export class StabController {
       }
       const dtSec = Math.min(this.scene.getEngine().getDeltaTime() / 1000, 0.05);
       const durSec = MELEE_REPLAY_DURATIONS_SEC[this.replaySpeed];
-      this.replayProgress = Math.min(1, this.replayProgress + dtSec / durSec);
+      this.replayProgress = Math.min(1, this.replayProgress + (dtSec * this.replayTimeScale) / durSec);
       this.applyStabReplayAtProgress(this.replayProgress);
       if (this.replayProgress >= 1) {
         this.replayPlaying = false;

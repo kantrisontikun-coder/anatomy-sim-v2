@@ -23,6 +23,7 @@ function stabOptionLabel(id: BladePresetId): string {
   return `${p.shortNameTh} ${p.bladeLengthCm} ซม.`;
 }
 import type { BallisticsSceneManager } from '../scene/BallisticsSceneManager';
+import { mountKillCamUi } from '../scene/killCamController';
 import type { StabAimDirectionMode } from '../scene/stabController';
 import type { StabTraumaReport } from '../scene/stabEngine';
 import type { QuickArcOrientation, SlashUiState } from '../scene/slashController';
@@ -565,6 +566,7 @@ export class BallisticsHudController {
               />
             </div>
             <button type="button" id="btn-scrubber-speed" class="scrubber-speed-btn" title="สลับความเร็วภาพช้า / ข้ามเวลา">2.0 วิ</button>
+            <button type="button" id="btn-killcam" class="scrubber-killcam-btn" title="Kill-Cam: กล้องติดตามบาดแผล" aria-label="Kill-Cam" aria-pressed="false">🎥</button>
             <button type="button" id="btn-scrubber-collapse" class="scrubber-collapse-btn" title="พับแถบเวลา">▾</button>
           </div>
           <button type="button" id="btn-scrubber-expand" class="scrubber-expand-pill glass-panel hud-interactive hidden" title="เปิดแถบควบคุมภาพช้าและไทม์แลปส์เลือด">
@@ -782,6 +784,7 @@ export class BallisticsHudController {
     this.scrubberSlider = this.root.querySelector('#slider-scrubber')!;
     this.scrubberPhaseEl = this.root.querySelector('#scrubber-phase')!;
     this.scrubberSpeedBtn = this.root.querySelector('#btn-scrubber-speed')!;
+    mountKillCamUi(this.root, this.sceneManager.killCam);
 
     this.weaponPillBtn = this.root.querySelector('#btn-weapon-sheet')!;
     this.weaponPillLabelEl = this.root.querySelector('#weapon-pill-label')!;
