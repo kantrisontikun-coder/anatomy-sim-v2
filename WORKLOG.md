@@ -1,6 +1,20 @@
 # Agent Worklog
 > Newest entries at the top. Each entry mirrors its corresponding Pull Request.
 
+## 2026-12-05 | fix: unified mesh classes (clothing/flesh/organ), X-Ray shell-only, dynamic orifice anchors
+- Root cause: Qingxiao V2/Zhezhi organs (`ORG_*`/`BONE_*`) were not detected (profile looked for an `Empty` root) →
+  organs treated as outer skin (faded by X-Ray, pickable as flesh) and procedural organs were built on top.
+- New `src/scene/meshClassifier.ts`: auto-detect organs (prefix/material), classify outer meshes as clothing/flesh;
+  Zhezhi `char_zhezhi_XX` overrides; skin+garment atlas meshes = `mixed`, resolved per hit by texel skin-tone test.
+- Only flesh/mixed meshes are `isCharacterBody`; all ballistics/slash/stab picks go through `multiPickFlesh`/`pickFirstFlesh`
+  so clothing never bleeds and rays continue to flesh/organs behind.
+- Orifice bleeding: head-region flesh detection (no face material needed), anchors from 3D incisors/alar cartilage with
+  face-proportion guards; nose-sweep clamp. Same code path for every character.
+- Files: meshClassifier.ts (new), characterLoader.ts, orificeBleedingEngine.ts, BallisticsSceneManager.ts, ballisticsEngine.ts,
+  slashController.ts, slashEngine.ts, stabController.ts, stabEngine.ts, config/characters.ts, types/index.ts
+- Verification: tsc + build pass; headless load of 3 characters: organs 71/198/165 embedded, 0 procedural, organ alpha 1.0 in X-Ray,
+  shots through clothing hit skin behind, lung/head shots spawn mouth/nose blood on all 3.
+
 ## 2026-12-05 | fix: X-Ray organ white glow + Qingxiao V2 + Zhezhi
 - Qingxiao -> `Qingxiao_anatomy_v02.glb`; added `Zhezhi` (`Zhezhi_anatomyV1.glb`, reuses Qingxiao profile).
 - Root cause: GlowLayer with empty includedOnly list glows every emissive mesh (organs). Disabled layer; organ materials reset emissive to 0 on load.

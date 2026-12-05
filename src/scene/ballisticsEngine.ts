@@ -36,6 +36,7 @@ import type {
 import { resolveOrganIdAtWorldPoint } from './embeddedOrganMapper';
 import type { BuiltOrgansRig } from './organBuilder';
 import type { CommittedOrganDamage, TraumaRegistry } from './traumaRegistry';
+import { multiPickFlesh } from './meshClassifier';
 
 const SPEED_DURATIONS_SEC: Record<SlowMoSpeed, number> = {
   normal: 0.4,
@@ -686,7 +687,7 @@ export class BallisticsEngine {
       Boolean(m.metadata?.isCharacterBody) && m.isVisible;
     const organPredicate = (m: AbstractMesh): boolean => Boolean(m.metadata?.isOrgan);
 
-    const bodyFwdHits = (this.scene.multiPickWithRay(fwdRay, bodyPredicate) || [])
+    const bodyFwdHits = multiPickFlesh(this.scene, fwdRay, bodyPredicate)
       .filter((h) => h.hit && h.pickedPoint)
       .sort((a, b) => a.distance - b.distance);
 
@@ -799,7 +800,7 @@ export class BallisticsEngine {
     ): { dExit: number; point: Vector3; normal: Vector3 } => {
       const rOrigin = segOrigin.add(segDir.scale(segLen));
       const rHits = (
-        preRevHits ?? this.scene.multiPickWithRay(new Ray(rOrigin, segDir.scale(-1), segLen), bodyPredicate) ?? []
+        preRevHits ?? multiPickFlesh(this.scene, new Ray(rOrigin, segDir.scale(-1), segLen), bodyPredicate)
       )
         .filter((h) => h.hit && h.pickedPoint)
         .sort((a, b) => a.distance - b.distance);
@@ -828,7 +829,7 @@ export class BallisticsEngine {
     };
 
     // Reverse ray for initial straight exit surface
-    const bodyRevHits = this.scene.multiPickWithRay(revRay, bodyPredicate);
+    const bodyRevHits = multiPickFlesh(this.scene, revRay, bodyPredicate);
     let bodyExit = findBodyExit(ray.origin, dir, dEntry, maxLen, bodyRevHits);
     const sortedSpans = collectOrganSpans(ray.origin, dir, maxLen, organFwdHitsRaw);
 

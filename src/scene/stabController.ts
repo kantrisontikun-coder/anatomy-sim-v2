@@ -34,6 +34,7 @@ import {
   type StabSimulationResult,
   type StabTraumaReport,
 } from './stabEngine';
+import { multiPickFlesh } from './meshClassifier';
 import type { ReplayScrubberState, SlowMoSpeed } from '../types';
 import {
   createStabReplayPhases,
@@ -984,9 +985,9 @@ export class StabController {
     const rawHits =
       (this.callbacks.withRestPose
         ? this.callbacks.withRestPose(() =>
-            this.scene.multiPickWithRay(pickRay, isOuterBodySkinMesh)
+            multiPickFlesh(this.scene, pickRay, isOuterBodySkinMesh)
           )
-        : this.scene.multiPickWithRay(pickRay, isOuterBodySkinMesh)) ?? [];
+        : multiPickFlesh(this.scene, pickRay, isOuterBodySkinMesh)) ?? [];
     const sortedSkinHits = rawHits
       .filter(
         (h): h is PickingInfo =>

@@ -34,6 +34,7 @@ import {
   type PhysiologyState,
 } from '../organVitalityController';
 import { OrificeBleedingEngine } from '../orificeBleedingEngine';
+import { pickFirstFlesh } from './meshClassifier';
 import { VisceralPhysicsEngine } from '../visceralPhysicsEngine';
 import type {
   AmmoTypeId,
@@ -591,7 +592,8 @@ export class BallisticsSceneManager {
     this.orificeBleeding.bindCharacter(
       this.character.meshes,
       this.character.worldBounds,
-      this.activeCharacterId
+      this.activeCharacterId,
+      this.character.internalMeshes
     );
     this.livingAnatomy = new LivingAnatomyController(
       this.scene,
@@ -1297,7 +1299,8 @@ export class BallisticsSceneManager {
       this.orificeBleeding?.bindCharacter(
         this.character.meshes,
         this.character.worldBounds,
-        charId
+        charId,
+        this.character.internalMeshes
       );
 
       this.organManager.scanCharacter(
@@ -1672,7 +1675,8 @@ export class BallisticsSceneManager {
     const ray = this.scene.createPickingRay(x, y, null, this.camera, false);
 
     // Snap 3D pistol aim to exact target point and read muzzle_point world origin
-    const bodyPick = this.scene.pickWithRay(
+    const bodyPick = pickFirstFlesh(
+      this.scene,
       ray,
       (m) => Boolean(m.metadata?.isCharacterBody) && m.isVisible
     );

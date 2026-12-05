@@ -367,6 +367,41 @@ function addOrificeContrib(
   map[id] = { intensity: nextIntensity, bloodKind: nextKind };
 }
 
+/** Dental arch + nasal cartilage bounds from real 3D anatomy meshes (Z-Anatomy naming/materials). */
+function resolveFacialAnatomyLandmarks(
+  anatomyMeshes: readonly AbstractMesh[],
+  getBounds: (m: AbstractMesh) => { min: Vector3; max: Vector3 }
+): { teeth: { min: Vector3; max: Vector3 } | null; nose: { min: Vector3; max: Vector3 } | null } {
+  const FRONT_TOOTH_RE = /incisor|canine/i;
+  const NOSE_RE = /alar_cartilage|alar cartilage|nasal_cartilage|septal_cartilage/i;
+  const union = (list: AbstractMesh[]) => {
+    if (list.length === 0) return null;
+    const min = new Vector3(Infinity, Infinity, Infinity);
+    const max = new Vector3(-Infinity, -Infinity, -Infinity);
+    for (const m of list) {
+      m.computeWorldMatrix(true);
+      m.refreshBoundingInfo(false, false);
+      const b = getBounds(m);
+      min.minimizeInPlace(b.min);
+      max.maximizeInPlace(b.max);
+    }
+    return Number.isFinite(min.x) && Number.isFinite(max.x) ? { min, max } : null;
+  };
+  const live = anatomyMeshes.filter((m) => !m.isDisposed() && m.getTotalVertices() > 0);
+  const nameOf = (m: AbstractMesh) => `${m.name} ${m.parent?.name ?? ''}`;
+  let teethList = live.filter((m) => FRONT_TOOTH_RE.test(nameOf(m)));
+  if (teethList.length === 0) {
+    // Unnamed dentition (e.g. Chisa `Organ_Object_80` with material "Teeth"): use small tooth meshes only
+    teethList = live.filter((m) => {
+      if (!/^teeth/i.test((m.material?.name ?? '').trim())) return false;
+      const b = getBounds(m);
+      return b.max.y - b.min.y < 0.08 && b.max.x - b.min.x < 0.09;
+    });
+  }
+  const noseList = live.filter((m) => NOSE_RE.test(nameOf(m)));
+  return { teeth: union(teethList), nose: union(noseList) };
+}
+
 function isExcludedFacialSubMesh(mesh: AbstractMesh): boolean {
   const matName = ((mesh.metadata?.materialName as string | undefined) ?? mesh.material?.name ?? '').toLowerCase();
   const nodeName = mesh.name.toLowerCase();
@@ -566,7 +601,8 @@ export class OrificeBleedingEngine {
   bindCharacter(
     meshes: readonly AbstractMesh[],
     worldBounds: { min: Vector3; max: Vector3; size: Vector3 },
-    _characterId?: CharacterId
+    _characterId?: CharacterId,
+    anatomyMeshes: readonly AbstractMesh[] = []
   ): void {
     this.disposeOrificeRigs();
     this.facialTraceMeshes.clear();
@@ -641,6 +677,7 @@ export class OrificeBleedingEngine {
         surfaceType?: string;
         isCharacterBody?: boolean;
         materialName?: string;
+        meshClass?: string;
       };
       const matLow = (meta.materialName ?? m.material?.name ?? '').toLowerCase();
 
@@ -653,8 +690,17 @@ export class OrificeBleedingEngine {
       }
 
       if (meta.isCharacterBody && !isExcludedFacialSubMesh(m)) {
+        // Any pure-flesh mesh living in the head region (top ~22% of the body) also qualifies, so
+        // GLBs without semantic face material names (e.g. Zhezhi `char_zhezhi_04`) bind automatically.
+        const bbW = m.getBoundingInfo().boundingBox;
+        const isHeadRegionFlesh =
+          meta.meshClass === 'flesh' &&
+          bbW.minimumWorld.y >= worldBounds.max.y - worldBounds.size.y * 0.22;
         const isFaceCandidate =
-          meta.category === 'face' || matLow === 'face' || matLow.includes('face_nevus');
+          meta.category === 'face' ||
+          matLow === 'face' ||
+          matLow.includes('face_nevus') ||
+          isHeadRegionFlesh;
         const pb = isFaceCandidate
           ? getPrimitiveBounds(m)
           : {
@@ -745,8 +791,13 @@ export class OrificeBleedingEngine {
         }
       }
       if (Number.isFinite(bestZ)) {
-        noseTipY = bestY;
-        noseTipZ = bestZ;
+        // Stylised faces barely protrude at the nose; keep the sweep result inside the
+        // anthropometric nose band (24-38% of face height) or fall back to the proportional default.
+        const rel = (bestY - faceMin.y) / faceH;
+        if (rel >= 0.24 && rel <= 0.38) {
+          noseTipY = bestY;
+          noseTipZ = bestZ;
+        }
       }
     }
 
@@ -797,6 +848,42 @@ export class OrificeBleedingEngine {
       if (mHalfX >= 0.008 && mHalfX <= 0.024) {
         mouthCornerX = Math.max(0.011, Math.min(0.017, mHalfX * 0.92));
       }
+    }
+
+    // 5b. Dynamic landmarks from the real 3D skull/jaw/teeth/nasal cartilage (any character)
+    const anatomy = resolveFacialAnatomyLandmarks(anatomyMeshes, getPrimitiveBounds);
+    let faceCenterXAdj = faceCenterX;
+    if (anatomy.teeth) {
+      const t = anatomy.teeth;
+      const teethCx = (t.min.x + t.max.x) * 0.5;
+      const teethCy = (t.min.y + t.max.y) * 0.5;
+      // Accept only when the dentition sits in the lower third of the measured face (guards skulls
+      // that do not match stylised face proportions, e.g. teeth at the anime eye line)
+      const teethRel = (teethCy - faceMin.y) / faceH;
+      const insideFace =
+        teethCx > faceMin.x && teethCx < faceMax.x && teethRel >= 0.08 && teethRel <= 0.3;
+      if (insideFace) {
+        faceCenterXAdj = teethCx;
+        if (mouthMeshes.length === 0) {
+          mouthY = teethCy;
+          const halfW = (t.max.x - t.min.x) * 0.5;
+          mouthCornerX = Math.max(0.011, Math.min(0.017, halfW * 0.6));
+        }
+      }
+    }
+    if (anatomy.nose && noseMeshes.length === 0) {
+      const n = anatomy.nose;
+      const ny = (n.min.y + n.max.y) * 0.5;
+      if (ny > mouthY && ny < faceMax.y) {
+        noseTipY = ny;
+        noseTipZ = Math.max(noseTipZ, n.max.z);
+      }
+    } else if (anatomy.teeth && noseMeshes.length === 0 && !primaryFaceMesh) {
+      // No nose geometry at all: place the nose by head proportion above the dental arch
+      noseTipY = mouthY + Math.max(0.012, (faceMax.y - mouthY) * 0.16);
+    }
+    if (noseTipY <= mouthY + 0.006) {
+      noseTipY = mouthY + Math.max(0.012, faceH * 0.12);
     }
 
     const nostrilY = Math.max(mouthY + faceH * 0.06, noseTipY - faceH * 0.058);
@@ -853,27 +940,27 @@ export class OrificeBleedingEngine {
       };
     };
 
-    const mouthCenterSnap = snapFront(faceCenterX, mouthY, noseTipZ - 0.015, new Vector3(0, -0.08, 1));
+    const mouthCenterSnap = snapFront(faceCenterXAdj, mouthY, noseTipZ - 0.015, new Vector3(0, -0.08, 1));
     const mouthLeftSnap = snapFront(
-      faceCenterX - mouthCornerX,
+      faceCenterXAdj - mouthCornerX,
       mouthY + 0.001,
       noseTipZ - 0.018,
       new Vector3(-0.22, -0.06, 0.97)
     );
     const mouthRightSnap = snapFront(
-      faceCenterX + mouthCornerX,
+      faceCenterXAdj + mouthCornerX,
       mouthY + 0.001,
       noseTipZ - 0.018,
       new Vector3(0.22, -0.06, 0.97)
     );
     const nostrilLeftSnap = snapFront(
-      faceCenterX - nostrilOffsetX,
+      faceCenterXAdj - nostrilOffsetX,
       nostrilY,
       noseTipZ - 0.008,
       new Vector3(-0.18, -0.22, 0.96)
     );
     const nostrilRightSnap = snapFront(
-      faceCenterX + nostrilOffsetX,
+      faceCenterXAdj + nostrilOffsetX,
       nostrilY,
       noseTipZ - 0.008,
       new Vector3(0.18, -0.22, 0.96)

@@ -36,6 +36,7 @@ import {
   getCachedSlashWoundMaterial,
 } from './woundMaterials';
 import type { SlashKatanaPose } from './weaponModelController';
+import { multiPickFlesh, pickFirstFlesh } from './meshClassifier';
 export type { SlashKatanaPose };
 
 export type QuickArcOrientation = 'horizontal' | 'diag_down' | 'diag_up';
@@ -808,7 +809,7 @@ export class SlashController {
         if (dir.lengthSquared() < 1e-6) continue;
         const rayLen = dir.length() + 1.2;
         dir.normalize();
-        const pick = this.scene.pickWithRay(new Ray(camPos, dir, rayLen), isOuterBodyMesh, false);
+        const pick = pickFirstFlesh(this.scene, new Ray(camPos, dir, rayLen), isOuterBodyMesh);
         if (pick && pick.hit && isFiniteVec3(pick.pickedPoint)) {
           const rawN = pick.getNormal(true);
           const norm = isFiniteVec3(rawN) && rawN.lengthSquared() > 1e-6 ? rawN.normalize() : dir.scale(-1);
@@ -824,7 +825,7 @@ export class SlashController {
     if (rect.width > 0 && rect.height > 0) {
       const ray = this.scene.createPickingRay(rect.width * 0.5, rect.height * 0.48, null, this.camera, false);
       if (isFiniteVec3(ray.direction) && ray.direction.lengthSquared() > 1e-8) {
-        const pick = this.scene.pickWithRay(ray, isOuterBodyMesh, false);
+        const pick = pickFirstFlesh(this.scene, ray, isOuterBodyMesh);
         if (pick && pick.hit && isFiniteVec3(pick.pickedPoint)) {
           const rawN = pick.getNormal(true);
           const norm = isFiniteVec3(rawN) && rawN.lengthSquared() > 1e-6 ? rawN.normalize() : ray.direction.scale(-1).normalize();
@@ -1423,7 +1424,7 @@ export class SlashController {
     const rect = this.canvas.getBoundingClientRect();
     const ray = this.scene.createPickingRay(clientX - rect.left, clientY - rect.top, null, this.camera, false);
     if (!isFiniteVec3(ray.direction) || ray.direction.lengthSquared() < 1e-8) return;
-    const pick = this.runAtRestPose(() => this.scene.pickWithRay(ray, isOuterBodyMesh, false));
+    const pick = this.runAtRestPose(() => pickFirstFlesh(this.scene, ray, isOuterBodyMesh));
     if (!pick || !pick.hit || !isFiniteVec3(pick.pickedPoint)) {
       if (this.activeRun.length > 0) { this.strokeRuns.push(this.activeRun); this.activeRun = []; }
       return;
@@ -1463,7 +1464,7 @@ export class SlashController {
     const rect = this.canvas.getBoundingClientRect();
     const ray = this.scene.createPickingRay(clientX - rect.left, clientY - rect.top, null, this.camera, false);
     if (!isFiniteVec3(ray.direction) || ray.direction.lengthSquared() < 1e-8) return;
-    const pick = this.runAtRestPose(() => this.scene.pickWithRay(ray, isOuterBodyMesh, false));
+    const pick = this.runAtRestPose(() => pickFirstFlesh(this.scene, ray, isOuterBodyMesh));
     if (!pick || !pick.hit || !isFiniteVec3(pick.pickedPoint)) return;
     const rawN = pick.getNormal(true);
     const norm = isFiniteVec3(rawN) && rawN.lengthSquared() > 1e-6 ? rawN.normalize() : ray.direction.scale(-1).normalize();
@@ -1487,7 +1488,7 @@ export class SlashController {
     this.runAtRestPose(() => {
       for (let i = 0; i < 25; i++) {
         const origin = anchorPoint.add(sweepAxis.scale((i / 24 - 0.5) * spanWorld)).subtract(v.scale(0.24));
-        const pick = this.scene.pickWithRay(new Ray(origin, v, 0.59), isOuterBodyMesh, false);
+        const pick = pickFirstFlesh(this.scene, new Ray(origin, v, 0.59), isOuterBodyMesh);
         if (!pick || !pick.hit || !isFiniteVec3(pick.pickedPoint)) {
           if (currentRun.length > 0) { runs.push(currentRun); currentRun = []; }
           continue;
@@ -2030,13 +2031,13 @@ export class SlashController {
     const probeStart = midPt.subtract(sweepFwd.scale(0.22));
     const fwdRay = new Ray(probeStart, sweepFwd, 0.78);
     let bodyPred: (m: AbstractMesh) => boolean = isBareSkinBodyMesh;
-    let fwdHits = (this.scene.multiPickWithRay(fwdRay, bodyPred) ?? [])
+    let fwdHits = multiPickFlesh(this.scene, fwdRay, bodyPred)
       .filter((h) => Boolean(h.hit && h.pickedMesh && isFiniteVec3(h.pickedPoint) && h.distance >= 0.01))
       .sort((a, b) => a.distance - b.distance);
 
     if (fwdHits.length === 0) {
       bodyPred = isOuterBodyMesh;
-      fwdHits = (this.scene.multiPickWithRay(fwdRay, bodyPred) ?? [])
+      fwdHits = multiPickFlesh(this.scene, fwdRay, bodyPred)
         .filter((h) => Boolean(h.hit && h.pickedMesh && isFiniteVec3(h.pickedPoint) && h.distance >= 0.01))
         .sort((a, b) => a.distance - b.distance);
     }
@@ -2059,7 +2060,7 @@ export class SlashController {
     // Cap probe distance to 0.40 m so we stay strictly on the local body segment and ignore distant limbs.
     const revOrigin = pIn.add(sweepFwd.scale(0.40));
     const revRay = new Ray(revOrigin, sweepFwd.scale(-1), 0.38);
-    const revHits = (this.scene.multiPickWithRay(revRay, bodyPred) ?? [])
+    const revHits = multiPickFlesh(this.scene, revRay, bodyPred)
       .filter((h) => Boolean(h.hit && h.pickedMesh && isFiniteVec3(h.pickedPoint)))
       .sort((a, b) => a.distance - b.distance);
 
@@ -2154,7 +2155,7 @@ export class SlashController {
 
       const rayOrigin = M.add(dir.scale(probeStartOffset));
       const inwardRay = new Ray(rayOrigin, dir.scale(-1), probeLen);
-      const hit = this.scene.pickWithRay(inwardRay, bodyPred, false);
+      const hit = pickFirstFlesh(this.scene, inwardRay, bodyPred);
       if (hit && hit.hit && isFiniteVec3(hit.pickedPoint)) {
         const pt = hit.pickedPoint;
         const r = Vector3.Dot(pt.subtract(M), dir);

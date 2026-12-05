@@ -1,43 +1,42 @@
 # Handoff State
 - **Last Updated:** 2026-12-05
-- **Base Commit:** `469a271` (origin/main)
+- **Base Commit:** `7080b3c` (origin/main)
 - **Build Status:** Passing (`npx tsc --noEmit` + `npm run build`; Vite warns about >3 MB chunk)
 - **Live URL:** `https://kantrisontikun-coder.github.io/anatomy-sim-v2/` (inferred from Pages workflow)
 
 ## Current Focus & Recent Milestone
-- Central weapon registry `src/config/weaponsConfig.ts` is now the single source of truth for every weapon:
-  model file, markers, rotation offset, real-world length, handling (recoil/flash/hold), and full physics.
-- `data/weapons.ts`, `scene/bladePresets.ts`, `scene/slashWeapons.ts` derive their tables from it (engine API unchanged).
-- 9 weapon GLBs in the menu: firearms (Glock 19, M1911 → legacy `weapon_pistol.glb`; Desert Eagle, M4A1, M24, R870)
-  and melee (Flip knife, KA-BAR, Machete, legacy Katana).
-- `WeaponModelController` keeps one firearm slot and one melee slot; switching loads the new GLB and disposes the
-  old one (meshes/materials/textures/animation groups). Verified: scene mesh count returns to baseline.
-- Modern GLBs: forward from markers (`BladeBase→BladeTip`, origin→`MuzzlePoint` flattened onto the bore axis), up = Blender +Z,
-  global/per-weapon `rotationOffsetDeg`. Muzzle flash/trajectory originate at `MuzzlePoint`.
-- Measured `BladeBase→BladeTip` length overrides `bladeLengthCm` (stab depth / slash reach) when plausible (0.6–1.5× config).
+- Unified character mesh classes for every GLB (`src/scene/meshClassifier.ts`):
+  - `organ`: auto-detected by `ORG_` / `BONE_` / `Organ_` names (or profile prefix/root) and Z-Anatomy tissue materials.
+  - `clothing`: `CLOTH_` / `HAIR_` / `ACC_` names, hair/cloth/accessory materials. Not pickable, never bleeds.
+  - `flesh`: `SKIN_` names, skin/face materials. Only flesh (and `mixed`) sets `metadata.isCharacterBody`.
+  - `mixed`: meshes baking skin + garment in one atlas (Zhezhi `char_zhezhi_02/07/10/11/12`); hit counts as flesh only if
+    the albedo texel at the hit UV is skin-toned (`isFleshHit`, 256² CPU texel cache built once at load).
+- Ballistics/slash/stab picks use `multiPickFlesh` / `pickFirstFlesh` → shots through clothing continue to flesh/organs.
+- Procedural organs are only built when a GLB has no 3D organ meshes (all 3 current characters use embedded organs).
+- X-Ray fades only outer meshes (flesh + clothing); organ/bone materials untouched (opacity from organ layer panel).
+- Orifice (mouth/nose) bleeding: same code for every character. Face mesh = face material OR flesh mesh in top 22% of body;
+  mouth/nose from 3D incisors / alar cartilage when they fit face proportions; nose sweep clamped to 24–38% of face height.
 
 ## Recently Modified Files
-- `src/config/weaponsConfig.ts` (new), `src/scene/weaponModelController.ts`, `src/scene/BallisticsSceneManager.ts`
-- `src/data/weapons.ts`, `src/data/ammoTypes.ts`, `src/scene/bladePresets.ts`, `src/scene/slashWeapons.ts`, `src/types/index.ts`
-- `src/ui/hud.ts` (menu built from config, grouped), `src/dismembermentEngine.ts` (sever thresholds for flip_knife/kabar)
-- `public/models/weapon_machete .glb` → `weapon_machete.glb` (rename approved by user)
+- `src/scene/meshClassifier.ts` (new), `src/scene/characterLoader.ts`, `src/orificeBleedingEngine.ts`
+- `src/scene/BallisticsSceneManager.ts`, `ballisticsEngine.ts`, `slashController.ts`, `slashEngine.ts`, `stabController.ts`, `stabEngine.ts`
+- `src/config/characters.ts` (Qingxiao: removed wrong `internalOrganRootName: 'Empty'`; Zhezhi `meshClassOverrides`), `src/types/index.ts`
 
 ## Protected & Do-Not-Break Rules
 - Preserve mobile viewport layout and touch controls.
 - Do not modify or delete critical static assets or core deploy configs unless requested.
 - Protected: `public/models/*.glb`, `vite.config.ts` (`base: './'`), `tsconfig.json`, `.github/workflows/deploy.yml`, `index.html`.
+- Do not touch `src/config/weaponsConfig.ts` / weapon files for character work.
 
 ## Known Issues / Risks
-- New GLBs do NOT fully match the stated export standard (checked via glTF JSON):
-  - All are ~0.27 m long (M24/R870/M4A1/Machete are not real metres) → auto-rescaled to `overallLengthM`, console warns.
-  - Tip axis differs between files (most point Blender −Y; machete +Y) → handled by marker-derived forward.
-  - `BladeBase` sits at z=−0.06 (handle butt) in flip knife / KA-BAR → measured length rejected, config length used.
-  - Fix: re-export from Blender per the standard, then the warnings disappear (no code change needed).
-- Draco decoder loads from `cdn.babylonjs.com` (headless tests here must route it to `node_modules/@babylonjs/core/assets/Draco`).
-- Slash edge orientation (edge −Z) of new blades only verified visually in idle stance.
+- `Zhezhi_anatomyV1.glb` has no `BONE_Skull` → head shots never register `brain` (orifice still bleeds via airway hits).
+- Zhezhi 3D teeth sit at the anime eye line, so its mouth anchor uses face proportions instead of teeth (guarded automatically).
+- `mixed` texel test is heuristic: very pale/pink garments may count as skin; white stockings count as cloth.
+  Best fix: re-export Zhezhi with skin and garments as separate meshes, then change overrides to `flesh`/`clothing`.
+- Qingxiao chest under `UNKNOWN_Up` has no skin mesh → shots there register organ hits only (no skin entry wound).
+- Draco decoder loads from `cdn.babylonjs.com` (headless tests must route it to `node_modules/@babylonjs/core/assets/Draco`).
+- New weapon GLBs do not fully match the export standard (see previous notes in WORKLOG).
 
 ## Immediate Next Step
-- User review of weapon visuals on mobile; re-export GLBs if exact sizes/BladeBase are desired.
-
-## Latest (agent/fix-xray-glow-zhezhi)
-- GlowLayer disabled (bullet glow gone); organ emissive zeroed on load. Zhezhi mesh names reuse Qingxiao config (untested in-browser).
+- User check on device: X-Ray on each character, shots through clothing, mouth/nose blood after lung/head shots.
+- New characters: name meshes `ORG_*`/`BONE_*`/`SKIN_*`/`CLOTH_*`/`HAIR_*`/`ACC_*` and no profile override is needed.

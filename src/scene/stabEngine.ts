@@ -4,6 +4,7 @@ import type { OrganId, TriageLevel, Vec3Config } from '../types';
 import type { BladeEdgeType, BladePreset, BladePresetId } from './bladePresets';
 import { resolveOrganIdAtWorldPoint } from './embeddedOrganMapper';
 import type { BuiltOrgansRig } from './organBuilder';
+import { multiPickFlesh } from './meshClassifier';
 
 /** World scale from characterLoader.ts (targetHeight = 1.623 m -> 1 scene unit = 100 cm) */
 export const CM_TO_WORLD = 0.01;
@@ -837,7 +838,7 @@ export function simulateStab(input: StabSimulationInput): StabSimulationResult |
       const revBodyRay = new Ray(exitRayOrigin, revDir, MAX_BODY_SPAN_WORLD);
       const revBodyCandidates: { hit: PickingInfo; forwardDistCm: number }[] = [];
 
-      for (const bh of scene.multiPickWithRay(revBodyRay, isOuterBodySkinMesh) ?? []) {
+      for (const bh of multiPickFlesh(scene, revBodyRay, isOuterBodySkinMesh)) {
         if (!bh || !bh.hit || !bh.pickedMesh || !isFiniteVector3(bh.pickedPoint)) continue;
         const delta = bh.pickedPoint.subtract(entryPoint);
         const forwardDistWorld = Vector3.Dot(delta, basis.forward);

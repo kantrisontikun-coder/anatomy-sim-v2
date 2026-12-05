@@ -5,6 +5,7 @@ import type { OrganId, TriageLevel } from '../types';
 import { resolveOrganIdAtWorldPoint } from './embeddedOrganMapper';
 import type { BuiltOrgansRig } from './organBuilder';
 import type { SlashWeaponId, SlashWeaponPreset, SlashWoundClass } from './slashWeapons';
+import { multiPickFlesh } from './meshClassifier';
 
 /** Scene unit scale from characterLoader.ts (1 scene unit = 1 m = 100 cm) */
 export const SLASH_CM_TO_WORLD = 0.01;
@@ -672,7 +673,7 @@ export function simulateSlash(input: SlashSimulationInput): SlashSimulationResul
 
     // Far-side outer body clamp so cuts on thin limbs never overshoot into air
     let bodySpanCm = stepTargetMaxCm + 4;
-    const revBodyHits = scene.multiPickWithRay(new Ray(cleanPoints[i].add(cutDir.scale(0.55)), cutDir.scale(-1), 0.56), bodyExitPredicate);
+    const revBodyHits = multiPickFlesh(scene, new Ray(cleanPoints[i].add(cutDir.scale(0.55)), cutDir.scale(-1), 0.56), bodyExitPredicate);
     if (revBodyHits && revBodyHits.length > 0) {
       let maxExitCm = 0;
       for (const bh of revBodyHits) {
