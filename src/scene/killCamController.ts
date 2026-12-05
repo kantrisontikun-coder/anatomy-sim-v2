@@ -9,7 +9,7 @@ import { isFiniteVec, safeNormalize, type KillCamWoundTarget } from './killCamTa
  * - Every camera value it changes is saved on enable and restored exactly on disable.
  */
 
-export type KillCamViewMode = 'follow' | 'entry' | 'exit' | 'side';
+export type KillCamViewMode = 'follow' | 'entry' | 'exit' | 'side' | 'bullet';
 
 export interface KillCamPresetBlend {
   alpha: number;
@@ -35,6 +35,8 @@ export interface KillCamUiState {
   count: number;
   index: number;
   hasExit: boolean;
+  /** Bullet-Chase (`กระสุน`) is available: active wound is a gun shot with a bullet sampler */
+  canBullet: boolean;
 }
 
 interface SavedCameraState {
@@ -82,6 +84,19 @@ const SLOWMO_SCALE = 0.35;
 const MIN_RADIUS_FRAC = 0.16;
 /** Only used if the character bounds are unavailable / invalid */
 const FALLBACK_HEIGHT = 1.7;
+
+// --- Bullet-Chase (`กระสุน`) macro framing (world units; bullets are ~1–3 cm) ---
+const BULLET_MIN_Z = 0.003;
+const BULLET_LOWER_RADIUS = 0.012;
+const BULLET_SLOWMO_SCALE = 0.25;
+/** ~15° off the bullet axis for the over-the-shoulder flight chase */
+const CHASE_OFF_AXIS = (15 * Math.PI) / 180;
+const CHASE_BACK = 0.07;
+const CHASE_LOOK_AHEAD = 0.12;
+const IMPACT_RADIUS = 0.075;
+const EXIT_RADIUS = 0.11;
+/** Finite-difference half window (timeline units) used to smooth the chase direction across deflection / exit */
+const DIR_SMOOTH_T = 0.012;
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 const smooth = (u: number) => {
@@ -156,6 +171,8 @@ export class KillCamController {
   private blendFrom: Pose | null = null;
   private blendU = 1;
   private timeScale = 1;
+  /** Camera near-plane / radius limit saved while Bullet-Chase lowers them (null when not applied) */
+  private bulletLimitsSaved: { minZ: number; lowerRadiusLimit: number | null } | null = null;
   private lastUiKey = '';
   private readonly listeners = new Set<(s: KillCamUiState) => void>();
 
@@ -202,6 +219,7 @@ export class KillCamController {
     if (!this.enabled) return;
     this.enabled = false;
     this.detachRuntime();
+    this.setBulletLimits(false);
     this.restoreCamera();
     this.timeScale = 1;
     this.host.setPlaybackTimeScale(1);
@@ -211,12 +229,25 @@ export class KillCamController {
     this.emit(true);
   }
 
-  /** Resume Auto-Follow (timeline scrub, Play/Replay, `ตามวิถี`, or a new shot/stab) */
-  resumeFollow(): void {
+  /**
+   * Resume Auto-Follow (timeline scrub, Play/Replay, `ตามวิถี`, or a new shot/stab).
+   * Bullet-Chase is itself a pure f(t) auto-chase: a scrub / Play keeps it (only resuming from a manual drag);
+   * pass `forceFollow` (the `ตามวิถี` button) to switch back to trajectory follow.
+   */
+  resumeFollow(forceFollow = false): void {
+    if (!this.enabled) return;
+    if (this.viewMode === 'bullet' && !forceFollow && this.canBullet(this.getActiveTarget())) {
+      if (!this.manual) return;
+      this.manual = false;
+      this.startBlend();
+      this.emit(true);
+      return;
+    }
     // Already following: keep the pure f(t) pose (no re-blend on every scrub event)
-    if (!this.enabled || (!this.manual && this.viewMode === 'follow')) return;
+    if (!this.manual && this.viewMode === 'follow') return;
     this.manual = false;
     this.viewMode = 'follow';
+    this.setBulletLimits(false);
     this.startBlend();
     this.emit(true);
   }
@@ -225,8 +256,10 @@ export class KillCamController {
     if (!this.enabled) return;
     const active = this.getActiveTarget();
     if (mode === 'exit' && !active?.exit) return;
+    if (mode === 'bullet' && !this.canBullet(active)) return;
     this.viewMode = mode;
     this.manual = false;
+    this.setBulletLimits(mode === 'bullet');
     this.startBlend();
     this.emit(true);
   }
@@ -238,6 +271,8 @@ export class KillCamController {
     const next = (((idx + step) % n) + n) % n;
     this.activeId = this.targets[next].id;
     if (this.viewMode === 'exit' && !this.targets[next].exit) this.viewMode = 'follow';
+    if (this.viewMode === 'bullet' && !this.canBullet(this.targets[next])) this.viewMode = 'follow';
+    this.setBulletLimits(this.viewMode === 'bullet');
     this.manual = false;
     this.startBlend();
     this.emit(true);
@@ -252,6 +287,7 @@ export class KillCamController {
       count: this.targets.length,
       index: this.getActiveIndex(),
       hasExit: !!active?.exit,
+      canBullet: this.canBullet(active),
     };
   }
 
@@ -368,6 +404,13 @@ export class KillCamController {
     if (active && active.playing) {
       const ramp = smooth((active.t - (active.contactT - 0.08)) / 0.08);
       desiredScale = 1 + (SLOWMO_SCALE - 1) * ramp;
+      // Bullet-Chase: deepen to ~0.25x right across the impact & deformation window
+      if (this.viewMode === 'bullet' && active.source === 'gun') {
+        const into = smooth((active.t - (active.contactT - 0.05)) / 0.05);
+        const out = 1 - smooth((active.t - (active.penetrationEndT + 0.02)) / 0.06);
+        const deep = 1 + (BULLET_SLOWMO_SCALE - 1) * into * out;
+        desiredScale = Math.min(desiredScale, deep);
+      }
     }
     this.timeScale += (desiredScale - this.timeScale) * Math.min(1, dt * 6);
     if (Math.abs(this.timeScale - desiredScale) < 0.002) this.timeScale = desiredScale;
@@ -409,17 +452,27 @@ export class KillCamController {
       this.knownIds.clear();
       this.sideSigns.clear();
       this.activeId = null;
+      // Reset / character switch: leave Bullet-Chase and restore the saved near plane + radius limit
+      if (this.viewMode === 'bullet') {
+        this.viewMode = 'follow';
+        this.setBulletLimits(false);
+      }
       return;
     }
-    // A fresh shot / stab resumes Auto-Follow on the newest wound
+    // A fresh shot / stab resumes Auto-Follow on the newest wound (Bullet-Chase stays on for a new gun shot)
     if (selectNew && newest) {
       this.activeId = newest.id;
       this.manual = false;
-      this.viewMode = 'follow';
+      if (!(this.viewMode === 'bullet' && this.canBullet(newest))) this.viewMode = 'follow';
       this.startBlend();
     } else if (!this.activeId || !next.some((t) => t.id === this.activeId)) {
       this.activeId = next[next.length - 1].id;
     }
+    if (this.viewMode === 'bullet' && !this.canBullet(this.getActiveTarget())) {
+      this.viewMode = 'follow';
+      this.startBlend();
+    }
+    this.setBulletLimits(this.viewMode === 'bullet');
   }
 
   private getActiveIndex(): number {
@@ -478,6 +531,14 @@ export class KillCamController {
       case 'side':
         pose = poseFromOffset(mid, offsetDir(f, [0, 1, 0.12]), Math.max(h * 0.34, target.depth * 1.4));
         break;
+      case 'bullet': {
+        const bp = this.bulletPose(target);
+        if (!bp) return null;
+        bp.beta = clamp(bp.beta, BETA_MIN, BETA_MAX);
+        // Macro framing: the torso-safe minimum radius does not apply to the bullet close-up
+        bp.radius = Math.max(BULLET_LOWER_RADIUS, bp.radius);
+        return isFinitePose(bp) ? bp : null;
+      }
       default:
         pose = this.sampleKeyframes(
           target.source === 'gun' ? this.gunKeys(target, f, h, mid, end) : this.stabKeys(target, f, h, end),
@@ -489,6 +550,87 @@ export class KillCamController {
     pose.beta = clamp(pose.beta, BETA_MIN, BETA_MAX);
     pose.radius = Math.max(minR, pose.radius);
     return isFinitePose(pose) ? pose : null;
+  }
+
+  private canBullet(target: KillCamWoundTarget | null | undefined): boolean {
+    return !!target && target.source === 'gun' && !!target.sampleBullet;
+  }
+
+  /** Lowers near plane + radius limit for the bullet macro close-up; restores the saved values when turned off */
+  private setBulletLimits(on: boolean): void {
+    const cam = this.camera;
+    if (on && this.enabled) {
+      if (!this.bulletLimitsSaved) {
+        this.bulletLimitsSaved = { minZ: cam.minZ, lowerRadiusLimit: cam.lowerRadiusLimit };
+      }
+      cam.minZ = BULLET_MIN_Z;
+      cam.lowerRadiusLimit = BULLET_LOWER_RADIUS;
+    } else if (this.bulletLimitsSaved) {
+      cam.minZ = this.bulletLimitsSaved.minZ;
+      cam.lowerRadiusLimit = this.bulletLimitsSaved.lowerRadiusLimit;
+      this.bulletLimitsSaved = null;
+    }
+  }
+
+  /**
+   * Bullet-Chase pose = pure f(t) of the sampled projectile:
+   *  - flight: over-the-shoulder macro chase ~15° off-axis behind the spinning bullet, looking ahead along its path
+   *  - impact / penetration: arc out into a tight 3/4 side macro framing the deforming bullet
+   *  - post-exit: trail the deformed bullet out of the back with the exit plume
+   */
+  private bulletPose(target: KillCamWoundTarget): Pose | null {
+    const sampler = target.sampleBullet;
+    if (!sampler) return null;
+    const t = clamp(Number.isFinite(target.t) ? target.t : 1, 0, 1);
+    const st = sampler(t);
+    if (!st || !isFiniteVec(st.position)) return null;
+    const pos = st.position;
+
+    // Direction smoothed across deflection / exit kinks (pure f(t): symmetric window of the same pure sampler)
+    const a = sampler(Math.max(0, t - DIR_SMOOTH_T));
+    const b = sampler(Math.min(1, t + DIR_SMOOTH_T));
+    const span = a && b ? b.position.subtract(a.position) : Vector3.Zero();
+    const fallback = isFiniteVec(st.velocityDir) ? st.velocityDir : target.dir;
+    const dir = safeNormalize(span.lengthSquared() > 1e-10 ? span : fallback, target.dir);
+    const f = buildFrame(dir, this.getSideSign(target));
+
+    const c = target.contactT;
+    const p = target.penetrationEndT;
+    const sin15 = Math.sin(CHASE_OFF_AXIS);
+    const cos15 = Math.cos(CHASE_OFF_AXIS);
+
+    // Flight: camera behind + 15° off-axis, target looks ahead along the path
+    const flightCam = pos.add(offsetDir(f, [-cos15, sin15 * 0.9, sin15 * 0.45]).scale(CHASE_BACK));
+    const flight = this.poseFromPoints(flightCam, pos.add(f.d.scale(CHASE_LOOK_AHEAD)));
+
+    // Impact / deformation: tight 3/4 side macro on the bullet itself
+    const pen = clamp(st.penetration, 0, 1);
+    const impactR = IMPACT_RADIUS * (1 + 0.25 * pen);
+    const impact = poseFromOffset(pos, offsetDir(f, [-0.35, 0.85, 0.35]), impactR);
+
+    let pose = lerpPose(flight, impact, smooth((t - (c - 0.02)) / 0.08));
+    if (t > p) {
+      if (target.exit && st.phase === 'exit') {
+        const k = smooth((t - p) / (1 - p));
+        const exitPose = poseFromOffset(
+          pos.add(f.d.scale(0.02)),
+          offsetDir(f, [-0.55, 0.7, 0.35]),
+          EXIT_RADIUS + (EXIT_RADIUS * 0.5) * k
+        );
+        pose = lerpPose(pose, exitPose, smooth((t - p) / 0.05));
+      } else {
+        // Retained: hold the 3/4 framing, easing out slightly on the stopped bullet
+        pose.radius *= 1 + 0.35 * smooth((t - p) / (1 - p));
+      }
+    }
+    return pose;
+  }
+
+  private poseFromPoints(camPos: Vector3, focus: Vector3): Pose {
+    const off = camPos.subtract(focus);
+    const len = isFiniteVec(off) ? off.length() : 0;
+    const dirOff = len > 1e-6 ? off.scale(1 / len) : new Vector3(0, 0, 1);
+    return poseFromOffset(focus, dirOff, Math.max(BULLET_LOWER_RADIUS, len));
   }
 
   /** Gun: approach behind/beside trajectory -> arc to tight 3/4 side on entry & path -> frame exit */
@@ -577,7 +719,7 @@ export class KillCamController {
 
   private emit(force: boolean): void {
     const s = this.getUiState();
-    const key = `${s.enabled}|${s.viewMode}|${s.manual}|${s.count}|${s.index}|${s.hasExit}`;
+    const key = `${s.enabled}|${s.viewMode}|${s.manual}|${s.count}|${s.index}|${s.hasExit}|${s.canBullet}`;
     if (!force && key === this.lastUiKey) return;
     this.lastUiKey = key;
     for (const fn of this.listeners) fn(s);
@@ -591,6 +733,7 @@ const VIEW_LABELS: ReadonlyArray<[KillCamViewMode, string, string]> = [
   ['entry', 'เข้า', 'ซูมแผลทางเข้า'],
   ['exit', 'ออก', 'ซูมแผลทางออก'],
   ['side', 'ข้าง', 'มุมมองด้านข้างของแนวบาดแผล'],
+  ['bullet', 'กระสุน', 'กล้องไล่ตามกระสุน: เห็นการบาน/พลิกคว่ำ/แตกกระจายของหัวกระสุน'],
 ];
 
 /**
@@ -640,7 +783,7 @@ export function mountKillCamUi(root: HTMLElement, killCam: KillCamController): (
     if (!el || el.disabled) return;
     if (el === prevBtn) killCam.cycleWound(-1);
     else if (el === nextBtn) killCam.cycleWound(1);
-    else if (el.dataset.view === 'follow') killCam.resumeFollow();
+    else if (el.dataset.view === 'follow') killCam.resumeFollow(true);
     else if (el.dataset.view) killCam.setViewMode(el.dataset.view as KillCamViewMode);
   };
   toggleBtn.addEventListener('click', onToggle);
@@ -653,6 +796,11 @@ export function mountKillCamUi(root: HTMLElement, killCam: KillCamController): (
     for (const [mode, b] of viewBtns) {
       b.classList.toggle('active', !s.manual && s.viewMode === mode);
       if (mode === 'exit') b.disabled = !s.hasExit;
+      if (mode === 'bullet') {
+        // Gun mode only: hidden for stab wounds
+        b.disabled = !s.canBullet;
+        b.classList.toggle('hidden', !s.canBullet);
+      }
     }
     const multi = s.count > 1;
     prevBtn.classList.toggle('hidden', !multi);
