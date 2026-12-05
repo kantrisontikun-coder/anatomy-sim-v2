@@ -69,6 +69,7 @@ import { LivingAnatomyController } from './livingAnatomy';
 import { buildFullBodyOrgansRig, type BuiltOrgansRig } from './organBuilder';
 import { OrganManager } from './organManager';
 import { StabController } from './stabController';
+import { computeOuterShellAlpha } from './stabDecalLayers';
 import type { StabTraumaReport } from './stabEngine';
 import { SlashController, type SlashUiState } from './slashController';
 import type { SlashTraumaReport } from './slashEngine';
@@ -639,6 +640,9 @@ export class BallisticsSceneManager {
               depthCm: ev.result.actualDepthCm,
               hiltBruise: ev.result.hiltBruise,
               zOffsetSlot: ev.zOffsetSlot,
+              hitOrganIds: ev.result.report.penetratedStructures
+                .filter((ps) => !ps.isBoneStopImpact && ps.organId)
+                .map((ps) => ps.organId!),
             });
           });
           this.orificeBleeding?.recordStabTrauma(ev.woundId, ev.result, ev.isEmbedded);
@@ -2131,6 +2135,8 @@ export class BallisticsSceneManager {
     this.organVitality?.setXRayVisible(st.enabled);
     this.organPhysics?.setXRayVisible(st.enabled);
     this.stabController?.setXRayState(st.enabled, st.opacity);
+    const shell = computeOuterShellAlpha(st.enabled, st.opacity);
+    this.orificeBleeding?.setOuterShellAlpha(shell.skin, shell.cloth);
     this.slashController?.setXRayMode(st.enabled);
     this.traumaRegistry.setXRayVisible(st.enabled);
     this.organManager.reapplyUserHiddenState();

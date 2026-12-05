@@ -1,51 +1,59 @@
 # Handoff State
 - **Last Updated:** 2026-12-05
-- **Base Commit:** `b229309` (origin/main)
+- **Base Commit:** `fcb12cd` (origin/main)
 - **Build Status:** Passing (`npx tsc --noEmit` + `npm run build`; Vite warns about >3 MB chunk)
 - **Live URL:** `https://kantrisontikun-coder.github.io/anatomy-sim-v2/` (inferred from Pages workflow)
 
 ## Current Focus & Recent Milestone
-- Unified character mesh classes for every GLB (`src/scene/meshClassifier.ts`):
-  - `organ`: auto-detected by `ORG_` / `BONE_` / `Organ_` names (or profile prefix/root) and Z-Anatomy tissue materials.
-  - `clothing`: `CLOTH_` / `HAIR_` / `ACC_` names, hair/cloth/accessory materials. Not pickable, never bleeds.
-  - `flesh`: `SKIN_` names, skin/face materials. Only flesh (and `mixed`) sets `metadata.isCharacterBody`.
-  - `mixed`: meshes baking skin + garment in one atlas (Zhezhi `char_zhezhi_02/07/10/11/12`); hit counts as flesh only if
-    the albedo texel at the hit UV is skin-toned (`isFleshHit`, 256² CPU texel cache built once at load).
-- Ballistics/slash/stab picks use `multiPickFlesh` / `pickFirstFlesh` → shots through clothing continue to flesh/organs.
-- Procedural organs are only built when a GLB has no 3D organ meshes (all 3 current characters use embedded organs).
-- X-Ray fades only outer meshes (flesh + clothing); organ/bone materials untouched (opacity from organ layer panel).
-- Orifice (mouth/nose) bleeding: same code for every character. Face mesh = face material OR flesh mesh in top 22% of body;
-  mouth/nose from 3D incisors / alar cartilage when they fit face proportions; nose sweep clamped to 24–38% of face height.
+- Stab blood = 3-phase hemodynamics driven by the deterministic stab timeline `t` (`src/scene/stabHemodynamics.ts`):
+  - Phase 1 entry (contact 0.25..0.30): seam seep only (skin ribbons/cloth gated to <= 5%), NO airborne spray.
+  - Phase 2 tamponade (0.30..0.65): slow skin-hugging trickle (gate -> 42% withdrawn / 58% embedded) + 2-3 slow drops.
+  - Phase 3 withdrawal (0.65..1.0): release along the wound normal scaled by `computeStabBleedSeverity` (organs/vessel);
+    heart/aorta/arterial -> 3 decaying pulsatile bursts. Embedded blade -> slow continued drops only.
+  - Events pre-baked per wound from a seeded RNG; `sync(woundId, t)` fires events in (lastT, t]; rewind clears that
+    wound's droplets; forward jumps > 0.06 skip events (no burst on scrub). Same f(t) for live thrust + replay.
+  - Surface gate = `WoundBloodSite.timelinePhaseFrac` (multiplies effective reveal in `applyWoundSiteScale`; null = done).
+- Stab droplets = GPU instances of 2 hidden low-poly spheres (venous/arterial glossy wet PBR, clearcoat), stretched
+  along velocity (volume preserving) each frame. Caps 56 high / 24 smooth. Stab ParticleSystems (round dots) removed.
+- After the timeline ends, realtime stab overhang drips + pulsatile jets also use the stretched droplets.
+- Delayed withdraw (`animateWithdrawOnly`) replays Phase 3 droplets via `syncStabLiveProgress(..., gateSurface=false)`.
 
-## Stab Decal Layers (latest)
+## Mouth Bleeding (stab)
+- `recordStabTrauma`: mouth bleeds ONLY for lungs, trachea/bronchus/larynx (name match), heart, stomach, esophagus.
+  Head/brain stabs keep nose/ear/eye bleeding but never mouth; liver/spleen/ribcage/neck-region rules removed for stab.
+- Stab mouth bursts are seeded per wound (identical on every replay) and spill downward (speed x0.4).
+- Each stab mouth droplet is pre-raycast ONCE at spawn (3 chord rays along its parabola, `multiPickWithRay` against
+  outer flesh/mixed/clothing meshes, head/face hits ignored) -> on landing it becomes a small glossy stain instance
+  flush on the hit surface (oriented to normal, elongated along travel), parented to `subjectRig`.
+- Stains: 2 materials (skin vs cloth) whose alpha follows X-Ray shell opacity (`setOuterShellAlpha`, wired in
+  `BallisticsSceneManager.setXRayMode` via `computeOuterShellAlpha`). FIFO cap 28 / 14 smooth. Rewind before the
+  event clears its stains; reset/bindCharacter clear all; dispose frees mats/texture/base meshes.
+
+## Stab Decal Layers
 - `src/scene/stabDecalLayers.ts` owns stab bruise (skin only) + soaked cloth stains (clothing crossed by stab line).
-- All stab decal visuals = f(t) via `CommittedStabWound.applyDecalTimeline` (live + replay) × X-Ray shell alpha.
-- zOffset: bruise -2 < wound slit -4 < blood stain/trail -6 (opaque blood mats + splatter now -6).
-- Never scale CreateDecal meshes; growth = texture UV transform + material alpha.
+- All stab decal visuals = f(t) via `CommittedStabWound.applyDecalTimeline` (live + replay) x X-Ray shell alpha.
+- zOffset: bruise -2 < wound slit -4 < blood stain/trail/mouth stains -6. Never scale CreateDecal meshes.
 
 ## Recently Modified Files
-- `src/scene/stabDecalLayers.ts` (new), `stabController.ts`, `bladeBuilder.ts`, `woundMaterials.ts`, `bloodSystem.ts`, `bloodMaterialFactory.ts`
-- `src/scene/bloodSystem.ts` (stab replay floor pool = f(t), droplets cleared on rewind/scrub)
-- `src/scene/meshClassifier.ts` (new), `src/scene/characterLoader.ts`, `src/orificeBleedingEngine.ts`
-- `src/scene/BallisticsSceneManager.ts`, `ballisticsEngine.ts`, `slashController.ts`, `slashEngine.ts`, `stabController.ts`, `stabEngine.ts`
-- `src/config/characters.ts` (Qingxiao: removed wrong `internalOrganRootName: 'Empty'`; Zhezhi `meshClassOverrides`), `src/types/index.ts`
+- `src/scene/stabHemodynamics.ts` (new), `src/scene/bloodSystem.ts`, `src/scene/stabController.ts`
+- `src/orificeBleedingEngine.ts`, `src/scene/BallisticsSceneManager.ts` (hitOrganIds to blood, X-Ray -> mouth stains)
 
 ## Protected & Do-Not-Break Rules
 - Preserve mobile viewport layout and touch controls.
 - Do not modify or delete critical static assets or core deploy configs unless requested.
 - Protected: `public/models/*.glb`, `vite.config.ts` (`base: './'`), `tsconfig.json`, `.github/workflows/deploy.yml`, `index.html`.
 - Do not touch `src/config/weaponsConfig.ts` / weapon files for character work.
+- Gun/slash blood paths untouched (shared `spawnSpatterBurst` still used there; collision only for stab mouth drops).
 
 ## Known Issues / Risks
-- `Zhezhi_anatomyV1.glb` has no `BONE_Skull` → head shots never register `brain` (orifice still bleeds via airway hits).
-- Zhezhi 3D teeth sit at the anime eye line, so its mouth anchor uses face proportions instead of teeth (guarded automatically).
-- `mixed` texel test is heuristic: very pale/pink garments may count as skin; white stockings count as cloth.
-  Best fix: re-export Zhezhi with skin and garments as separate meshes, then change overrides to `flesh`/`clothing`.
-- Qingxiao chest under `UNKNOWN_Up` has no skin mesh → shots there register organ hits only (no skin entry wound).
+- Airborne stab droplets ignore body collision (only mouth droplets collide); they die at the floor / lifetime.
+- Bloodsystem `update(dt)` uses real dt during slow-mo replay (pre-existing): droplets fall at real-time speed.
+- `Zhezhi_anatomyV1.glb` has no `BONE_Skull` -> head shots never register `brain`.
+- Trachea is detected by structure name (`trachea`/`bronch`/`larynx`); no `OrganId` exists for it.
+- `mixed` texel test is heuristic: pale/pink garments may count as skin (affects cloth vs skin stain alpha).
 - Draco decoder loads from `cdn.babylonjs.com` (headless tests must route it to `node_modules/@babylonjs/core/assets/Draco`).
-- New weapon GLBs do not fully match the export standard (see previous notes in WORKLOG).
 
 ## Immediate Next Step
-- Device check: stab through clothing (stain on garment, slit+bruise on skin), X-Ray slider fades decals, scrub t.
-- User check on device: X-Ray on each character, shots through clothing, mouth/nose blood after lung/head shots.
-- New characters: name meshes `ORG_*`/`BONE_*`/`SKIN_*`/`CLOTH_*`/`HAIR_*`/`ACC_*` and no profile override is needed.
+- Device check: stab chest (lung/heart) -> scrub t: no spray at contact, slow drops mid, release on withdraw;
+  mouth drops leave small glossy stains on sternum/clothing; X-Ray slider fades them; rewind removes them.
+- Stab abdomen (liver only) -> confirm NO mouth bleeding; stab stomach -> venous hematemesis.

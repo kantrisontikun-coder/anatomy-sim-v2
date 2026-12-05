@@ -2,6 +2,7 @@ import {
   AbstractMesh,
   Color3,
   DynamicTexture,
+  InstancedMesh,
   Matrix,
   Mesh,
   MeshBuilder,
@@ -28,6 +29,8 @@ import type {
   VitalsSnapshot,
 } from './types';
 import { applyWetSurfaceOptics, getSharedBloodMaterials } from './bloodMaterialFactory';
+import { isFleshHit } from './scene/meshClassifier';
+import { createSeededRng, seedFromString } from './scene/stabHemodynamics';
 
 // ============================================================================
 // Public Types & Clinical Metadata
@@ -232,6 +235,55 @@ interface AirborneOrificeDroplet {
   readonly lifetime: number;
   readonly gravity: number;
   readonly baseRadius: number;
+  /** Pre-raycast landing on the outer chest/clothing shell (stab hemoptysis); null = free fall */
+  readonly impact: DropletSurfaceImpact | null;
+}
+
+interface DropletSurfaceImpact {
+  readonly age: number;
+  readonly point: Vector3;
+  readonly normal: Vector3;
+  /** Unit in-surface direction of travel at impact (stain elongation axis) */
+  readonly tangent: Vector3;
+  readonly tangentialSpeed: number;
+  readonly isCloth: boolean;
+}
+
+interface MouthBloodStain {
+  readonly mesh: InstancedMesh;
+  readonly sourceEventId: string | null;
+}
+
+/** Max mouth-droplet surface stains alive at once (FIFO) */
+const MAX_MOUTH_STAINS_HIGH = 28;
+const MAX_MOUTH_STAINS_SMOOTH = 14;
+/** Ignore surface hits in the first 1.2 cm of flight (lips / chin at the emission point) */
+const STAIN_MIN_TRAVEL = 0.012;
+const STAIN_SURFACE_LIFT = 0.0009;
+
+function createStainSplatTexture(scene: Scene): DynamicTexture {
+  const size = 64;
+  const tex = new DynamicTexture('tex_mouth_blood_stain_splat', { width: size, height: size }, scene, true);
+  const ctx = tex.getContext() as CanvasRenderingContext2D;
+  ctx.clearRect(0, 0, size, size);
+  const blob = (cx: number, cy: number, r: number, a: number) => {
+    const g = ctx.createRadialGradient(cx, cy, r * 0.15, cx, cy, r);
+    g.addColorStop(0, `rgba(255,255,255,${a})`);
+    g.addColorStop(0.72, `rgba(255,255,255,${a * 0.92})`);
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+  };
+  blob(32, 34, 20, 1);
+  blob(32, 18, 9, 0.95); // leading lobe (elongation side)
+  blob(22, 40, 7, 0.85);
+  blob(43, 39, 6, 0.85);
+  blob(33, 8, 3.5, 0.8); // satellite micro-drop
+  tex.hasAlpha = true;
+  tex.update(false);
+  return tex;
 }
 
 interface ModeReplayState {
@@ -480,6 +532,20 @@ export class OrificeBleedingEngine {
   // Character-bound 9-orifice visual rigs + pre-traced lateral cheek trickles (rebuilt only on bindCharacter)
   private readonly orificeRigs = new Map<FacialOrificeId, OrificeAnchorRig>();
   private readonly facialTraceMeshes = new Set<AbstractMesh>();
+  /** Outer flesh + clothing shell meshes that catch falling mouth droplets (stab hemoptysis) */
+  private readonly surfaceCatchMeshes = new Set<AbstractMesh>();
+  private readonly surfaceCatchPredicate = (m: AbstractMesh): boolean =>
+    this.surfaceCatchMeshes.has(m) && m.isEnabled();
+  private readonly stainTex: DynamicTexture;
+  private readonly matStainSkin: PBRMaterial;
+  private readonly matStainCloth: PBRMaterial;
+  private readonly stainBaseSkin: Mesh;
+  private readonly stainBaseCloth: Mesh;
+  private readonly mouthStains: MouthBloodStain[] = [];
+  private stainSeq = 0;
+  private shellAlphaSkin = 1;
+  private shellAlphaCloth = 1;
+  private readonly scratchStainQuat = new Quaternion();
   private cheekTrickleLeft: OrificeRibbonVisual | null = null;
   private cheekTrickleRight: OrificeRibbonVisual | null = null;
   private characterBounds: { min: Vector3; max: Vector3; size: Vector3 } | null = null;
@@ -587,6 +653,49 @@ export class OrificeBleedingEngine {
       this.channelIntensity.set(id, 0);
       this.channelKind.set(id, 'arterial');
     }
+
+    // Small glossy wet blood stains where falling mouth droplets land on the chest skin / clothing.
+    // GPU instances of one disc per material (skin vs cloth alpha follow X-Ray shell opacity separately).
+    this.stainTex = createStainSplatTexture(scene);
+    const makeStainMat = (name: string): PBRMaterial => {
+      const m = new PBRMaterial(name, scene);
+      m.albedoTexture = this.stainTex;
+      m.useAlphaFromAlbedoTexture = true;
+      m.transparencyMode = PBRMaterial.PBRMATERIAL_ALPHABLEND;
+      applyWetSurfaceOptics(m, scene, {
+        hexColor: '#420208',
+        roughness: 0.12,
+        clearCoatIntensity: 1.0,
+        clearCoatRoughness: 0.035,
+      });
+      m.alpha = 0.95;
+      m.backFaceCulling = false;
+      m.disableDepthWrite = true;
+      // Decal layer hierarchy: bruise (-2) < wound slit (-4) < blood stain/trail (-6)
+      m.zOffset = -6;
+      return m;
+    };
+    this.matStainSkin = makeStainMat('mat_mouth_blood_stain_skin');
+    this.matStainCloth = makeStainMat('mat_mouth_blood_stain_cloth');
+    const makeStainBase = (name: string, mat: PBRMaterial): Mesh => {
+      const disc = MeshBuilder.CreateDisc(name, { radius: 1, tessellation: 10 }, scene);
+      disc.material = mat;
+      disc.isPickable = false;
+      disc.isVisible = false;
+      disc.parent = subjectRig;
+      disc.metadata = { isBloodVisual: true, isOrificeBloodVisual: true };
+      return disc;
+    };
+    this.stainBaseSkin = makeStainBase('mouth_stain_src_skin', this.matStainSkin);
+    this.stainBaseCloth = makeStainBase('mouth_stain_src_cloth', this.matStainCloth);
+  }
+
+  /** X-Ray sync: stains on skin / clothing fade exactly like the outer shell they sit on. */
+  setOuterShellAlpha(skinAlpha: number, clothAlpha: number): void {
+    this.shellAlphaSkin = Math.max(0, Math.min(1, skinAlpha));
+    this.shellAlphaCloth = Math.max(0, Math.min(1, clothAlpha));
+    this.matStainSkin.alpha = 0.95 * this.shellAlphaSkin;
+    this.matStainCloth.alpha = 0.95 * this.shellAlphaCloth;
   }
 
   // ==========================================================================
@@ -606,6 +715,15 @@ export class OrificeBleedingEngine {
   ): void {
     this.disposeOrificeRigs();
     this.facialTraceMeshes.clear();
+    this.surfaceCatchMeshes.clear();
+    this.clearMouthStains();
+    for (const m of meshes) {
+      const meta = (m.metadata ?? {}) as { meshClass?: string; category?: string; isCharacterMesh?: boolean };
+      if (!meta.isCharacterMesh || meta.category === 'hair') continue;
+      if (meta.meshClass !== 'flesh' && meta.meshClass !== 'mixed' && meta.meshClass !== 'clothing') continue;
+      if (m.getTotalVertices() <= 0) continue;
+      this.surfaceCatchMeshes.add(m);
+    }
     this.characterBounds = {
       min: worldBounds.min.clone(),
       max: worldBounds.max.clone(),
@@ -1874,14 +1992,24 @@ export class OrificeBleedingEngine {
 
     const hitOrgans = new Set<OrganId>();
     let earliestDepthRatio = 1.0;
+    let tracheaHit = false;
     const maxDepth = Math.max(1, result.actualDepthCm);
     for (const s of result.report.penetratedStructures) {
       if (s.isBoneStopImpact) continue;
+      const label = `${s.name} ${s.meshName}`.toLowerCase();
+      if (label.includes('trachea') || label.includes('bronch') || label.includes('larynx')) {
+        tracheaHit = true;
+        earliestDepthRatio = Math.min(earliestDepthRatio, clamp01(s.entryDepthCm / maxDepth));
+      }
       if (s.organId) {
         hitOrgans.add(s.organId);
         earliestDepthRatio = Math.min(earliestDepthRatio, clamp01(s.entryDepthCm / maxDepth));
       }
     }
+    // Stab mouth bleeding (hemoptysis / hematemesis) ONLY when the internal hit registers the airway,
+    // heart, or upper GI tract. Every other stab (incl. head/neck/ribcage/liver) never bleeds from the mouth.
+    const airwayOrHeartHit = hitOrgans.has('lungs') || hitOrgans.has('heart') || tracheaHit;
+    const upperGiHit = hitOrgans.has('stomach') || hitOrgans.has('esophagus');
 
     const region = this.classifyHeightRegion(result.entryPoint.y);
 
@@ -1891,9 +2019,6 @@ export class OrificeBleedingEngine {
       const base = Math.min(1, (isBrain ? 0.92 : 0.72) * severityScale);
       addOrificeContrib(contributions, 'nostril_left', base * 0.90 * leftBias, 'arterial');
       addOrificeContrib(contributions, 'nostril_right', base * 0.90 * rightBias, 'arterial');
-      addOrificeContrib(contributions, 'mouth_center', base * 0.80, 'arterial');
-      addOrificeContrib(contributions, 'mouth_left', base * 0.74 * leftBias, 'arterial');
-      addOrificeContrib(contributions, 'mouth_right', base * 0.74 * rightBias, 'arterial');
       addOrificeContrib(contributions, 'ear_left', base * (isBrain ? 0.88 : 0.48) * leftBias, 'arterial');
       addOrificeContrib(contributions, 'ear_right', base * (isBrain ? 0.88 : 0.48) * rightBias, 'arterial');
       if (isBrain) {
@@ -1906,9 +2031,9 @@ export class OrificeBleedingEngine {
       if (region === 'head_face') earliestDepthRatio = Math.min(earliestDepthRatio, 0.12);
     }
 
-    // 2. Neck / Airway / Lungs / Heart / Aorta -> Frothy Hemoptysis
-    if (hitOrgans.has('lungs') || region === 'neck' || hitOrgans.has('heart') || hitOrgans.has('aorta')) {
-      const isDirectAirway = hitOrgans.has('lungs') || region === 'neck';
+    // 2. Airway (lungs / trachea) / Heart -> Frothy Hemoptysis
+    if (airwayOrHeartHit) {
+      const isDirectAirway = hitOrgans.has('lungs') || tracheaHit;
       const base = Math.min(1, (isDirectAirway ? 0.88 : 0.82) * severityScale);
       addOrificeContrib(contributions, 'mouth_center', base * 0.94, 'frothy');
       addOrificeContrib(contributions, 'mouth_left', base * 0.84 * leftBias, 'frothy');
@@ -1919,49 +2044,15 @@ export class OrificeBleedingEngine {
         syndromeSet.add('epistaxis');
       }
       syndromeSet.add('hemoptysis');
-      if (region === 'neck') earliestDepthRatio = Math.min(earliestDepthRatio, 0.15);
     }
 
-    // 3. Upper GI / Deep Abdominal Viscera -> Venous Hematemesis (mouth bleeding)
-    if (hitOrgans.has('esophagus') || hitOrgans.has('stomach') || hitOrgans.has('duodenum')) {
+    // 3. Upper GI (stomach / esophagus) -> Venous Hematemesis (mouth bleeding)
+    if (upperGiHit) {
       const base = Math.min(1, 0.82 * severityScale);
       addOrificeContrib(contributions, 'mouth_center', base * 0.86, 'venous_gi');
       addOrificeContrib(contributions, 'mouth_left', base * 0.78, 'venous_gi');
       addOrificeContrib(contributions, 'mouth_right', base * 0.78, 'venous_gi');
       syndromeSet.add('hematemesis');
-    } else if (hitOrgans.has('liver') || hitOrgans.has('spleen')) {
-      const base = Math.min(0.84, 0.68 * severityScale);
-      addOrificeContrib(contributions, 'mouth_center', base * 0.80, 'venous_gi');
-      addOrificeContrib(contributions, 'mouth_left', base * 0.76 * leftBias, 'venous_gi');
-      addOrificeContrib(contributions, 'mouth_right', base * 0.76 * rightBias, 'venous_gi');
-      syndromeSet.add('hematemesis');
-    } else if (
-      result.actualDepthCm >= 5.5 &&
-      (hitOrgans.has('pancreas') ||
-        hitOrgans.has('gallbladder') ||
-        hitOrgans.has('smallIntestine') ||
-        hitOrgans.has('largeIntestine'))
-    ) {
-      const base = Math.min(0.76, 0.60 * severityScale);
-      addOrificeContrib(contributions, 'mouth_center', base * 0.74, 'venous_gi');
-      addOrificeContrib(contributions, 'mouth_left', base * 0.70 * leftBias, 'venous_gi');
-      addOrificeContrib(contributions, 'mouth_right', base * 0.70 * rightBias, 'venous_gi');
-      syndromeSet.add('hematemesis');
-    }
-
-    // 4. Deep thoracic torso stab (ribcage / thoracic wall >= 6 cm without direct lung mesh hit) -> Hemoptysis
-    if (
-      (hitOrgans.has('ribcage') || (region === 'torso' && result.entryPoint.y >= 1.05)) &&
-      result.actualDepthCm >= 6.0 &&
-      !hitOrgans.has('lungs') &&
-      !hitOrgans.has('heart') &&
-      !hitOrgans.has('aorta')
-    ) {
-      const base = Math.min(0.72, 0.58 * severityScale);
-      addOrificeContrib(contributions, 'mouth_center', base * 0.82, 'frothy');
-      addOrificeContrib(contributions, 'mouth_left', base * 0.72 * leftBias, 'frothy');
-      addOrificeContrib(contributions, 'mouth_right', base * 0.72 * rightBias, 'frothy');
-      syndromeSet.add('hemoptysis');
     }
 
     if (Object.keys(contributions).length === 0) {
@@ -1979,7 +2070,7 @@ export class OrificeBleedingEngine {
     if (pendingBurst && !this.headDetached) {
       // Live stab puncture occurs right at blade contact -> fire immediate expulsion burst!
       pendingBurst.fired = true;
-      this.fireOrificeBurst(pendingBurst, woundId);
+      this.fireOrificeBurst(pendingBurst, woundId, 1.0, true);
     }
 
     this.pushTraumaEvent({
@@ -2468,6 +2559,13 @@ export class OrificeBleedingEngine {
       for (let i = this.droplets.length - 1; i >= 0; i--) {
         const d = this.droplets[i];
         d.age += simDt;
+        if (d.impact && d.age >= d.impact.age) {
+          // Landed on the chest skin / clothing: leave a glossy stain on the exact hit surface
+          this.spawnMouthStain(d.impact, d.baseRadius, d.sourceEventId);
+          if (!d.mesh.isDisposed()) d.mesh.dispose(false, false);
+          this.droplets.splice(i, 1);
+          continue;
+        }
         if (d.age >= d.lifetime || d.mesh.position.y <= 0.004) {
           if (!d.mesh.isDisposed()) d.mesh.dispose(false, false);
           this.droplets.splice(i, 1);
@@ -2565,6 +2663,7 @@ export class OrificeBleedingEngine {
             rig.dripTimerSec = 0;
             Vector3.TransformCoordinatesToRef(rig.overhangLocal, bodyWorld, this.scratchWorldPos);
             this.scratchDir.set(0, -1, 0);
+            const stabEventId = this.activeReplayMode === 'stab' ? this.getLatestStabEventId() : null;
             this.spawnDropletBurst(
               this.scratchWorldPos,
               this.scratchDir,
@@ -2573,7 +2672,9 @@ export class OrificeBleedingEngine {
               0.12,
               kind,
               0.0028,
-              null
+              stabEventId,
+              Math.random,
+              stabEventId !== null
             );
           }
         }
@@ -2954,12 +3055,20 @@ export class OrificeBleedingEngine {
     return null;
   }
 
-  private fireOrificeBurst(burst: PendingOrificeBurst, eventId: string, boost = 1.0): void {
+  private fireOrificeBurst(
+    burst: PendingOrificeBurst,
+    eventId: string,
+    boost = 1.0,
+    fromStab?: boolean
+  ): void {
     if (!this.bound || this.headDetached) return;
     this.bodyRoot.computeWorldMatrix(true);
     const bodyWorld = this.bodyRoot.getWorldMatrix();
 
     const perOrificeCount = Math.max(1, Math.round((burst.count * boost) / burst.orifices.length));
+    // Stab hemoptysis: deterministic (seeded per wound) burst + chest/clothing surface collision
+    const isStab = fromStab ?? this.events.some((ev) => ev.id === eventId && ev.mode === 'stab');
+    const rng = isStab ? createSeededRng(seedFromString(eventId, Math.round(boost * 100))) : Math.random;
     for (const id of burst.orifices) {
       const rig = this.orificeRigs.get(id);
       if (!rig) continue;
@@ -2968,21 +3077,24 @@ export class OrificeBleedingEngine {
       if (this.scratchWorldNorm.lengthSquared() < 1e-6) this.scratchWorldNorm.set(0, 0, 1);
       else this.scratchWorldNorm.normalize();
 
-      // Slight downward bias so cough/oral mist arcs realistically forward-downward
+      // Slight downward bias so cough/oral mist arcs realistically forward-downward.
+      // Stab hemoptysis: weak expulsion that spills over the lip and falls onto the chest/clothing.
       this.scratchDir
         .copyFrom(this.scratchWorldNorm)
-        .addInPlaceFromFloats(0, -0.18, 0)
+        .addInPlaceFromFloats(0, isStab ? -0.85 : -0.18, 0)
         .normalize();
 
       this.spawnDropletBurst(
         this.scratchWorldPos.add(this.scratchWorldNorm.scale(0.004)),
         this.scratchDir,
         perOrificeCount,
-        burst.spreadRad,
-        burst.speedBase * boost,
+        isStab ? burst.spreadRad * 0.7 : burst.spreadRad,
+        burst.speedBase * boost * (isStab ? 0.4 : 1),
         burst.bloodKind,
         burst.bloodKind === 'frothy' ? 0.0034 : 0.0029,
-        eventId
+        eventId,
+        rng,
+        isStab
       );
     }
   }
@@ -2995,7 +3107,9 @@ export class OrificeBleedingEngine {
     speedBase: number,
     bloodKind: OrificeBloodKind,
     radiusBase: number,
-    sourceEventId: string | null
+    sourceEventId: string | null,
+    rng: () => number = Math.random,
+    collideWithShell = false
   ): void {
     const maxDroplets = this.graphicsMode === 'smooth' ? 14 : 28;
     const mat = this.getMaterialsForKind(bloodKind).drop;
@@ -3015,8 +3129,8 @@ export class OrificeBleedingEngine {
         }
       }
 
-      const ang = Math.random() * Math.PI * 2;
-      const cone = (0.12 + Math.random() * 0.88) * spreadRad;
+      const ang = rng() * Math.PI * 2;
+      const cone = (0.12 + rng() * 0.88) * spreadRad;
       const sinC = Math.sin(cone);
       const velDir = new Vector3(
         dNorm.x + this.scratchU.x * Math.cos(ang) * sinC + this.scratchV.x * Math.sin(ang) * sinC,
@@ -3024,8 +3138,14 @@ export class OrificeBleedingEngine {
         dNorm.z + this.scratchU.z * Math.cos(ang) * sinC + this.scratchV.z * Math.sin(ang) * sinC
       ).normalize();
 
-      const speed = speedBase * (0.45 + Math.random() * 0.85);
-      const radius = radiusBase * (0.68 + Math.random() * 0.78);
+      const speed = speedBase * (0.45 + rng() * 0.85);
+      const radius = radiusBase * (0.68 + rng() * 0.78);
+      const lifetime = 0.38 + rng() * 0.36;
+      const velocity = velDir.scale(speed);
+      const gravity = 4.6;
+      const impact = collideWithShell
+        ? this.predictShellImpact(origin, velocity, gravity, lifetime)
+        : null;
 
       const mesh = MeshBuilder.CreateSphere(
         `orifice_drop_${Date.now()}_${i}`,
@@ -3041,11 +3161,12 @@ export class OrificeBleedingEngine {
       this.droplets.push({
         mesh,
         sourceEventId,
-        velocity: velDir.scale(speed),
+        velocity,
         age: 0,
-        lifetime: 0.38 + Math.random() * 0.36,
-        gravity: 4.6,
+        lifetime,
+        gravity,
         baseRadius: radius,
+        impact,
       });
     }
   }
@@ -3066,6 +3187,132 @@ export class OrificeBleedingEngine {
         this.droplets[i].mesh.dispose(false, false);
       }
       this.droplets.splice(i, 1);
+    }
+    // Rewind before impact: stains left by this event's droplets are removed too (re-land on forward play)
+    this.clearMouthStains(eventId);
+  }
+
+  private getLatestStabEventId(): string | null {
+    for (let i = this.events.length - 1; i >= 0; i--) {
+      const ev = this.events[i];
+      if (ev.mode === 'stab' && ev.isLatestInMode) return ev.id;
+    }
+    return null;
+  }
+
+  /**
+   * Predicts where a ballistic mouth droplet first meets the outer chest skin / clothing shell.
+   * 3 chord raycasts per droplet ONCE at spawn (no per-frame raycasts) -> mobile friendly.
+   */
+  private predictShellImpact(
+    origin: Vector3,
+    velocity: Vector3,
+    gravity: number,
+    lifetime: number
+  ): DropletSurfaceImpact | null {
+    if (this.surfaceCatchMeshes.size === 0) return null;
+    const speed = Math.max(0.05, velocity.length());
+    const t0 = Math.min(lifetime * 0.2, STAIN_MIN_TRAVEL / speed);
+    const posAt = (t: number, out: Vector3): Vector3 =>
+      out.set(
+        origin.x + velocity.x * t,
+        origin.y + velocity.y * t - 0.5 * gravity * t * t,
+        origin.z + velocity.z * t
+      );
+    const segments = 3;
+    const a = new Vector3();
+    const b = new Vector3();
+    const dir = new Vector3();
+    const ray = new Ray(a, dir, 1);
+    let ta = t0;
+    posAt(ta, a);
+    for (let k = 1; k <= segments; k++) {
+      const tb = t0 + ((lifetime - t0) * k) / segments;
+      posAt(tb, b);
+      b.subtractToRef(a, dir);
+      const len = dir.length();
+      if (len > 1e-5) {
+        dir.scaleInPlace(1 / len);
+        ray.origin.copyFrom(a);
+        ray.direction.copyFrom(dir);
+        ray.length = len;
+        // Chin/lip contact is already covered by the facial trickle ribbons: catch on neck/chest/clothing only
+        let hit: PickingInfo | null = null;
+        const hits = this.scene.multiPickWithRay(ray, this.surfaceCatchPredicate) ?? [];
+        for (const h of hits) {
+          if (!h.hit || !h.pickedPoint || this.classifyHeightRegion(h.pickedPoint.y) === 'head_face') continue;
+          if (!hit || h.distance < hit.distance) hit = h;
+        }
+        if (hit?.hit && hit.pickedPoint && hit.pickedMesh) {
+          const normal = hit.getNormal(true, true) ?? dir.scale(-1);
+          if (Vector3.Dot(normal, dir) > 0) normal.scaleInPlace(-1); // face the incoming droplet
+          normal.normalize();
+          const tHit = ta + (tb - ta) * Math.min(1, hit.distance / len);
+          // Velocity at impact projected onto the surface plane = stain elongation axis
+          const v = new Vector3(velocity.x, velocity.y - gravity * tHit, velocity.z);
+          const tangent = v.subtract(normal.scale(Vector3.Dot(v, normal)));
+          const tangentialSpeed = tangent.length();
+          if (tangentialSpeed > 1e-4) tangent.scaleInPlace(1 / tangentialSpeed);
+          else {
+            tangent.set(0, -1, 0).subtractInPlace(normal.scale(-normal.y));
+            if (tangent.lengthSquared() < 1e-6) tangent.set(1, 0, 0);
+            tangent.normalize();
+          }
+          const meshClass = (hit.pickedMesh.metadata as { meshClass?: string } | null)?.meshClass;
+          const isCloth = meshClass === 'clothing' || (meshClass === 'mixed' && !isFleshHit(hit));
+          return {
+            age: tHit,
+            point: hit.pickedPoint.clone(),
+            normal,
+            tangent,
+            tangentialSpeed,
+            isCloth,
+          };
+        }
+      }
+      a.copyFrom(b);
+      ta = tb;
+    }
+    return null;
+  }
+
+  /** Spawns a small glossy blood stain flush on the hit surface (parented to the body so it follows recoil). */
+  private spawnMouthStain(impact: DropletSurfaceImpact, dropRadius: number, sourceEventId: string | null): void {
+    const maxStains = this.graphicsMode === 'smooth' ? MAX_MOUTH_STAINS_SMOOTH : MAX_MOUTH_STAINS_HIGH;
+    while (this.mouthStains.length >= maxStains) {
+      const oldest = this.mouthStains.shift();
+      if (oldest && !oldest.mesh.isDisposed()) oldest.mesh.dispose(false, false);
+    }
+    this.subjectRig.computeWorldMatrix(true);
+    this.subjectRig.getWorldMatrix().invertToRef(this.scratchInvMat);
+    const base = impact.isCloth ? this.stainBaseCloth : this.stainBaseSkin;
+    const inst = base.createInstance(`mouth_blood_stain_${this.stainSeq++}`);
+    inst.parent = this.subjectRig;
+    inst.isPickable = false;
+    inst.metadata = { isBloodVisual: true, isOrificeBloodVisual: true };
+
+    this.scratchWorldPos.copyFrom(impact.point).addInPlace(impact.normal.scale(STAIN_SURFACE_LIFT));
+    Vector3.TransformCoordinatesToRef(this.scratchWorldPos, this.scratchInvMat, inst.position);
+    Vector3.TransformNormalToRef(impact.normal, this.scratchInvMat, this.scratchWorldNorm);
+    this.scratchWorldNorm.normalize();
+    Vector3.TransformNormalToRef(impact.tangent, this.scratchInvMat, this.scratchDir);
+    this.scratchDir.normalize();
+    // Disc lies in local XY: +Z = surface normal, +Y = direction of travel (elongation)
+    Quaternion.FromLookDirectionLHToRef(this.scratchWorldNorm, this.scratchDir, this.scratchStainQuat);
+    inst.rotationQuaternion = this.scratchStainQuat.clone();
+
+    const r = dropRadius * (2.1 + Math.min(0.9, impact.tangentialSpeed * 0.6)) * (impact.isCloth ? 1.25 : 1);
+    const stretch = 1 + Math.min(1.1, impact.tangentialSpeed * 0.9);
+    inst.scaling.set(r, r * stretch, 1);
+    this.mouthStains.push({ mesh: inst, sourceEventId });
+  }
+
+  private clearMouthStains(eventId?: string): void {
+    for (let i = this.mouthStains.length - 1; i >= 0; i--) {
+      const st = this.mouthStains[i];
+      if (eventId !== undefined && st.sourceEventId !== eventId) continue;
+      if (!st.mesh.isDisposed()) st.mesh.dispose(false, false);
+      this.mouthStains.splice(i, 1);
     }
   }
 
@@ -3190,6 +3437,7 @@ export class OrificeBleedingEngine {
 
     this.events.length = 0;
     this.clearAirborneDroplets();
+    this.clearMouthStains();
     this.headDetached = false;
     this.attachedSeveredNode = null;
     this.attachedSeverZone = null;
@@ -3271,6 +3519,17 @@ export class OrificeBleedingEngine {
     this.matFrothOverlay.albedoTexture = null;
     this.matFrothOverlay.dispose(false, false);
     this.frothTex.dispose();
+
+    this.clearMouthStains();
+    this.stainBaseSkin.dispose(false, false);
+    this.stainBaseCloth.dispose(false, false);
+    for (const m of [this.matStainSkin, this.matStainCloth]) {
+      m.reflectionTexture = null; // shared studio cube: never disposed here
+      m.albedoTexture = null;
+      m.dispose(false, false);
+    }
+    this.stainTex.dispose();
+    this.surfaceCatchMeshes.clear();
 
     if (!this.bodyRoot.isDisposed()) this.bodyRoot.dispose(false, false);
     if (!this.worldRoot.isDisposed()) this.worldRoot.dispose(false, false);
