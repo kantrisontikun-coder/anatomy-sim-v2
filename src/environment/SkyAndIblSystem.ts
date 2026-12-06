@@ -444,6 +444,37 @@ export function computeTimeOfDayLighting(
     rimColor = Color3.Lerp(rimColor, new Color3(0.24, 0.92, 0.82), aurora * 0.7);
     rimIntensity = lerp(rimIntensity, 0.82, aurora);
     bloomWeight = lerp(bloomWeight, 0.48, aurora * 0.8);
+  } else if (preset === 'gothic_cathedral') {
+    // Moody dim indoor ambient/IBL so stained-glass volumetric shafts & candle flames pop,
+    // while keeping a clean neutral key light on the central anatomical subject
+    fogDensity = lerp(0.022, 0.030, nightFactor);
+    const cathHaze = Color3.Lerp(new Color3(0.068, 0.066, 0.088), new Color3(0.026, 0.028, 0.044), nightFactor);
+    fogColor = cathHaze;
+    skyZenith = cathHaze.scale(0.55);
+    skyMid = cathHaze.scale(0.75);
+    skyHorizon = cathHaze.scale(0.95);
+    skyNadir = cathHaze.scale(0.45);
+    hemiSkyColor = Color3.Lerp(new Color3(0.38, 0.39, 0.50), new Color3(0.24, 0.27, 0.42), nightFactor);
+    hemiGroundColor = new Color3(0.05, 0.05, 0.07);
+    hemiIntensity = lerp(0.22, 0.14, nightFactor);
+    fillIntensity = lerp(0.26, 0.18, nightFactor);
+    rimColor = Color3.Lerp(new Color3(0.84, 0.78, 0.96), new Color3(1.0, 0.76, 0.48), nightFactor * 0.65 + goldenFactor * 0.35);
+    rimIntensity = lerp(0.56, 0.68, nightFactor);
+    keyIntensity = lerp(1.34, 0.96, nightFactor);
+    iblIntensity = lerp(0.36, 0.26, nightFactor);
+    bloomWeight = lerp(0.30, 0.44, nightFactor);
+    exposure = lerp(1.04, 1.08, nightFactor);
+  } else if (preset === 'sakura_shrine') {
+    // Warm vermilion spring courtyard: soft blush-warm daylight, rich golden hour, serene lantern-lit night
+    fogDensity = lerp(0.011, 0.017, goldenFactor * 0.5 + nightFactor * 0.5);
+    const springHaze = Color3.Lerp(new Color3(0.76, 0.73, 0.76), new Color3(0.86, 0.54, 0.42), goldenFactor);
+    fogColor = Color3.Lerp(fogColor, springHaze, dayFactor * 0.28);
+    skyHorizon = Color3.Lerp(skyHorizon, new Color3(0.95, 0.80, 0.82), dayFactor * (0.22 + goldenFactor * 0.24));
+    hemiGroundColor = Color3.Lerp(hemiGroundColor, new Color3(0.36, 0.26, 0.23), dayFactor * 0.45);
+    hemiSkyColor = Color3.Lerp(hemiSkyColor, new Color3(0.92, 0.86, 0.90), dayFactor * 0.22);
+    rimColor = Color3.Lerp(rimColor, new Color3(1.0, 0.74, 0.46), nightFactor * 0.35 + goldenFactor * 0.3);
+    bloomWeight = lerp(bloomWeight, 0.44, nightFactor * 0.65 + goldenFactor * 0.25);
+    iblIntensity *= 0.96;
   } else if (preset === 'studio') {
     // Clean neutral 3-point forensic studio lighting calibrated to dark / neutral / light theme
     // Still responds subtly in color temperature when user scrubs time-of-day
@@ -540,17 +571,21 @@ export function computeTimeOfDayLighting(
   // Keep the key light on the central character close to color-neutral so skin/organ/wound colors stay readable
   // in tinted scenes; mood comes from fog, rim light, sky and the environment GlowLayer instead.
   const keyNeutralize =
-    preset === 'bamboo'
-      ? 0.6
-      : preset === 'neon_city'
-        ? 0.55
-        : preset === 'frozen_aurora'
-          ? 0.45
-          : preset === 'ancient_sanctuary'
-            ? 0.32
-            : preset === 'beach'
-              ? 0.25
-              : 0;
+    preset === 'gothic_cathedral'
+      ? 0.72
+      : preset === 'bamboo'
+        ? 0.6
+        : preset === 'neon_city'
+          ? 0.55
+          : preset === 'frozen_aurora'
+            ? 0.45
+            : preset === 'sakura_shrine'
+              ? 0.35
+              : preset === 'ancient_sanctuary'
+                ? 0.32
+                : preset === 'beach'
+                  ? 0.25
+                  : 0;
   if (keyNeutralize > 0) {
     const lum = keyColor.r * 0.2126 + keyColor.g * 0.7152 + keyColor.b * 0.0722;
     keyColor = Color3.Lerp(keyColor, new Color3(lum, lum, lum), keyNeutralize);
@@ -757,7 +792,7 @@ function buildCalibratedSphericalPolynomial(
 
     // Subtle directional sun/moon radiance contribution (clamped so skin stays soft matte)
     const sunDot = Math.max(0, Vector3.Dot(d, sunDir));
-    if (lighting.dayFactor > 0.05 && preset !== 'studio') {
+    if (lighting.dayFactor > 0.05 && preset !== 'studio' && preset !== 'gothic_cathedral') {
       const lobe = Math.pow(sunDot, 6) * 0.32 * lighting.dayFactor;
       col.r += lighting.keyColor.r * lobe;
       col.g += lighting.keyColor.g * lobe;
