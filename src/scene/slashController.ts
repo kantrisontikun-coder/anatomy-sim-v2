@@ -813,6 +813,26 @@ export class SlashController {
     this.emitState();
   }
 
+  /**
+   * Camera-agnostic quick-arc anchor (FPS adapter): picks the outer body along `ray` and projects the
+   * existing Horizontal / Diag Down / Diag Up arc there, so `executeSlash()` runs the unchanged SlicePlan pipeline.
+   */
+  anchorQuickArcFromRay(ray: Ray, orientation: QuickArcOrientation): boolean {
+    if (!this.enabled || this.isAnimating) return false;
+    if (!isFiniteVec3(ray.direction) || ray.direction.lengthSquared() < 1e-8) return false;
+    this.pauseAndHideReplayWeapon();
+    this.activeQuickArc = orientation;
+    const viewDir = ray.direction.clone().normalize();
+    const pick = this.runAtRestPose(() => pickFirstFlesh(this.scene, ray, isOuterBodyMesh));
+    if (!pick || !pick.hit || !isFiniteVec3(pick.pickedPoint)) return false;
+    const rawN = pick.getNormal(true);
+    const norm = isFiniteVec3(rawN) && rawN.lengthSquared() > 1e-6 ? rawN.normalize() : viewDir.scale(-1);
+    this.quickArcAnchor = { point: pick.pickedPoint.clone(), normal: norm, viewDir };
+    this.projectQuickArcFromAnchor(pick.pickedPoint, viewDir, orientation);
+    this.emitState();
+    return this.hasValidArc();
+  }
+
   /** Automatically centers a Horizontal / Diag Down / Diag Up cut line across the visible torso area */
   private anchorQuickArcOnVisibleTorso(orientation: QuickArcOrientation): void {
     const bounds = this.getCharacterBounds();

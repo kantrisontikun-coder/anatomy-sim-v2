@@ -1,6 +1,7 @@
 import './styles/main.css';
 import { BallisticsSceneManager } from './scene/BallisticsSceneManager';
 import { BallisticsHudController } from './ui/hud';
+import { initFpsMode } from './fps';
 
 async function bootstrap(): Promise<void> {
   const canvas = document.getElementById('render-canvas') as HTMLCanvasElement | null;
@@ -169,6 +170,7 @@ async function bootstrap(): Promise<void> {
     };
 
     sceneManager.startRenderLoop();
+    initFpsMode(sceneManager, canvas);
 
     if (loadingOverlay) {
       loadingOverlay.classList.add('hidden');
