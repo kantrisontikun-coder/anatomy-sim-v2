@@ -1,24 +1,39 @@
-import { FPS_CONFIG, FPS_WEAPON_ORDER, type FpsWeaponSlot } from './fpsConfig';
+import { FPS_CONFIG, FPS_HOTKEYS } from './fpsConfig';
 import type { FpsDeviceMode, FpsHudElements } from './FpsHud';
 
+export type FpsToggleAction = 'crouch' | 'laser' | 'slowmo' | 'xray';
+
 export interface FpsInputCallbacks {
-  onAttack(): void;
-  onSelectWeapon(slot: FpsWeaponSlot): void;
+  /** Fire (held for full-auto) / ⚔️ slash. */
+  onPrimary(down: boolean): void;
+  /** Aim (desktop: hold RMB, touch: toggle on press) / 🔪 stab. */
+  onSecondary(down: boolean, source: 'mouse' | 'touch'): void;
+  onToggle(action: FpsToggleAction): void;
+  onSelectIndex(index: number): void;
   onCycleWeapon(dir: 1 | -1): void;
   onExitRequest(): void;
   onDeviceModeChanged(mode: FpsDeviceMode): void;
   onPointerLockChanged(locked: boolean): void;
   onAttackPressedChanged(pressed: boolean): void;
+  onBreathPressedChanged(pressed: boolean): void;
+  /** Look sensitivity multiplier (currentFov / baseFov while zoomed). */
+  getLookScale(): number;
 }
 
 const STICK_RADIUS_PX = 56;
 const DRAG_TAP_SLOP_PX = 6;
 const LOOK_HISTORY_MS = 180;
 const MOVEMENT_SPIKE_PX = 280;
+const MOVE_KEYS = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ShiftLeft', 'ShiftRight'];
+const TOGGLE_KEYS: Readonly<Record<string, FpsToggleAction>> = { KeyC: 'crouch', KeyL: 'laser', KeyT: 'slowmo', KeyX: 'xray' };
+
+type HeldButton = 'attack' | 'alt' | 'breath';
 
 /**
- * FPS input: strict per-control pointerId isolation (move stick / look zone / attack / buttons),
- * desktop WASD + PointerLock (drag fallback), wheel & 1/2/3 weapon select. Listeners exist ONLY while attached.
+ * FPS input: strict per-control pointerId isolation (move stick / look zone / fire / alt / breath),
+ * desktop WASD + PointerLock (drag fallback), LMB/RMB, wheel & 1–0 weapon select, C/L/T/X toggles.
+ * Keys are captured on `window` in the capture phase and stopped so the hidden Inspect HUD shortcuts never fire.
+ * Listeners exist ONLY while attached.
  */
 export class FpsInputManager {
   private attached = false;
@@ -30,10 +45,12 @@ export class FpsInputManager {
   private stickVec = { x: 0, y: 0 };
   private lookPointer: number | null = null;
   private lookLast = { x: 0, y: 0 };
-  private attackPointer: number | null = null;
-  private attackLast = { x: 0, y: 0 };
+  /** Touch hold buttons: pointerId + last position (dragging a held button also looks). */
+  private readonly held = new Map<HeldButton, { id: number; x: number; y: number }>();
   /** Desktop drag fallback (pointer lock unavailable/denied). */
   private mouseDrag: { id: number; startX: number; startY: number; lastX: number; lastY: number; moved: boolean } | null = null;
+  private mouseRight: number | null = null;
+  private lockedButtons = new Set<number>();
   private pointerLockFailed = false;
   private lastWheelMs = 0;
 
@@ -75,10 +92,19 @@ export class FpsInputManager {
     return { x, y };
   }
 
+  private isShiftHeld(): boolean {
+    return this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+  }
+
   isSprinting(): boolean {
-    if (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) return true;
+    if (this.isShiftHeld()) return true;
     // Touch: pushing the stick to the rim sprints forward
     return this.stickPointer !== null && this.stickVec.y > 0.92;
+  }
+
+  /** Shift (desktop) or the 🫁 thumb button (touch). The controller only honours it while scoped. */
+  isBreathHeld(): boolean {
+    return this.isShiftHeld() || this.held.has('breath');
   }
 
   /** Accumulated look delta in radians since last call (yaw, pitch). */
@@ -89,7 +115,7 @@ export class FpsInputManager {
     return out;
   }
 
-  /** Recent look velocity in px/s (positive x = right, positive y = down), used for katana swing direction. */
+  /** Recent look velocity in px/s (positive x = right, positive y = down), used for the swing direction. */
   getRecentLookVelocity(): { x: number; y: number } {
     const now = performance.now();
     let sx = 0;
@@ -104,10 +130,18 @@ export class FpsInputManager {
     return { x: sx * k, y: sy * k };
   }
 
+  private heldButtons(): [HeldButton, HTMLElement][] {
+    return [
+      ['attack', this.el.attackBtn],
+      ['alt', this.el.altBtn],
+      ['breath', this.el.breathBtn],
+    ];
+  }
+
   attach(): void {
     if (this.attached) return;
     this.attached = true;
-    const { lookLayer, stickZone, attackBtn, exitBtn, weaponBtns } = this.el;
+    const { lookLayer, stickZone, exitBtn } = this.el;
     lookLayer.addEventListener('pointerdown', this.onLookDown);
     lookLayer.addEventListener('pointermove', this.onLookMove);
     lookLayer.addEventListener('pointerup', this.onLookUp);
@@ -117,20 +151,22 @@ export class FpsInputManager {
     stickZone.addEventListener('pointermove', this.onStickMove);
     stickZone.addEventListener('pointerup', this.onStickEnd);
     stickZone.addEventListener('pointercancel', this.onStickEnd);
-    attackBtn.addEventListener('pointerdown', this.onAttackDown);
-    attackBtn.addEventListener('pointermove', this.onAttackMove);
-    attackBtn.addEventListener('pointerup', this.onAttackEnd);
-    attackBtn.addEventListener('pointercancel', this.onAttackEnd);
+    for (const [, btn] of this.heldButtons()) {
+      btn.addEventListener('pointerdown', this.onHeldDown);
+      btn.addEventListener('pointermove', this.onHeldMove);
+      btn.addEventListener('pointerup', this.onHeldEnd);
+      btn.addEventListener('pointercancel', this.onHeldEnd);
+    }
     exitBtn.addEventListener('click', this.onExitClick);
-    for (const b of weaponBtns.values()) b.addEventListener('click', this.onWeaponClick);
     this.el.root.addEventListener('pointerdown', this.onAnyPointerDown, true);
     this.el.root.addEventListener('pointermove', this.onAnyPointerMove, true);
-    window.addEventListener('keydown', this.onKeyDown);
-    window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('keydown', this.onKeyDown, true);
+    window.addEventListener('keyup', this.onKeyUp, true);
     window.addEventListener('blur', this.flush);
     document.addEventListener('visibilitychange', this.onVisibility);
     document.addEventListener('mousemove', this.onLockedMouseMove);
     document.addEventListener('mousedown', this.onLockedMouseDown);
+    document.addEventListener('mouseup', this.onLockedMouseUp);
     document.addEventListener('pointerlockchange', this.onPointerLockChange);
     document.addEventListener('pointerlockerror', this.onPointerLockError);
     this.cb.onDeviceModeChanged(this.deviceMode);
@@ -140,7 +176,7 @@ export class FpsInputManager {
     if (!this.attached) return;
     this.flush();
     this.attached = false;
-    const { lookLayer, stickZone, attackBtn, exitBtn, weaponBtns } = this.el;
+    const { lookLayer, stickZone, exitBtn } = this.el;
     lookLayer.removeEventListener('pointerdown', this.onLookDown);
     lookLayer.removeEventListener('pointermove', this.onLookMove);
     lookLayer.removeEventListener('pointerup', this.onLookUp);
@@ -150,25 +186,27 @@ export class FpsInputManager {
     stickZone.removeEventListener('pointermove', this.onStickMove);
     stickZone.removeEventListener('pointerup', this.onStickEnd);
     stickZone.removeEventListener('pointercancel', this.onStickEnd);
-    attackBtn.removeEventListener('pointerdown', this.onAttackDown);
-    attackBtn.removeEventListener('pointermove', this.onAttackMove);
-    attackBtn.removeEventListener('pointerup', this.onAttackEnd);
-    attackBtn.removeEventListener('pointercancel', this.onAttackEnd);
+    for (const [, btn] of this.heldButtons()) {
+      btn.removeEventListener('pointerdown', this.onHeldDown);
+      btn.removeEventListener('pointermove', this.onHeldMove);
+      btn.removeEventListener('pointerup', this.onHeldEnd);
+      btn.removeEventListener('pointercancel', this.onHeldEnd);
+    }
     exitBtn.removeEventListener('click', this.onExitClick);
-    for (const b of weaponBtns.values()) b.removeEventListener('click', this.onWeaponClick);
     this.el.root.removeEventListener('pointerdown', this.onAnyPointerDown, true);
     this.el.root.removeEventListener('pointermove', this.onAnyPointerMove, true);
-    window.removeEventListener('keydown', this.onKeyDown);
-    window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('keydown', this.onKeyDown, true);
+    window.removeEventListener('keyup', this.onKeyUp, true);
     window.removeEventListener('blur', this.flush);
     document.removeEventListener('visibilitychange', this.onVisibility);
     document.removeEventListener('mousemove', this.onLockedMouseMove);
     document.removeEventListener('mousedown', this.onLockedMouseDown);
+    document.removeEventListener('mouseup', this.onLockedMouseUp);
     document.removeEventListener('pointerlockchange', this.onPointerLockChange);
     document.removeEventListener('pointerlockerror', this.onPointerLockError);
   }
 
-  /** Drops every held key, tracked pointerId, capture, stick deflection, pending look delta and pointer lock. */
+  /** Drops every held key/button, tracked pointerId, capture, stick deflection, pending look delta and pointer lock. */
   readonly flush = (): void => {
     this.keys.clear();
     for (const [id, target] of this.captured) {
@@ -183,8 +221,11 @@ export class FpsInputManager {
     this.stickVec = { x: 0, y: 0 };
     this.resetStickVisual();
     this.lookPointer = null;
-    if (this.attackPointer !== null) this.cb.onAttackPressedChanged(false);
-    this.attackPointer = null;
+    this.releaseAllHeld();
+    if (this.mouseRight !== null || this.lockedButtons.has(2)) this.cb.onSecondary(false, 'mouse');
+    if (this.lockedButtons.has(0)) this.cb.onPrimary(false);
+    this.mouseRight = null;
+    this.lockedButtons.clear();
     this.mouseDrag = null;
     this.lookDx = 0;
     this.lookDy = 0;
@@ -226,8 +267,9 @@ export class FpsInputManager {
   }
 
   private addLook(dxPx: number, dyPx: number, sensitivity: number): void {
-    this.lookDx += dxPx * sensitivity;
-    this.lookDy += dyPx * sensitivity;
+    const s = sensitivity * this.cb.getLookScale();
+    this.lookDx += dxPx * s;
+    this.lookDy += dyPx * s;
     const now = performance.now();
     this.lookHistory.push({ t: now, dx: dxPx, dy: dyPx });
     while (this.lookHistory.length > 0 && now - this.lookHistory[0].t > LOOK_HISTORY_MS) this.lookHistory.shift();
@@ -257,6 +299,23 @@ export class FpsInputManager {
     }
   }
 
+  private emitHeld(btn: HeldButton, down: boolean): void {
+    if (btn === 'attack') {
+      this.cb.onAttackPressedChanged(down);
+      this.cb.onPrimary(down);
+    } else if (btn === 'alt') {
+      this.cb.onSecondary(down, 'touch');
+    } else {
+      this.cb.onBreathPressedChanged(down);
+    }
+  }
+
+  private releaseAllHeld(): void {
+    const prev = [...this.held.keys()];
+    this.held.clear();
+    for (const b of prev) this.emitHeld(b, false);
+  }
+
   // ---------- global ----------
 
   private readonly onAnyPointerDown = (ev: PointerEvent): void => {
@@ -277,29 +336,46 @@ export class FpsInputManager {
   private readonly onKeyDown = (ev: KeyboardEvent): void => {
     const t = ev.target as HTMLElement | null;
     if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+    const consume = (): void => {
+      ev.preventDefault();
+      ev.stopPropagation(); // keep the hidden Inspect HUD shortcuts (C = calibration, Space = aim mode) quiet
+    };
     if (ev.code === 'Escape') {
       // While locked the browser consumes Esc to release the lock; Esc while unlocked leaves FPS.
       if (!this.isPointerLocked()) this.cb.onExitRequest();
-      ev.preventDefault();
+      consume();
       return;
     }
-    const digit = ['Digit1', 'Digit2', 'Digit3', 'Numpad1', 'Numpad2', 'Numpad3'].indexOf(ev.code);
-    if (digit >= 0) {
-      this.setDeviceMode('desktop');
-      this.cb.onSelectWeapon(FPS_WEAPON_ORDER[digit % 3]);
-      ev.preventDefault();
-      return;
+    const m = /^(?:Digit|Numpad)(\d)$/.exec(ev.code);
+    if (m) {
+      const idx = FPS_HOTKEYS.indexOf(m[1]);
+      if (idx >= 0) {
+        this.setDeviceMode('desktop');
+        if (!ev.repeat) this.cb.onSelectIndex(idx);
+        consume();
+        return;
+      }
     }
     if (ev.code === 'KeyQ') {
-      this.cb.onCycleWeapon(-1);
-      ev.preventDefault();
+      if (!ev.repeat) this.cb.onCycleWeapon(-1);
+      consume();
       return;
     }
-    const handled = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ShiftLeft', 'ShiftRight'];
-    if (handled.includes(ev.code)) {
+    const toggle = TOGGLE_KEYS[ev.code];
+    if (toggle) {
+      this.setDeviceMode('desktop');
+      if (!ev.repeat) this.cb.onToggle(toggle);
+      consume();
+      return;
+    }
+    if (ev.code === 'Space') {
+      consume();
+      return;
+    }
+    if (MOVE_KEYS.includes(ev.code)) {
       this.setDeviceMode('desktop');
       this.keys.add(ev.code);
-      ev.preventDefault();
+      consume();
     }
   };
 
@@ -317,7 +393,12 @@ export class FpsInputManager {
 
   private readonly onPointerLockChange = (): void => {
     const locked = this.isPointerLocked();
-    if (!locked) this.keys.clear();
+    if (!locked) {
+      this.keys.clear();
+      if (this.lockedButtons.has(0)) this.cb.onPrimary(false);
+      if (this.lockedButtons.has(2)) this.cb.onSecondary(false, 'mouse');
+      this.lockedButtons.clear();
+    }
     this.cb.onPointerLockChanged(locked);
   };
 
@@ -333,9 +414,19 @@ export class FpsInputManager {
   };
 
   private readonly onLockedMouseDown = (ev: MouseEvent): void => {
-    if (!this.isPointerLocked() || ev.button !== 0) return;
+    if (!this.isPointerLocked() || (ev.button !== 0 && ev.button !== 2)) return;
     ev.preventDefault();
-    this.cb.onAttack();
+    if (this.lockedButtons.has(ev.button)) return;
+    this.lockedButtons.add(ev.button);
+    if (ev.button === 0) this.cb.onPrimary(true);
+    else this.cb.onSecondary(true, 'mouse');
+  };
+
+  private readonly onLockedMouseUp = (ev: MouseEvent): void => {
+    if (!this.lockedButtons.has(ev.button)) return;
+    this.lockedButtons.delete(ev.button);
+    if (ev.button === 0) this.cb.onPrimary(false);
+    else if (ev.button === 2) this.cb.onSecondary(false, 'mouse');
   };
 
   // ---------- look zone (touch look, desktop lock / drag fallback) ----------
@@ -343,7 +434,15 @@ export class FpsInputManager {
   private readonly onLookDown = (ev: PointerEvent): void => {
     ev.preventDefault();
     if (ev.pointerType === 'mouse') {
-      if (this.isPointerLocked() || ev.button !== 0) return; // locked clicks handled by onLockedMouseDown
+      if (this.isPointerLocked()) return; // locked clicks handled by onLockedMouseDown
+      if (ev.button === 2) {
+        // Unlocked RMB (drag fallback): aim / stab
+        if (this.mouseRight !== null) return;
+        this.mouseRight = ev.pointerId;
+        this.cb.onSecondary(true, 'mouse');
+        return;
+      }
+      if (ev.button !== 0) return;
       if (!this.pointerLockFailed) {
         this.requestLock();
         if (!this.pointerLockFailed) return; // first click only engages the lock
@@ -373,11 +472,19 @@ export class FpsInputManager {
   };
 
   private readonly onLookUp = (ev: PointerEvent): void => {
+    if (ev.pointerType === 'mouse' && ev.button === 2 && this.mouseRight !== null) {
+      this.mouseRight = null;
+      this.cb.onSecondary(false, 'mouse');
+      return;
+    }
     if (this.mouseDrag && ev.pointerId === this.mouseDrag.id) {
       const tap = !this.mouseDrag.moved;
       this.mouseDrag = null;
       this.release(ev.pointerId);
-      if (tap) this.cb.onAttack();
+      if (tap) {
+        this.cb.onPrimary(true);
+        this.cb.onPrimary(false);
+      }
       return;
     }
     if (ev.pointerId !== this.lookPointer) return;
@@ -388,6 +495,10 @@ export class FpsInputManager {
   private readonly onLookCancel = (ev: PointerEvent): void => {
     if (this.mouseDrag && ev.pointerId === this.mouseDrag.id) this.mouseDrag = null;
     if (ev.pointerId === this.lookPointer) this.lookPointer = null;
+    if (ev.pointerType === 'mouse' && this.mouseRight !== null) {
+      this.mouseRight = null;
+      this.cb.onSecondary(false, 'mouse');
+    }
     this.release(ev.pointerId);
   };
 
@@ -432,30 +543,41 @@ export class FpsInputManager {
     this.resetStickVisual();
   };
 
-  // ---------- attack button (fires on press; dragging it also looks) ----------
+  // ---------- hold buttons: fire / alt / breath (act on press; dragging a held button also looks) ----------
 
-  private readonly onAttackDown = (ev: PointerEvent): void => {
+  private buttonOf(target: EventTarget | null): HeldButton | null {
+    if (target === this.el.attackBtn) return 'attack';
+    if (target === this.el.altBtn) return 'alt';
+    if (target === this.el.breathBtn) return 'breath';
+    return null;
+  }
+
+  private readonly onHeldDown = (ev: PointerEvent): void => {
     ev.preventDefault();
     ev.stopPropagation();
-    if (this.attackPointer !== null) return;
-    this.attackPointer = ev.pointerId;
-    this.attackLast = { x: ev.clientX, y: ev.clientY };
-    this.capture(this.el.attackBtn, ev.pointerId);
-    this.cb.onAttackPressedChanged(true);
-    this.cb.onAttack();
+    const btn = this.buttonOf(ev.currentTarget);
+    if (!btn || this.held.has(btn)) return;
+    this.held.set(btn, { id: ev.pointerId, x: ev.clientX, y: ev.clientY });
+    this.capture(ev.currentTarget as Element, ev.pointerId);
+    this.emitHeld(btn, true);
   };
 
-  private readonly onAttackMove = (ev: PointerEvent): void => {
-    if (ev.pointerId !== this.attackPointer) return;
-    this.addLook(ev.clientX - this.attackLast.x, ev.clientY - this.attackLast.y, FPS_CONFIG.touchSensitivity);
-    this.attackLast = { x: ev.clientX, y: ev.clientY };
+  private readonly onHeldMove = (ev: PointerEvent): void => {
+    const btn = this.buttonOf(ev.currentTarget);
+    const h = btn ? this.held.get(btn) : undefined;
+    if (!h || h.id !== ev.pointerId) return;
+    this.addLook(ev.clientX - h.x, ev.clientY - h.y, FPS_CONFIG.touchSensitivity);
+    h.x = ev.clientX;
+    h.y = ev.clientY;
   };
 
-  private readonly onAttackEnd = (ev: PointerEvent): void => {
-    if (ev.pointerId !== this.attackPointer) return;
-    this.attackPointer = null;
+  private readonly onHeldEnd = (ev: PointerEvent): void => {
+    const btn = this.buttonOf(ev.currentTarget);
+    const h = btn ? this.held.get(btn) : undefined;
+    if (!btn || !h || h.id !== ev.pointerId) return;
+    this.held.delete(btn);
     this.release(ev.pointerId);
-    this.cb.onAttackPressedChanged(false);
+    this.emitHeld(btn, false);
   };
 
   // ---------- buttons ----------
@@ -463,11 +585,5 @@ export class FpsInputManager {
   private readonly onExitClick = (ev: MouseEvent): void => {
     ev.preventDefault();
     this.cb.onExitRequest();
-  };
-
-  private readonly onWeaponClick = (ev: MouseEvent): void => {
-    ev.preventDefault();
-    const slot = (ev.currentTarget as HTMLElement).dataset.slot as FpsWeaponSlot | undefined;
-    if (slot) this.cb.onSelectWeapon(slot);
   };
 }

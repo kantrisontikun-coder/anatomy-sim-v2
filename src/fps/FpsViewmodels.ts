@@ -14,87 +14,66 @@ import {
 } from '@babylonjs/core';
 import '@babylonjs/loaders/glTF';
 import { configureDracoSupport } from '../scene/characterLoader';
-import { FPS_CONFIG, type FpsSwingOrientation, type FpsWeaponSlot } from './fpsConfig';
+import { FPS_CONFIG, type FpsMeleeAttack, type FpsSwingOrientation } from './fpsConfig';
+import { getPoseSet, type FpsPose, type FpsWeaponDef } from './fpsWeaponTable';
 
-/** Per-slot GLB source + auto-fit hints. Each FPS slot loads its OWN container (never the world/replay meshes). */
-const SLOT_MODELS: Record<FpsWeaponSlot, { file: string; marker: RegExp; lengthM: number; gripAlong: number; gripUp: number; markerDefinesUp: boolean }> = {
-  gun: { file: 'weapon_pistol.glb', marker: /muzzle/i, lengthM: 0.21, gripAlong: -0.18, gripUp: -0.22, markerDefinesUp: true },
-  knife: { file: 'weapon_kabar.glb', marker: /BladeTip|blade_tip/i, lengthM: 0.3, gripAlong: -0.36, gripUp: 0, markerDefinesUp: false },
-  katana: { file: 'weapon_katana.glb', marker: /BladeTip|blade_tip|tip/i, lengthM: 0.95, gripAlong: -0.4, gripUp: 0, markerDefinesUp: false },
-};
-
-interface Pose {
-  /** Screen-frustum fractions (x right, y up) at camera-space depth d. */
-  fx: number;
-  fy: number;
-  d: number;
-  /** Euler (pitch, yaw, roll) in camera space. */
-  rx: number;
-  ry: number;
-  rz: number;
-}
-
-interface SlotPoses {
-  landscape: Pose & { scale: number };
-  portrait: Pose & { scale: number };
-}
-
-/** Portrait poses nudge weapons inward / down and shrink them so they never clip off narrow screens. */
-const SLOT_POSES: Record<FpsWeaponSlot, SlotPoses> = {
-  gun: {
-    landscape: { fx: 0.4, fy: -0.62, d: 0.5, rx: 0, ry: -0.05, rz: 0, scale: 1 },
-    portrait: { fx: 0.28, fy: -0.5, d: 0.48, rx: 0, ry: -0.08, rz: 0, scale: 0.9 },
-  },
-  knife: {
-    landscape: { fx: 0.44, fy: -0.62, d: 0.46, rx: -0.12, ry: -0.2, rz: -0.25, scale: 1 },
-    portrait: { fx: 0.3, fy: -0.5, d: 0.44, rx: -0.12, ry: -0.24, rz: -0.25, scale: 0.9 },
-  },
-  katana: {
-    landscape: { fx: 0.52, fy: -0.78, d: 0.62, rx: -0.95, ry: -0.25, rz: 0.35, scale: 1 },
-    portrait: { fx: 0.36, fy: -0.64, d: 0.6, rx: -0.85, ry: -0.3, rz: 0.3, scale: 0.82 },
-  },
-};
-
-/** Katana swing keyframes (left → right sweep through screen centre; rolled per orientation). */
-const KATANA_WINDUP: Pose = { fx: -0.2, fy: -0.16, d: 0.62, rx: -0.15, ry: -1.25, rz: 0 };
-const KATANA_CUT_END: Pose = { fx: 0.4, fy: -0.3, d: 0.62, rx: -0.05, ry: 1.2, rz: 0 };
+/** Katana-style swing keyframes (left → right sweep through screen centre; rolled per orientation). Depth follows the hold pose. */
+const SWING_WINDUP = { fx: -0.2, fy: -0.16, rx: -0.15, ry: -1.25, rz: 0 };
+const SWING_CUT_END = { fx: 0.4, fy: -0.3, rx: -0.05, ry: 1.2, rz: 0 };
 const SWING_ROLL: Record<FpsSwingOrientation, number> = { horizontal: 0, diag_down: -0.7, diag_up: 0.7 };
 
 const STAB = { total: 0.45, windEnd: 0.09, thrustEnd: 0.17, impact: 0.16, holdEnd: 0.24 };
 const SWING = { total: 0.62, windEnd: 0.14, cutEnd: 0.3, impact: 0.24 };
 const SWAP_LOWER_S = 0.16;
 const SWAP_RAISE_S = 0.2;
+const STANCE_RATE = 12;
 
-interface SlotRig {
+interface WeaponRig {
   readonly root: TransformNode;
   readonly tip: TransformNode;
   readonly container: AssetContainer | null;
   readonly fallbackMeshes: AbstractMesh[];
+  /** Height (m) of the model's top above the grip pivot: used to put the sight line on the crosshair when aiming. */
+  readonly sightHeight: number;
 }
 
 type Action =
   | { kind: 'stab'; t: number; impactFired: boolean; onImpact: () => void }
   | { kind: 'swing'; t: number; impactFired: boolean; onImpact: () => void; orientation: FpsSwingOrientation };
 
+interface Cycle {
+  readonly kind: 'bolt' | 'pump';
+  readonly dur: number;
+  t: number;
+}
+
 export interface ViewmodelFrame {
+  /** Real seconds (bob, sway, swap). */
   readonly dt: number;
+  /** Time-dilated seconds (attacks, recoil, bolt/pump cycle) so tactical slow-mo slows the action. */
+  readonly worldDt: number;
   readonly aspect: number;
   readonly tanHalfH: number;
   readonly tanHalfV: number;
   readonly speed01: number;
   readonly lookYaw: number;
   readonly lookPitch: number;
+  /** 0 = hip, 1 = sights aligned on the crosshair. */
+  readonly aimK: number;
+  /** Hide the 3D viewmodel (sniper scope overlay active). */
+  readonly hidden: boolean;
 }
 
 const ease = (t: number): number => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
 const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
-const lerpPose = (a: Pose, b: Pose, t: number): Pose => ({
+const lerpPose = (a: FpsPose, b: FpsPose, t: number): FpsPose => ({
   fx: lerp(a.fx, b.fx, t),
   fy: lerp(a.fy, b.fy, t),
   d: lerp(a.d, b.d, t),
   rx: lerp(a.rx, b.rx, t),
   ry: lerp(a.ry, b.ry, t),
   rz: lerp(a.rz, b.rz, t),
+  scale: lerp(a.scale, b.scale, t),
 });
 
 function modelsRootUrl(): string {
@@ -104,22 +83,27 @@ function modelsRootUrl(): string {
 
 /**
  * First-person viewmodels parented to the FPS camera, rendered in a depth-cleared rendering group.
- * Procedural idle sway, walk bob, swap, recoil kick, stab thrust and katana swing with impact-frame callbacks.
+ * Any registry weapon loads lazily into its OWN container (never the world/replay meshes) and is cached.
+ * Procedural idle sway, walk bob, swap, ADS sight alignment, recoil, bolt/pump cycle, stab thrust and swing.
  */
 export class FpsViewmodels {
   private readonly vmRoot: TransformNode;
   private readonly rollNode: TransformNode;
-  private readonly rigs = new Map<FpsWeaponSlot, SlotRig>();
-  private loadPromise: Promise<void> | null = null;
+  private readonly rigs = new Map<string, WeaponRig>();
+  private readonly loading = new Map<string, Promise<WeaponRig>>();
   private enabled = false;
   private disposed = false;
+  private hidden = false;
 
-  private shownSlot: FpsWeaponSlot = 'gun';
-  private targetSlot: FpsWeaponSlot = 'gun';
-  private swapPhase: 'none' | 'lower' | 'raise' = 'none';
+  private shown: FpsWeaponDef | null = null;
+  private target: FpsWeaponDef | null = null;
+  private swapPhase: 'none' | 'lower' | 'wait' | 'raise' = 'none';
   private swapT = 0;
   private recoil = 0;
   private action: Action | null = null;
+  private cycle: Cycle | null = null;
+  private stance: FpsMeleeAttack = 'stab';
+  private stanceK = 0;
   private bobPhase = 0;
   private bobAmp = 0;
   private swayX = 0;
@@ -135,32 +119,39 @@ export class FpsViewmodels {
     this.rollNode = new TransformNode('fps_vm_roll', scene);
     this.rollNode.parent = this.vmRoot;
     this.vmRoot.setEnabled(false);
+    configureDracoSupport();
   }
 
-  /** Loads all three viewmodels once (parallel). Failed GLBs fall back to a simple procedural shape. */
-  load(): Promise<void> {
-    if (!this.loadPromise) {
-      configureDracoSupport();
-      const slots: FpsWeaponSlot[] = ['gun', 'knife', 'katana'];
-      this.loadPromise = Promise.all(
-        slots.map(async (slot) => {
-          let rig: SlotRig;
-          try {
-            rig = await this.loadSlot(slot);
-          } catch (err) {
-            console.warn(`[FPS] viewmodel ${slot} failed to load, using fallback`, err);
-            rig = this.buildFallback(slot);
-          }
+  /** Loads (once) and caches a weapon's viewmodel. Failed GLBs fall back to a simple procedural shape. */
+  ensure(def: FpsWeaponDef): Promise<WeaponRig> {
+    const ready = this.rigs.get(def.id);
+    if (ready) return Promise.resolve(ready);
+    let p = this.loading.get(def.id);
+    if (!p) {
+      p = this.loadRig(def)
+        .catch((err) => {
+          console.warn(`[FPS] viewmodel ${def.id} failed to load, using fallback`, err);
+          return this.buildFallback(def);
+        })
+        .then((rig) => {
+          this.loading.delete(def.id);
           if (this.disposed) {
             this.disposeRig(rig);
-            return;
+            return rig;
           }
-          rig.root.setEnabled(slot === this.shownSlot);
-          this.rigs.set(slot, rig);
-        })
-      ).then(() => undefined);
+          rig.root.setEnabled(false);
+          this.rigs.set(def.id, rig);
+          this.syncVisibility();
+          if (this.swapPhase === 'wait' && this.target?.id === def.id) this.beginRaise();
+          return rig;
+        });
+      this.loading.set(def.id, p);
     }
-    return this.loadPromise;
+    return p;
+  }
+
+  isLoading(def: FpsWeaponDef): boolean {
+    return !this.rigs.has(def.id);
   }
 
   setEnabled(enabled: boolean): void {
@@ -168,18 +159,15 @@ export class FpsViewmodels {
     this.vmRoot.setEnabled(enabled);
     if (!enabled) {
       this.action = null;
+      this.cycle = null;
       this.recoil = 0;
       this.swapPhase = 'none';
-      this.shownSlot = this.targetSlot;
-      this.syncSlotVisibility();
+      this.shown = this.target;
+      this.syncVisibility();
     }
   }
 
-  getSlot(): FpsWeaponSlot {
-    return this.targetSlot;
-  }
-
-  /** True while swapping or an attack animation is running. */
+  /** True while swapping or an attack / cycle animation is running. */
   isBusy(): boolean {
     return this.swapPhase !== 'none' || this.action !== null;
   }
@@ -189,24 +177,50 @@ export class FpsViewmodels {
     return this.action !== null;
   }
 
-  setSlot(slot: FpsWeaponSlot, instant = false): void {
-    this.targetSlot = slot;
+  setWeapon(def: FpsWeaponDef, instant = false): void {
+    this.target = def;
     this.action = null;
-    if (instant || !this.enabled) {
-      this.shownSlot = slot;
-      this.swapPhase = 'none';
-      this.syncSlotVisibility();
+    this.cycle = null;
+    this.stance = def.defaultStance;
+    void this.ensure(def);
+    if (instant || !this.enabled || !this.shown) {
+      this.shown = def;
+      this.stanceK = this.stance === 'slash' ? 1 : 0;
+      this.swapPhase = this.rigs.has(def.id) ? 'none' : 'wait';
+      this.swapT = 0;
+      this.syncVisibility();
       return;
     }
-    if (slot === this.shownSlot && this.swapPhase === 'none') return;
-    if (this.swapPhase === 'none') {
+    if (def.id === this.shown.id && this.swapPhase === 'none') return;
+    if (this.swapPhase === 'wait') {
+      // Already lowered: show the new pick as soon as it is ready
+      this.shown = def;
+      this.stanceK = this.stance === 'slash' ? 1 : 0;
+      this.syncVisibility();
+      if (this.rigs.has(def.id)) this.beginRaise();
+    } else if (this.swapPhase === 'none' || this.swapPhase === 'raise') {
+      this.swapT = this.swapPhase === 'raise' ? Math.max(0, 1 - this.swapT) : 0;
       this.swapPhase = 'lower';
-      this.swapT = 0;
     }
   }
 
-  playRecoil(): void {
-    this.recoil = Math.min(1.4, this.recoil + 1);
+  /** Melee posture: slash-ready (raised guard) vs stab-ready (point forward). */
+  setStance(stance: FpsMeleeAttack): void {
+    this.stance = stance;
+  }
+
+  setHidden(hidden: boolean): void {
+    if (this.hidden === hidden) return;
+    this.hidden = hidden;
+    this.syncVisibility();
+  }
+
+  playRecoil(strength = 1): void {
+    this.recoil = Math.min(1.8, this.recoil + strength);
+  }
+
+  playCycle(kind: 'bolt' | 'pump', dur: number): void {
+    this.cycle = { kind, dur: Math.max(0.1, dur), t: 0 };
   }
 
   playStab(onImpact: () => void): boolean {
@@ -221,9 +235,9 @@ export class FpsViewmodels {
     return true;
   }
 
-  /** World-space muzzle (gun) / blade tip (melee) of the visible viewmodel. */
+  /** World-space muzzle (firearm) / blade tip (melee) of the visible viewmodel. */
   getTipWorld(): Vector3 | null {
-    const rig = this.rigs.get(this.shownSlot);
+    const rig = this.shown ? this.rigs.get(this.shown.id) : undefined;
     if (!rig || !this.enabled) return null;
     rig.tip.computeWorldMatrix(true);
     return rig.tip.getAbsolutePosition().clone();
@@ -232,51 +246,64 @@ export class FpsViewmodels {
   update(f: ViewmodelFrame): void {
     if (!this.enabled) return;
     const dt = f.dt;
+    const wdt = f.worldDt;
     this.time += dt;
+    this.setHidden(f.hidden);
 
-    // Swap state machine
+    // Swap state machine (lower → [wait for GLB] → raise)
     let swapK = 0;
     if (this.swapPhase === 'lower') {
       this.swapT += dt / SWAP_LOWER_S;
       swapK = ease(this.swapT);
       if (this.swapT >= 1) {
-        this.shownSlot = this.targetSlot;
-        this.syncSlotVisibility();
-        this.swapPhase = 'raise';
-        this.swapT = 0;
+        this.shown = this.target;
+        this.stanceK = this.stance === 'slash' ? 1 : 0;
+        this.syncVisibility();
         swapK = 1;
+        if (this.shown && this.rigs.has(this.shown.id)) this.beginRaise();
+        else this.swapPhase = 'wait';
       }
+    } else if (this.swapPhase === 'wait') {
+      swapK = 1;
     } else if (this.swapPhase === 'raise') {
       this.swapT += dt / SWAP_RAISE_S;
       swapK = 1 - ease(this.swapT);
       if (this.swapT >= 1) {
         this.swapPhase = 'none';
         swapK = 0;
-        if (this.shownSlot !== this.targetSlot) {
+        if (this.target && this.shown && this.shown.id !== this.target.id) {
           this.swapPhase = 'lower';
           this.swapT = 0;
         }
       }
     }
 
-    // Bob / sway / recoil
+    const def = this.shown;
+    if (!def) return;
+
+    // Bob / sway / recoil (steadier while aiming)
+    const steady = 1 - 0.8 * f.aimK;
     this.bobAmp += (Math.min(1.6, f.speed01) - this.bobAmp) * Math.min(1, dt * 8);
     this.bobPhase += dt * (5.5 + 3.5 * this.bobAmp) * (this.bobAmp > 0.02 ? 1 : 0);
-    this.swayX += (Math.max(-0.035, Math.min(0.035, -f.lookYaw * 0.9)) - this.swayX) * Math.min(1, dt * 10);
-    this.swayY += (Math.max(-0.035, Math.min(0.035, f.lookPitch * 0.9)) - this.swayY) * Math.min(1, dt * 10);
-    this.recoil *= Math.exp(-dt * 13);
+    this.swayX += (Math.max(-0.035, Math.min(0.035, -f.lookYaw * 0.9)) * steady - this.swayX) * Math.min(1, dt * 10);
+    this.swayY += (Math.max(-0.035, Math.min(0.035, f.lookPitch * 0.9)) * steady - this.swayY) * Math.min(1, dt * 10);
+    this.recoil *= Math.exp(-wdt * 13);
+    const stanceTarget = this.stance === 'slash' ? 1 : 0;
+    this.stanceK += (stanceTarget - this.stanceK) * (1 - Math.exp(-STANCE_RATE * dt));
 
     const portrait = f.aspect < 1;
-    const slotPoses = SLOT_POSES[this.shownSlot];
-    const base = portrait ? slotPoses.portrait : slotPoses.landscape;
-    let pose: Pose = base;
+    const set = getPoseSet(def, 'stab');
+    const slashSet = def.slashPoses ? getPoseSet(def, 'slash') : null;
+    const stabBase = portrait ? set.portrait : set.landscape;
+    const base = slashSet ? lerpPose(stabBase, portrait ? slashSet.portrait : slashSet.landscape, ease(this.stanceK)) : stabBase;
+    let pose: FpsPose = base;
     let roll = 0;
     let thrustZ = 0;
 
-    // Attack timelines (impact callbacks fire exactly once, on the impact frame)
+    // Attack timelines (impact callbacks fire exactly once, on the impact frame; time-dilated by slow-mo)
     const act = this.action;
     if (act) {
-      act.t += dt;
+      act.t += wdt;
       if (act.kind === 'stab') {
         const t = act.t;
         if (t < STAB.windEnd) thrustZ = -0.06 * ease(t / STAB.windEnd);
@@ -292,9 +319,11 @@ export class FpsViewmodels {
         if (t >= STAB.total) this.action = null;
       } else {
         const t = act.t;
-        if (t < SWING.windEnd) pose = lerpPose(base, KATANA_WINDUP, ease(t / SWING.windEnd));
-        else if (t < SWING.cutEnd) pose = lerpPose(KATANA_WINDUP, KATANA_CUT_END, ease((t - SWING.windEnd) / (SWING.cutEnd - SWING.windEnd)));
-        else pose = lerpPose(KATANA_CUT_END, base, ease((t - SWING.cutEnd) / (SWING.total - SWING.cutEnd)));
+        const windup: FpsPose = { ...SWING_WINDUP, d: base.d, scale: base.scale };
+        const cutEnd: FpsPose = { ...SWING_CUT_END, d: base.d, scale: base.scale };
+        if (t < SWING.windEnd) pose = lerpPose(base, windup, ease(t / SWING.windEnd));
+        else if (t < SWING.cutEnd) pose = lerpPose(windup, cutEnd, ease((t - SWING.windEnd) / (SWING.cutEnd - SWING.windEnd)));
+        else pose = lerpPose(cutEnd, base, ease((t - SWING.cutEnd) / (SWING.total - SWING.cutEnd)));
         const rollK = t < SWING.windEnd ? ease(t / SWING.windEnd) : t < SWING.cutEnd ? 1 : 1 - ease((t - SWING.cutEnd) / (SWING.total - SWING.cutEnd));
         roll = SWING_ROLL[act.orientation] * rollK;
         if (!act.impactFired && t >= SWING.impact) {
@@ -305,24 +334,61 @@ export class FpsViewmodels {
       }
     }
 
-    const rig = this.rigs.get(this.shownSlot);
+    // Bolt throw / pump slide (additive)
+    let cx = 0;
+    let cy = 0;
+    let cz = 0;
+    let crx = 0;
+    let crz = 0;
+    const cyc = this.cycle;
+    if (cyc) {
+      cyc.t += wdt;
+      const k = Math.min(1, cyc.t / cyc.dur);
+      const env = Math.sin(Math.PI * k);
+      if (cyc.kind === 'bolt') {
+        crz = 0.5 * env;
+        crx = 0.14 * env;
+        cy = -0.035 * env;
+        cx = 0.02 * env;
+      } else {
+        const slide = k < 0.7 ? Math.sin((Math.PI * k) / 0.7) : 0;
+        cz = -0.055 * slide;
+        cy = -0.012 * env;
+        crx = 0.05 * env;
+      }
+      if (cyc.t >= cyc.dur) this.cycle = null;
+    }
+
+    const rig = this.rigs.get(def.id);
     this.rollNode.rotation.set(0, 0, roll);
     if (!rig) return;
 
-    const bobX = Math.sin(this.bobPhase) * 0.007 * this.bobAmp;
-    const bobY = -Math.abs(Math.cos(this.bobPhase)) * 0.009 * this.bobAmp;
-    const breathe = Math.sin(this.time * 1.7) * 0.0022;
+    const bobX = Math.sin(this.bobPhase) * 0.007 * this.bobAmp * steady;
+    const bobY = -Math.abs(Math.cos(this.bobPhase)) * 0.009 * this.bobAmp * steady;
+    const breathe = Math.sin(this.time * 1.7) * 0.0022 * steady;
+    const kick = def.viewKick || 1;
 
-    const x = pose.fx * pose.d * f.tanHalfH + bobX + this.swayX * pose.d;
-    const y = pose.fy * pose.d * f.tanHalfV + bobY + breathe + this.swayY * pose.d - 0.22 * swapK;
-    const z = pose.d - 0.045 * this.recoil + thrustZ;
+    const hipX = pose.fx * pose.d * f.tanHalfH + bobX + this.swayX * pose.d;
+    const hipY = pose.fy * pose.d * f.tanHalfV + bobY + breathe + this.swayY * pose.d;
+    const hipZ = pose.d;
+    // Sight line on the crosshair: grip pivot dropped by the measured top height (+ per-weapon nudge)
+    const scale = pose.scale * def.fpsScale;
+    const adsX = def.adsOffset.x;
+    const adsY = -(rig.sightHeight * scale) - 0.004 + def.adsOffset.y;
+    const adsZ = Math.max(FPS_CONFIG.minZ + 0.12, pose.d * 0.9) + def.adsOffset.z;
+    const a = f.aimK;
+
+    const x = lerp(hipX, adsX, a) + cx;
+    const y = lerp(hipY, adsY, a) + cy - 0.22 * swapK;
+    const z = lerp(hipZ, adsZ, a) - 0.045 * this.recoil * kick + thrustZ + cz;
     rig.root.position.set(x, y, z);
+    const hipRx = pose.rx - 0.2 * this.recoil * kick;
     rig.root.rotation.set(
-      pose.rx - 0.2 * this.recoil + 0.7 * swapK,
-      pose.ry + this.swayX * 1.5,
-      pose.rz + Math.sin(this.time * 1.1) * 0.01 + bobX * 2
+      lerp(hipRx, -0.12 * this.recoil * kick, a) + 0.7 * swapK + crx + def.fpsRotation.x,
+      lerp(pose.ry + this.swayX * 1.5, 0, a) + def.fpsRotation.y,
+      lerp(pose.rz + Math.sin(this.time * 1.1) * 0.01 + bobX * 2, 0, a) + crz + def.fpsRotation.z
     );
-    rig.root.scaling.setAll(base.scale);
+    rig.root.scaling.setAll(scale);
   }
 
   dispose(): void {
@@ -334,8 +400,14 @@ export class FpsViewmodels {
 
   // ---------- internals ----------
 
-  private syncSlotVisibility(): void {
-    for (const [slot, rig] of this.rigs) rig.root.setEnabled(slot === this.shownSlot);
+  private beginRaise(): void {
+    this.swapPhase = 'raise';
+    this.swapT = 0;
+  }
+
+  private syncVisibility(): void {
+    const id = this.shown?.id;
+    for (const [rid, rig] of this.rigs) rig.root.setEnabled(!this.hidden && rid === id);
   }
 
   private prepareMesh(m: AbstractMesh): void {
@@ -346,15 +418,19 @@ export class FpsViewmodels {
     m.metadata = { ...(m.metadata ?? {}), isFpsViewmodel: true };
   }
 
-  private async loadSlot(slot: FpsWeaponSlot): Promise<SlotRig> {
-    const spec = SLOT_MODELS[slot];
-    const container = await SceneLoader.LoadAssetContainerAsync(modelsRootUrl(), encodeURIComponent(spec.file), this.scene);
+  private async loadRig(def: FpsWeaponDef): Promise<WeaponRig> {
+    const container = await SceneLoader.LoadAssetContainerAsync(modelsRootUrl(), encodeURIComponent(def.file), this.scene);
+    if (this.disposed) {
+      container.dispose();
+      throw new Error('disposed');
+    }
     for (const g of container.animationGroups) g.stop();
     container.addAllToScene();
 
-    const root = new TransformNode(`fps_vm_${slot}`, this.scene);
-    const fit = new TransformNode(`fps_vm_${slot}_fit`, this.scene);
-    const offset = new TransformNode(`fps_vm_${slot}_offset`, this.scene);
+    const key = `fps_vm_${def.id}`;
+    const root = new TransformNode(key, this.scene);
+    const fit = new TransformNode(`${key}_fit`, this.scene);
+    const offset = new TransformNode(`${key}_offset`, this.scene);
     offset.parent = fit;
 
     const topNodes: Node[] = [
@@ -378,9 +454,9 @@ export class FpsViewmodels {
       min.minimizeInPlace(bb.minimumWorld);
       max.maximizeInPlace(bb.maximumWorld);
     }
-    if (!Number.isFinite(min.x) || !Number.isFinite(max.x)) throw new Error(`no renderable meshes in ${spec.file}`);
+    if (!Number.isFinite(min.x) || !Number.isFinite(max.x)) throw new Error(`no renderable meshes in ${def.file}`);
 
-    const markerNode = [...container.transformNodes, ...container.meshes].find((n) => spec.marker.test(n.name));
+    const markerNode = [...container.transformNodes, ...container.meshes].find((n) => def.markerPattern.test(n.name));
     const markerPos = markerNode ? markerNode.getAbsolutePosition().clone() : null;
 
     const center = min.add(max).scale(0.5);
@@ -393,51 +469,57 @@ export class FpsViewmodels {
     const comp = (v: Vector3, i: number): number => (i === 0 ? v.x : i === 1 ? v.y : v.z);
     const signOr1 = (v: number): number => (Math.abs(v) < 1e-6 ? 1 : Math.sign(v));
     const sf = markerPos ? signOr1(comp(markerPos, fi) - comp(center, fi)) : 1;
-    const su = markerPos && spec.markerDefinesUp ? signOr1(comp(markerPos, ui) - comp(center, ui)) : 1;
+    const su = markerPos && def.markerDefinesUp ? signOr1(comp(markerPos, ui) - comp(center, ui)) : 1;
     const F = axis(fi).scale(sf);
     const U = axis(ui).scale(su);
     const R = Vector3.Cross(U, F);
+    const isGun = def.kind === 'firearm';
 
     // Tip/muzzle reference (source frame)
-    const tip = new TransformNode(`fps_vm_${slot}_tip`, this.scene);
+    const tip = new TransformNode(`${key}_tip`, this.scene);
     tip.parent = offset;
-    tip.position.copyFrom(markerPos ?? center.add(F.scale(comps[fi] * 0.5)).add(U.scale(comps[ui] * (slot === 'gun' ? 0.3 : 0))));
+    tip.position.copyFrom(markerPos ?? center.add(F.scale(comps[fi] * 0.5)).add(U.scale(comps[ui] * (isGun ? 0.3 : 0))));
 
-    // Grip pivot at the slot origin; rotate source forward → +Z, source up → +Y; scale to real length
-    const pivot = center.add(F.scale(comps[fi] * spec.gripAlong)).add(U.scale(comps[ui] * spec.gripUp));
+    // Grip pivot at the rig origin; rotate source forward → +Z, source up → +Y; scale to real length
+    const pivot = center.add(F.scale(comps[fi] * def.fpsGripOffset.along)).add(U.scale(comps[ui] * def.fpsGripOffset.up));
     offset.position.copyFrom(pivot.scale(-1));
     fit.rotationQuaternion = Quaternion.Inverse(Quaternion.RotationQuaternionFromAxis(R, U, F));
-    fit.scaling.setAll(spec.lengthM / Math.max(1e-4, comps[fi]));
+    const s = def.lengthM / Math.max(1e-4, comps[fi]);
+    fit.scaling.setAll(s);
     fit.parent = root;
     root.parent = this.rollNode;
-    return { root, tip, container, fallbackMeshes: [] };
+
+    const topAlongU = su > 0 ? comp(max, ui) : -comp(min, ui);
+    const pivotAlongU = comp(pivot, ui) * su;
+    const sightHeight = Math.max(0.01, (topAlongU - pivotAlongU) * s);
+    return { root, tip, container, fallbackMeshes: [], sightHeight };
   }
 
-  private buildFallback(slot: FpsWeaponSlot): SlotRig {
-    const spec = SLOT_MODELS[slot];
-    const root = new TransformNode(`fps_vm_${slot}_fallback`, this.scene);
+  private buildFallback(def: FpsWeaponDef): WeaponRig {
+    const key = `fps_vm_${def.id}_fallback`;
+    const isGun = def.kind === 'firearm';
+    const root = new TransformNode(key, this.scene);
     root.parent = this.rollNode;
-    const mat = new StandardMaterial(`fps_vm_${slot}_fallback_mat`, this.scene);
-    mat.diffuseColor = slot === 'gun' ? new Color3(0.12, 0.12, 0.13) : new Color3(0.72, 0.74, 0.78);
+    const mat = new StandardMaterial(`${key}_mat`, this.scene);
+    mat.diffuseColor = isGun ? new Color3(0.12, 0.12, 0.13) : new Color3(0.72, 0.74, 0.78);
     mat.specularColor = new Color3(0.4, 0.4, 0.4);
+    const len = def.lengthM;
     const body = MeshBuilder.CreateBox(
-      `fps_vm_${slot}_fallback_body`,
-      slot === 'gun'
-        ? { width: 0.03, height: 0.04, depth: spec.lengthM }
-        : { width: 0.006, height: slot === 'katana' ? 0.03 : 0.028, depth: spec.lengthM },
+      `${key}_body`,
+      isGun ? { width: 0.03, height: 0.04, depth: len } : { width: 0.006, height: def.category === 'longblade' ? 0.03 : 0.028, depth: len },
       this.scene
     );
     body.material = mat;
     body.parent = root;
-    body.position.z = spec.lengthM * 0.5 - 0.04;
+    body.position.z = len * 0.5 - 0.04;
     this.prepareMesh(body);
-    const tip = new TransformNode(`fps_vm_${slot}_tip`, this.scene);
+    const tip = new TransformNode(`${key}_tip`, this.scene);
     tip.parent = root;
-    tip.position.z = spec.lengthM - 0.04;
-    return { root, tip, container: null, fallbackMeshes: [body] };
+    tip.position.z = len - 0.04;
+    return { root, tip, container: null, fallbackMeshes: [body], sightHeight: isGun ? 0.02 : 0.015 };
   }
 
-  private disposeRig(rig: SlotRig): void {
+  private disposeRig(rig: WeaponRig): void {
     if (rig.container) {
       for (const g of rig.container.animationGroups) g.dispose();
     }

@@ -84,8 +84,9 @@ export class FpsMovement {
     this.z = Math.max(-h, Math.min(h, this.z));
   }
 
-  applyTo(camera: UniversalCamera): void {
-    camera.position.set(this.x, FPS_CONFIG.floorY + FPS_CONFIG.eyeHeight, this.z);
+  /** @param eyeHeight current eye height above the floor (standing / crouching blend). */
+  applyTo(camera: UniversalCamera, eyeHeight: number = FPS_CONFIG.eyeHeight): void {
+    camera.position.set(this.x, FPS_CONFIG.floorY + eyeHeight, this.z);
     camera.rotation.set(this.pitch, this.yaw, 0);
   }
 }

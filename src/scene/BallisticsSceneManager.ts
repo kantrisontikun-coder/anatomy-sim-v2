@@ -1938,6 +1938,12 @@ export class BallisticsSceneManager {
     return this.ballistics?.getSlowMoSpeed() ?? 'slow';
   }
 
+  /** Live shot / stab playback dilation (0.05–1), same path as Kill-Cam. Used by FPS tactical slow-mo. */
+  setPlaybackTimeScale(scale: number): void {
+    this.ballistics?.setPlaybackTimeScale(scale);
+    this.stabController?.setReplayTimeScale(scale);
+  }
+
   setPlaybackProgress(u01: number): void {
     this.killCam.resumeFollow();
     if (this.simulatorMode === 'stab') {

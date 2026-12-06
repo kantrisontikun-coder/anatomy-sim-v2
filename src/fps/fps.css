@@ -1,4 +1,5 @@
-/* FPS mode overlay. Every selector is scoped under .fps-root / #fps-toggle-btn (no global rules). */
+/* FPS mode overlay. Every selector is scoped under .fps-root / #fps-toggle-btn (no global rules).
+   Layout rule: nothing interactive in the top-right corner (reserved for the `ฉาก / เวลา` environment button). */
 
 #fps-toggle-btn.fps-toggle {
   position: fixed;
@@ -40,9 +41,13 @@
   -webkit-tap-highlight-color: transparent;
   font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
   color: #f1f5f9;
+  --fps-crimson: #e11d48;
+  --fps-vital: #b0102b;
+  --fps-bone: #f59e0b;
 }
 .fps-root[hidden] { display: none; }
 .fps-root * { box-sizing: border-box; }
+.fps-root [hidden] { display: none !important; }
 
 .fps-root .fps-look-layer {
   position: absolute;
@@ -52,40 +57,166 @@
 }
 .fps-root.fps-locked .fps-look-layer { cursor: none; }
 
-/* Crosshair */
+/* ---------- Dynamic reticle ---------- */
 .fps-root .fps-crosshair {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 26px;
-  height: 26px;
-  margin: -13px 0 0 -13px;
+  width: 0;
+  height: 0;
   pointer-events: none;
+  --fps-spread: 0px;
+  --fps-ret-color: rgba(241, 245, 249, 0.92);
+  --fps-cut-angle: 0deg;
 }
-.fps-root .fps-crosshair::before,
-.fps-root .fps-crosshair::after {
-  content: '';
+.fps-root .fps-crosshair > i {
   position: absolute;
-  background: rgba(241, 245, 249, 0.9);
-  box-shadow: 0 0 2px rgba(0, 0, 0, 0.9);
+  display: none;
+  background: var(--fps-ret-color);
+  box-shadow: 0 0 2px rgba(0, 0, 0, 0.95);
+  transition: transform 0.06s linear, background-color 0.12s ease;
 }
-.fps-root .fps-crosshair::before { left: 12px; top: 3px; width: 2px; height: 20px; }
-.fps-root .fps-crosshair::after { left: 3px; top: 12px; width: 20px; height: 2px; }
-.fps-root .fps-crosshair.fps-in-range::before,
-.fps-root .fps-crosshair.fps-in-range::after { background: #fb7185; }
-.fps-root .fps-crosshair.fps-out-range { opacity: 0.45; }
+/* Firearm hipfire: precision `+` that blooms with recoil */
+.fps-root .fps-crosshair.fps-ret-gun > .fps-ch { display: block; }
+.fps-root .fps-ch-t, .fps-root .fps-ch-b { left: -1px; width: 2px; height: 8px; }
+.fps-root .fps-ch-l, .fps-root .fps-ch-r { top: -1px; width: 8px; height: 2px; }
+.fps-root .fps-ch-t { top: calc(-12px - var(--fps-spread)); }
+.fps-root .fps-ch-b { top: calc(4px + var(--fps-spread)); }
+.fps-root .fps-ch-l { left: calc(-12px - var(--fps-spread)); }
+.fps-root .fps-ch-r { left: calc(4px + var(--fps-spread)); }
+.fps-root .fps-crosshair.fps-ret-gun > .fps-ch-dot { display: block; }
+.fps-root .fps-ch-dot { left: -1px; top: -1px; width: 2px; height: 2px; border-radius: 50%; }
+/* Tactical ADS: iron sights take over, keep only a faint centre dot */
+.fps-root .fps-crosshair.fps-ret-ads > .fps-ch { opacity: 0; }
+/* Stab-ready: puncture ◎ */
+.fps-root .fps-crosshair.fps-ret-stab > .fps-ch-dot,
+.fps-root .fps-crosshair.fps-ret-stab > .fps-ch-ring { display: block; }
+.fps-root .fps-crosshair.fps-ret-stab > .fps-ch-dot { left: -2px; top: -2px; width: 4px; height: 4px; }
+.fps-root .fps-ch-ring {
+  left: -9px;
+  top: -9px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: transparent !important;
+  border: 2px solid var(--fps-ret-color);
+}
+/* Slash-ready: thin cut-line oriented to the swing plane */
+.fps-root .fps-crosshair.fps-ret-slash > .fps-ch-cut { display: block; }
+.fps-root .fps-ch-cut {
+  left: -15px;
+  top: -1px;
+  width: 30px;
+  height: 2px;
+  border-radius: 1px;
+  transform: rotate(var(--fps-cut-angle));
+}
+.fps-root .fps-crosshair.fps-in-range { --fps-ret-color: var(--fps-crimson); }
+.fps-root .fps-crosshair.fps-out-range > i { opacity: 0.5; }
+.fps-root.fps-scoped .fps-crosshair > i { display: none !important; }
+
+/* Anatomical hitmarker: white = soft tissue, amber = bone, deep crimson = vital organ / major vessel */
 .fps-root .fps-hitmarker {
   position: absolute;
-  inset: -6px;
-  border: 2px solid #f43f5e;
-  border-radius: 50%;
+  left: 0;
+  top: 0;
   opacity: 0;
-  transform: scale(0.6);
-  transition: opacity 0.16s ease, transform 0.16s ease;
+  transform: scale(0.7);
+  transition: opacity 0.35s ease, transform 0.35s ease;
+  --fps-hit-color: #f8fafc;
 }
+.fps-root .fps-hitmarker > i {
+  position: absolute;
+  left: -1px;
+  top: -6px;
+  width: 2px;
+  height: 7px;
+  background: var(--fps-hit-color);
+  box-shadow: 0 0 3px rgba(0, 0, 0, 0.9);
+  transform-origin: 1px 6px;
+}
+.fps-root .fps-hitmarker > i:nth-child(1) { transform: rotate(45deg) translateY(-8px); }
+.fps-root .fps-hitmarker > i:nth-child(2) { transform: rotate(135deg) translateY(-8px); }
+.fps-root .fps-hitmarker > i:nth-child(3) { transform: rotate(225deg) translateY(-8px); }
+.fps-root .fps-hitmarker > i:nth-child(4) { transform: rotate(315deg) translateY(-8px); }
 .fps-root .fps-hitmarker.fps-show { opacity: 1; transform: scale(1); transition: none; }
+.fps-root .fps-tier-bone { --fps-hit-color: var(--fps-bone); }
+.fps-root .fps-tier-vital { --fps-hit-color: var(--fps-vital); }
+.fps-root .fps-hitmarker.fps-tier-vital > i { box-shadow: 0 0 6px rgba(225, 29, 72, 0.9); width: 3px; }
+.fps-root .fps-hit-label {
+  position: absolute;
+  left: calc(50% + 18px);
+  top: calc(50% + 14px);
+  max-width: min(46vw, 220px);
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(9, 14, 20, 0.66);
+  color: #f8fafc;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.4s ease;
+  border-left: 3px solid #f8fafc;
+}
+.fps-root .fps-hit-label.fps-show { opacity: 1; transition: none; }
+.fps-root .fps-hit-label.fps-tier-bone { border-left-color: var(--fps-bone); color: #fde68a; }
+.fps-root .fps-hit-label.fps-tier-vital { border-left-color: var(--fps-vital); color: #fecdd3; }
 
-/* Top row: exit (left) + status (center). Nothing is placed top-right. */
+/* ---------- Sniper scope (Mil-Dot + rangefinder + breath) ---------- */
+.fps-root .fps-scope {
+  position: absolute;
+  inset: 0;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  overflow: hidden;
+}
+.fps-root.fps-scoped .fps-scope { display: flex; }
+.fps-root .fps-scope-lens {
+  position: relative;
+  width: min(94vw, 94dvh);
+  height: min(94vw, 94dvh);
+  border-radius: 50%;
+  box-shadow: 0 0 0 200vmax #020305, inset 0 0 38px 16px rgba(0, 0, 0, 0.88);
+}
+.fps-root .fps-scope-reticle { position: absolute; inset: 0; width: 100%; height: 100%; }
+.fps-root .fps-scope-info {
+  position: absolute;
+  left: 50%;
+  top: 64%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  font: 600 12px/1.1 ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: #ff5a3c;
+  text-shadow: 0 0 4px rgba(0, 0, 0, 0.9);
+}
+.fps-root .fps-scope-breath {
+  width: 72px;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(15, 23, 42, 0.7);
+  overflow: hidden;
+}
+.fps-root .fps-scope-breath-fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: #38bdf8;
+  transform-origin: left center;
+}
+.fps-root .fps-scope.fps-holding .fps-scope-breath-fill { background: #a7f3d0; }
+.fps-root .fps-scope.fps-exhausted .fps-scope-breath-fill { background: #f87171; }
+.fps-root .fps-scope-breath-text { font-size: 11px; color: #e2e8f0; min-height: 12px; }
+
+/* ---------- Top row: exit (left) + status (centre). Nothing top-right. ---------- */
 .fps-root .fps-top {
   position: absolute;
   top: max(8px, env(safe-area-inset-top));
@@ -110,11 +241,23 @@
   line-height: 1;
   cursor: pointer;
 }
-.fps-root .fps-btn:active { background: rgba(244, 63, 94, 0.35); }
+.fps-root .fps-btn:disabled { opacity: 0.38; cursor: default; }
+.fps-root .fps-btn:active:not(:disabled) { background: rgba(244, 63, 94, 0.35); }
+.fps-root .fps-btn.fps-on { border-color: #f43f5e; background: rgba(244, 63, 94, 0.3); }
+.fps-root .fps-btn kbd {
+  font: 600 9px/1 ui-monospace, monospace;
+  padding: 2px 3px;
+  border-radius: 3px;
+  background: rgba(148, 163, 184, 0.22);
+  color: #cbd5e1;
+}
 .fps-root .fps-exit-btn { min-height: 40px; padding: 0 12px; flex: none; }
 .fps-root .fps-status {
-  flex: 1 1 auto;
-  min-width: 0;
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  max-width: calc(100% - 300px);
   text-align: center;
   font-size: 12px;
   opacity: 0.85;
@@ -122,33 +265,122 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  padding-right: 52px; /* visually balance the exit button */
 }
 
-/* Weapon bar */
-.fps-root .fps-weapon-bar {
+/* ---------- Tools rail (top-left, under exit) ---------- */
+.fps-root .fps-tools {
   position: absolute;
+  top: calc(max(8px, env(safe-area-inset-top)) + 48px);
+  left: max(10px, env(safe-area-inset-left));
   display: flex;
   gap: 6px;
+  align-items: flex-start;
   pointer-events: none;
+  z-index: 3;
 }
-.fps-root .fps-weapon-btn {
-  width: 52px;
-  height: 44px;
+.fps-root .fps-tools-toggle { width: 40px; height: 40px; font-size: 18px; flex: none; }
+.fps-root .fps-tools-list { display: none; gap: 5px; pointer-events: none; }
+.fps-root .fps-tools.fps-open .fps-tools-list { display: flex; }
+.fps-root .fps-tool-btn {
+  position: relative;
+  width: 44px;
+  height: 40px;
   display: inline-flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 2px;
-  font-size: 18px;
+  font-size: 16px;
 }
-.fps-root .fps-weapon-btn small { font-size: 9px; opacity: 0.7; letter-spacing: 0.04em; }
-.fps-root .fps-weapon-btn.fps-active {
-  border-color: #f43f5e;
-  background: rgba(244, 63, 94, 0.28);
+.fps-root .fps-tool-btn small { font-size: 8.5px; opacity: 0.8; white-space: nowrap; max-width: 42px; overflow: hidden; text-overflow: ellipsis; }
+.fps-root .fps-tool-btn kbd { position: absolute; top: -5px; right: -4px; }
+.fps-root .fps-char-pop {
+  position: absolute;
+  top: 46px;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  border-radius: 12px;
+  background: rgba(9, 14, 20, 0.9);
+  border: 1px solid rgba(148, 179, 198, 0.3);
+  pointer-events: auto;
+  max-width: min(72vw, 280px);
+}
+.fps-root .fps-char-item { min-height: 36px; padding: 0 10px; text-align: left; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fps-root .fps-char-item.fps-active { border-color: #f43f5e; background: rgba(244, 63, 94, 0.25); }
+.fps-root.fps-slowmo::after {
+  content: '0.25x';
+  position: absolute;
+  left: 50%;
+  top: calc(max(8px, env(safe-area-inset-top)) + 30px);
+  transform: translateX(-50%);
+  padding: 2px 8px;
+  border-radius: 8px;
+  background: rgba(56, 189, 248, 0.25);
+  border: 1px solid rgba(56, 189, 248, 0.6);
+  font: 700 11px/1.2 ui-monospace, monospace;
+  pointer-events: none;
 }
 
-/* Touch controls */
+/* ---------- Weapon pill + collapsible drawer (bottom centre) ---------- */
+.fps-root .fps-weapon {
+  position: absolute;
+  left: 50%;
+  bottom: max(10px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+  z-index: 3;
+}
+.fps-root .fps-weapon-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  max-width: 168px;
+  padding: 0 10px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.fps-root .fps-pill-name { overflow: hidden; text-overflow: ellipsis; }
+.fps-root .fps-pill-caret { opacity: 0.6; font-size: 10px; }
+.fps-root .fps-weapon-drawer {
+  width: min(92vw, 460px);
+  max-height: min(52dvh, 320px);
+  overflow-y: auto;
+  padding: 8px;
+  border-radius: 14px;
+  background: rgba(9, 14, 20, 0.9);
+  border: 1px solid rgba(148, 179, 198, 0.3);
+  pointer-events: auto;
+  touch-action: pan-y;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.fps-root .fps-drawer-title { font-size: 11px; opacity: 0.7; margin: 0 2px 4px; }
+.fps-root .fps-drawer-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 6px; }
+.fps-root .fps-chip {
+  position: relative;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  font-size: 12px;
+  text-align: left;
+}
+.fps-root .fps-chip-icon { font-size: 16px; }
+.fps-root .fps-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fps-root .fps-chip kbd { position: absolute; top: 3px; right: 4px; }
+.fps-root .fps-chip.fps-active { border-color: #f43f5e; background: rgba(244, 63, 94, 0.28); }
+
+/* ---------- Touch controls ---------- */
 .fps-root .fps-stick-zone {
   position: absolute;
   left: 0;
@@ -184,17 +416,37 @@
   background: rgba(226, 232, 240, 0.6);
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
 }
-.fps-root .fps-attack-btn {
+.fps-root .fps-attack-btn,
+.fps-root .fps-alt-btn,
+.fps-root .fps-breath-btn {
   position: absolute;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  border-radius: 50%;
+}
+.fps-root .fps-attack-btn small,
+.fps-root .fps-alt-btn small,
+.fps-root .fps-breath-btn small { font-size: 10px; font-weight: 700; }
+.fps-root .fps-attack-btn {
   width: 84px;
   height: 84px;
-  border-radius: 50%;
-  font-size: 30px;
+  font-size: 28px;
   border-width: 2px;
   border-color: rgba(244, 63, 94, 0.75);
   background: rgba(244, 63, 94, 0.22);
 }
 .fps-root .fps-attack-btn.fps-pressed { background: rgba(244, 63, 94, 0.5); }
+.fps-root .fps-alt-btn { width: 62px; height: 62px; font-size: 20px; border-width: 2px; }
+.fps-root .fps-breath-btn { width: 50px; height: 50px; font-size: 16px; display: none; }
+.fps-root.fps-touch.fps-scoped .fps-breath-btn { display: inline-flex; }
+.fps-root .fps-breath-btn.fps-pressed { background: rgba(56, 189, 248, 0.45); border-color: #38bdf8; }
+/* Melee: the active attack type is unmistakable (glow on its button) */
+.fps-root .fps-attack-btn.fps-stance,
+.fps-root .fps-alt-btn.fps-stance { box-shadow: 0 0 0 3px rgba(225, 29, 72, 0.55), 0 0 16px rgba(225, 29, 72, 0.6); }
+.fps-root.fps-kind-melee:not(.fps-melee-dual) .fps-alt-btn { display: none; }
 
 .fps-root .fps-toast {
   position: absolute;
@@ -216,39 +468,46 @@
 .fps-root .fps-desktop-hint {
   position: absolute;
   left: 50%;
-  bottom: calc(76px + env(safe-area-inset-bottom));
+  bottom: calc(64px + env(safe-area-inset-bottom));
   transform: translateX(-50%);
+  max-width: 94vw;
   padding: 8px 14px;
   border-radius: 10px;
   background: rgba(9, 14, 20, 0.72);
   font-size: 12px;
-  white-space: nowrap;
+  text-align: center;
   pointer-events: none;
 }
 
 /* ---------- Device mode: desktop (keyboard + mouse) ---------- */
 .fps-root.fps-desktop .fps-stick-zone,
-.fps-root.fps-desktop .fps-attack-btn { display: none; }
-.fps-root.fps-desktop .fps-weapon-bar {
-  left: 50%;
-  transform: translateX(-50%);
-  bottom: max(14px, env(safe-area-inset-bottom));
-}
+.fps-root.fps-desktop .fps-attack-btn,
+.fps-root.fps-desktop .fps-alt-btn,
+.fps-root.fps-desktop .fps-breath-btn { display: none; }
 .fps-root.fps-desktop.fps-locked .fps-desktop-hint { display: none; }
 .fps-root.fps-touch .fps-desktop-hint { display: none; }
-.fps-root.fps-touch .fps-weapon-btn small { display: none; }
+.fps-root.fps-touch kbd { display: none; }
+
+/* ---------- Portrait (any device): tools stack as a column so nothing reaches the top-right corner ---------- */
+.fps-root.fps-portrait .fps-tools { flex-direction: column; }
+.fps-root.fps-portrait .fps-tools-list { flex-direction: column; }
+.fps-root.fps-portrait .fps-char-pop { top: 0; left: 46px; }
 
 /* ---------- Touch: portrait (aspect < 1) ---------- */
 .fps-root.fps-touch.fps-portrait .fps-attack-btn {
   right: calc(18px + env(safe-area-inset-right));
   bottom: calc(34px + env(safe-area-inset-bottom));
 }
-.fps-root.fps-touch.fps-portrait .fps-weapon-bar {
-  /* vertical stack above the attack button: right-thumb reachable, keeps the center clear */
-  flex-direction: column;
-  right: calc(34px + env(safe-area-inset-right));
-  bottom: calc(136px + env(safe-area-inset-bottom));
+.fps-root.fps-touch.fps-portrait .fps-alt-btn {
+  right: calc(29px + env(safe-area-inset-right));
+  bottom: calc(132px + env(safe-area-inset-bottom));
 }
+.fps-root.fps-touch.fps-portrait .fps-breath-btn {
+  right: calc(104px + env(safe-area-inset-right));
+  bottom: calc(140px + env(safe-area-inset-bottom));
+}
+.fps-root.fps-touch.fps-portrait .fps-weapon-pill { max-width: 150px; }
+.fps-root.fps-touch.fps-portrait .fps-status { max-width: calc(100% - 210px); }
 .fps-root.fps-touch.fps-portrait .fps-stick-zone { height: 42%; width: 58%; }
 
 /* ---------- Touch: landscape (aspect >= 1) ---------- */
@@ -256,17 +515,29 @@
   right: calc(28px + env(safe-area-inset-right));
   bottom: calc(26px + env(safe-area-inset-bottom));
 }
-.fps-root.fps-touch.fps-landscape .fps-weapon-bar {
-  left: 50%;
-  transform: translateX(-50%);
-  bottom: max(10px, env(safe-area-inset-bottom));
+.fps-root.fps-touch.fps-landscape .fps-alt-btn {
+  right: calc(124px + env(safe-area-inset-right));
+  bottom: calc(36px + env(safe-area-inset-bottom));
+}
+.fps-root.fps-touch.fps-landscape .fps-breath-btn {
+  right: calc(130px + env(safe-area-inset-right));
+  bottom: calc(110px + env(safe-area-inset-bottom));
 }
 .fps-root.fps-touch.fps-landscape .fps-stick-zone {
   left: env(safe-area-inset-left);
   width: 42%;
   height: 62%;
 }
+.fps-root.fps-touch.fps-landscape .fps-weapon-drawer { max-height: min(60dvh, 260px); }
 @media (max-height: 380px) {
-  .fps-root.fps-touch.fps-landscape .fps-attack-btn { width: 72px; height: 72px; font-size: 26px; }
-  .fps-root.fps-touch.fps-landscape .fps-weapon-btn { width: 46px; height: 38px; }
+  .fps-root.fps-touch.fps-landscape .fps-attack-btn { width: 72px; height: 72px; font-size: 24px; }
+  .fps-root.fps-touch.fps-landscape .fps-alt-btn { width: 54px; height: 54px; right: calc(110px + env(safe-area-inset-right)); }
+  .fps-root.fps-touch.fps-landscape .fps-breath-btn { right: calc(116px + env(safe-area-inset-right)); bottom: calc(98px + env(safe-area-inset-bottom)); }
+  .fps-root.fps-touch.fps-landscape .fps-tool-btn { width: 40px; height: 36px; }
+  .fps-root.fps-touch.fps-landscape .fps-tools-toggle { width: 36px; height: 36px; }
+  .fps-root.fps-touch.fps-landscape .fps-tools { top: calc(max(6px, env(safe-area-inset-top)) + 44px); }
+  .fps-root.fps-touch.fps-landscape .fps-weapon-pill { min-height: 36px; }
+}
+@media (max-width: 360px) {
+  .fps-root.fps-touch.fps-portrait .fps-weapon-pill { max-width: 124px; }
 }
