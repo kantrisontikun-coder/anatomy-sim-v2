@@ -23,6 +23,8 @@ export interface StabWoundMaterialSpec {
   readonly cue: DeepAnatomyCue;
   readonly hiltBruise: boolean;
   readonly isExit: boolean;
+  /** Slit gape multiplier from blade thickness (quantised; 1 = ~6 mm thick blade) */
+  readonly gape?: number;
 }
 
 interface SceneWoundCache {
@@ -286,191 +288,109 @@ export function getCachedStabWoundMaterial(
   spec: StabWoundMaterialSpec
 ): PBRMaterial {
   const cache = getSceneWoundCache(scene);
-  const key = `stab_${spec.edgeType}_${spec.tier}_${spec.cue}_${spec.hiltBruise ? 'hilt' : 'clean'}_${spec.isExit ? 'exit' : 'entry'}`;
+  const key = `stab_${spec.edgeType}_${spec.tier}_${spec.cue}_${spec.hiltBruise ? 'hilt' : 'clean'}_${spec.isExit ? 'exit' : 'entry'}_g${(spec.gape ?? 1).toFixed(1)}`;
   const existing = cache.materials.get(key);
   if (existing) return existing;
 
   const size = 256;
   const tex = new DynamicTexture(`tex_wound_${key}`, { width: size, height: size }, scene, true);
   tex.hasAlpha = true;
-  const ctx = tex.getContext();
+  const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
   ctx.clearRect(0, 0, size, size);
 
   const cx = size * 0.5;
   const cy = size * 0.5;
 
-  // NOTE: no baked purple bruise here — the subcutaneous bruise is a separate skin-only decal layer
-  // (stabDecalLayers.ts) so the slit texture only carries the wound itself.
+  // Crisp fusiform / almond blade slit (Layer 3). NO broad radial halo: the subcutaneous bruise is its own
+  // translucent skin-only layer (stabDecalLayers.ts), so the slit never reads as a blurry smudge.
+  // +U (canvas +X) = sharp cutting-edge apex; -U = spine (blunted for single-edged / serrated blades).
+  const gape = Math.max(0.5, Math.min(1.8, spec.gape ?? 1));
+  const halfLen = spec.edgeType === 'round' ? size * 0.1 : size * 0.4;
+  const tierGap = spec.tier === 'superficial' ? 0.026 : spec.tier === 'moderate' ? 0.046 : 0.064;
+  const halfGap = size * tierGap * gape * (spec.isExit ? 1.12 : 1);
+  const blunt = spec.edgeType === 'single' || spec.edgeType === 'serrated' ? 0.62 : 0;
 
-  // Soft dark crimson/venous-arterial hemorrhagic halo scaled to depth tier (matching Gun)
-  const haloRadius =
-    spec.tier === 'superficial'
-      ? size * 0.28
-      : spec.isExit
-        ? size * 0.43
-        : spec.tier === 'deep'
-          ? size * 0.41
-          : size * 0.36;
-  const haloGrad = ctx.createRadialGradient(cx, cy, 3, cx, cy, haloRadius);
-  haloGrad.addColorStop(0.0, spec.tier === 'superficial' ? 'rgba(130, 14, 22, 0.88)' : 'rgba(115, 10, 16, 0.94)');
-  haloGrad.addColorStop(0.44, spec.tier === 'superficial' ? 'rgba(98, 12, 20, 0.48)' : 'rgba(78, 6, 12, 0.68)');
-  haloGrad.addColorStop(0.76, 'rgba(54, 4, 9, 0.25)');
-  haloGrad.addColorStop(1.0, 'rgba(48, 4, 8, 0.0)');
-  ctx.save();
-  ctx.translate(cx, cy);
-  ctx.scale(1, spec.edgeType === 'round' ? 0.9 : spec.isExit ? 0.7 : spec.tier === 'deep' ? 0.64 : 0.52);
-  ctx.fillStyle = haloGrad;
-  ctx.beginPath();
-  ctx.arc(0, 0, haloRadius, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
-
-  // Exit wound radiating everted smear droplets
-  if (spec.isExit) {
-    ctx.fillStyle = 'rgba(110, 8, 15, 0.86)';
-    for (let i = 0; i < 8; i++) {
-      const ang = (i / 8) * Math.PI * 2 + 0.35;
-      const dist = size * (0.24 + (i % 3) * 0.055);
-      const sx = cx + Math.cos(ang) * dist;
-      const sy = cy + Math.sin(ang) * dist * 0.72;
-      ctx.beginPath();
-      ctx.arc(sx, sy, 4.2 + (i % 3) * 2.0, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-
-  // Depth-tier gaping multiplier so superficial / moderate / deep are unmistakable
-  const gapeMult = spec.tier === 'superficial' ? 0.48 : spec.tier === 'moderate' ? 1.05 : 1.52;
-
-  const drawSlitShape = (
-    halfLen: number,
-    halfGap: number,
-    bluntHalf: number,
-    fillStyle: string | CanvasGradient
-  ): void => {
-    ctx.fillStyle = fillStyle;
+  const fusiform = (hl: number, hg: number): void => {
     ctx.beginPath();
     if (spec.edgeType === 'round') {
-      ctx.arc(cx, cy, halfGap * 1.45, 0, Math.PI * 2);
-    } else if (spec.edgeType === 'double') {
-      ctx.moveTo(cx - halfLen, cy);
-      ctx.quadraticCurveTo(cx, cy - halfGap, cx + halfLen, cy);
-      ctx.quadraticCurveTo(cx, cy + halfGap, cx - halfLen, cy);
+      ctx.ellipse(cx, cy, hl, Math.max(hg, hl * 0.8), 0, 0, Math.PI * 2);
+      ctx.closePath();
+      return;
+    }
+    const k = 1.33; // cubic controls at 1.33 x gape -> max opening = gape
+    if (blunt <= 0) {
+      ctx.moveTo(cx - hl, cy);
+      ctx.bezierCurveTo(cx - hl * 0.5, cy - hg * k, cx + hl * 0.5, cy - hg * k, cx + hl, cy);
+      ctx.bezierCurveTo(cx + hl * 0.5, cy + hg * k, cx - hl * 0.5, cy + hg * k, cx - hl, cy);
     } else {
-      ctx.moveTo(cx + halfLen, cy);
-      ctx.quadraticCurveTo(cx + halfLen * 0.12, cy - halfGap, cx - halfLen + 4, cy - bluntHalf);
-      ctx.quadraticCurveTo(cx - halfLen - 6, cy, cx - halfLen + 4, cy + bluntHalf);
-      ctx.quadraticCurveTo(cx + halfLen * 0.12, cy + halfGap, cx + halfLen, cy);
+      const bh = hg * blunt;
+      ctx.moveTo(cx + hl, cy);
+      ctx.bezierCurveTo(cx + hl * 0.45, cy - hg * k, cx - hl * 0.55, cy - hg * 1.12, cx - hl, cy - bh);
+      ctx.quadraticCurveTo(cx - hl - bh * 0.9, cy, cx - hl, cy + bh);
+      ctx.bezierCurveTo(cx - hl * 0.55, cy + hg * 1.12, cx + hl * 0.45, cy + hg * k, cx + hl, cy);
     }
     ctx.closePath();
-    ctx.fill();
   };
 
-  const baseLen = spec.edgeType === 'round' ? size * 0.14 : size * (spec.tier === 'superficial' ? 0.31 : 0.38);
-  const baseGap =
-    (spec.edgeType === 'round' ? size * 0.105 : size * (spec.isExit ? 0.088 : 0.072)) * gapeMult;
-  const baseBlunt = size * (spec.isExit ? 0.044 : 0.036) * gapeMult;
-
-  if (spec.tier === 'superficial') {
-    // Tier 1: tight narrow hairline slit, dark crimson margins
-    drawSlitShape(baseLen + 4, baseGap * 1.55, baseBlunt * 1.4, 'rgba(130, 14, 24, 0.92)');
-    drawSlitShape(baseLen, baseGap * 0.72, baseBlunt * 0.65, 'rgba(42, 4, 8, 0.99)');
-  } else if (spec.tier === 'moderate') {
-    // Tier 2: flush dark bruised dermal rim -> glossy dark-crimson lip -> recessed wall -> near-black AO slit core
-    drawSlitShape(baseLen + 8, baseGap * 1.48, baseBlunt * 1.50, 'rgba(82, 12, 22, 0.94)');
-    drawSlitShape(baseLen + 5, baseGap * 1.20, baseBlunt * 1.22, 'rgba(118, 10, 16, 0.98)');
-    drawSlitShape(baseLen + 2, baseGap * 0.92, baseBlunt * 0.92, 'rgba(52, 4, 8, 0.99)');
-    const coreGrad = ctx.createRadialGradient(cx, cy, 1, cx, cy, baseLen * 0.85);
-    coreGrad.addColorStop(0.0, 'rgba(10, 2, 4, 1.0)');
-    coreGrad.addColorStop(0.7, 'rgba(32, 3, 6, 0.99)');
-    coreGrad.addColorStop(1.0, 'rgba(58, 5, 10, 0.98)');
-    drawSlitShape(baseLen - 2, baseGap * 0.56, baseBlunt * 0.52, coreGrad);
-  } else {
-    // Tier 3: flush dark bruised dermal rim -> glossy dark-crimson arterial/venous lip -> recessed wall -> near-black AO slit core
-    drawSlitShape(baseLen + 11, baseGap * 1.48, baseBlunt * 1.48, 'rgba(82, 12, 22, 0.94)');
-    drawSlitShape(baseLen + 6, baseGap * 1.22, baseBlunt * 1.22, 'rgba(118, 10, 16, 0.98)');
-    drawSlitShape(baseLen + 2, baseGap * 0.94, baseBlunt * 0.94, 'rgba(52, 4, 8, 0.99)');
-    const aoGrad = ctx.createRadialGradient(cx, cy, 2, cx, cy, baseLen * 0.86);
-    aoGrad.addColorStop(0.0, 'rgba(10, 2, 4, 1.0)');
-    aoGrad.addColorStop(0.55, 'rgba(24, 2, 5, 1.0)');
-    aoGrad.addColorStop(1.0, 'rgba(54, 4, 9, 0.99)');
-    drawSlitShape(baseLen - 3, baseGap * 0.64, baseBlunt * 0.60, aoGrad);
-
-    // Subtle dark-crimson wet sheen inside recessed core (zero yellow/ivory blobs)
-    if (spec.cue === 'visceral') {
-      const rx = Math.max(5, baseLen * 0.42);
-      const ry = Math.max(4, baseGap * 0.36);
-      const viscGrad = ctx.createRadialGradient(0, 0, 1, 0, 0, rx);
-      viscGrad.addColorStop(0.0, 'rgba(110, 10, 20, 0.68)');
-      viscGrad.addColorStop(0.7, 'rgba(52, 4, 9, 0.42)');
-      viscGrad.addColorStop(1.0, 'rgba(12, 1, 3, 0.0)');
-      ctx.save();
-      ctx.translate(cx, cy);
-      ctx.scale(1, ry / rx);
-      ctx.fillStyle = viscGrad;
-      ctx.beginPath();
-      ctx.arc(0, 0, rx, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-    }
+  // 1. Narrow feathered dermal margin hugging the slit (translucent, tight)
+  ctx.save();
+  ctx.shadowColor = 'rgba(150, 22, 34, 0.45)';
+  ctx.shadowBlur = 5;
+  ctx.fillStyle = 'rgba(150, 26, 36, 0.3)';
+  fusiform(halfLen + 7, halfGap * 1.9 + 3);
+  ctx.fill();
+  ctx.restore();
+  // 2. Exit: slightly everted fresh lips
+  if (spec.isExit) {
+    ctx.fillStyle = 'rgba(160, 26, 36, 0.62)';
+    fusiform(halfLen + 4, halfGap * 1.65 + 2);
+    ctx.fill();
   }
-
-  // Wet specular rim highlight along upper lip (glossy dark blood)
+  // 3. Clean fresh-red dermal lips
+  ctx.fillStyle = 'rgba(172, 22, 33, 0.97)';
+  fusiform(halfLen + 2, halfGap * 1.4 + 1.5);
+  ctx.fill();
+  // 4. Recessed wound wall (deep ruby-crimson)
+  ctx.fillStyle = 'rgba(70, 6, 14, 0.99)';
+  fusiform(halfLen - 1, halfGap * 1.02 + 0.6);
+  ctx.fill();
+  // 5. Dark recessed core (depth shading, not black ink)
+  const coreGrad = ctx.createRadialGradient(cx, cy, 1, cx, cy, Math.max(6, halfLen * 0.9));
+  coreGrad.addColorStop(0, 'rgba(16, 1, 4, 1)');
+  coreGrad.addColorStop(0.6, 'rgba(34, 3, 8, 1)');
+  coreGrad.addColorStop(1, 'rgba(58, 5, 12, 0.99)');
+  ctx.fillStyle = coreGrad;
+  fusiform(Math.max(4, halfLen - 5), halfGap * (spec.tier === 'superficial' ? 0.45 : 0.62));
+  ctx.fill();
+  if (spec.cue === 'visceral' && spec.tier === 'deep') {
+    ctx.fillStyle = 'rgba(120, 12, 24, 0.4)';
+    fusiform(Math.max(3, halfLen * 0.45), halfGap * 0.28);
+    ctx.fill();
+  }
+  // 6. Wet specular glint along the upper lip
   if (spec.edgeType !== 'round') {
-    ctx.strokeStyle = 'rgba(235, 155, 165, 0.30)';
-    ctx.lineWidth = spec.tier === 'deep' ? 2.2 : 1.6;
+    ctx.strokeStyle = 'rgba(255, 190, 196, 0.34)';
+    ctx.lineWidth = 1.6;
     ctx.beginPath();
-    ctx.moveTo(cx - baseLen * 0.62, cy - baseGap * 0.62);
-    ctx.quadraticCurveTo(cx, cy - baseGap * 1.16, cx + baseLen * 0.62, cy - baseGap * 0.56);
+    ctx.moveTo(cx - halfLen * 0.6, cy - halfGap * 1.1);
+    ctx.quadraticCurveTo(cx, cy - halfGap * 1.55, cx + halfLen * 0.6, cy - halfGap * 1.0);
     ctx.stroke();
-  } else {
-    // Radiating micro-splits for circular ice-pick puncture
-    ctx.strokeStyle = 'rgba(118, 9, 16, 0.90)';
-    ctx.lineWidth = 2.0;
-    for (let i = 0; i < 4; i++) {
-      const a = (i * Math.PI) / 2 + 0.4;
-      ctx.beginPath();
-      ctx.moveTo(cx + Math.cos(a) * baseGap * 0.5, cy + Math.sin(a) * baseGap * 0.5);
-      ctx.lineTo(cx + Math.cos(a) * baseGap * 1.75, cy + Math.sin(a) * baseGap * 1.75);
-      ctx.stroke();
-    }
   }
-
-  // Serrated spine drag abrasions at blunt (-X) corner
+  // 7. Serrated spine: small drag notches at the blunt end
   if (spec.edgeType === 'serrated') {
-    ctx.fillStyle = 'rgba(156, 16, 26, 0.92)';
-    for (let i = 0; i < 6; i++) {
-      const sx = cx - baseLen - 3 - (i % 2) * 5;
-      const sy = cy - baseBlunt * 1.8 + i * (baseBlunt * 0.72);
+    ctx.fillStyle = 'rgba(120, 12, 22, 0.85)';
+    for (let i = 0; i < 4; i++) {
       ctx.beginPath();
-      ctx.arc(sx, sy, 3.0, 0, Math.PI * 2);
+      ctx.arc(cx - halfLen - 2 - (i % 2) * 3, cy - halfGap * 0.9 + i * halfGap * 0.6, 1.8, 0, Math.PI * 2);
       ctx.fill();
     }
-  }
-
-  // Thin moist red rim hugging the dark-crimson inner core (wet tissue edge)
-  if (spec.edgeType !== 'round') {
-    ctx.strokeStyle = 'rgba(176, 22, 30, 0.82)';
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.moveTo(cx + baseLen, cy);
-    ctx.quadraticCurveTo(cx, cy - baseGap * 1.02, cx - baseLen + 4, cy - baseBlunt * 0.95);
-    ctx.moveTo(cx + baseLen, cy);
-    ctx.quadraticCurveTo(cx, cy + baseGap * 1.02, cx - baseLen + 4, cy + baseBlunt * 0.95);
-    ctx.stroke();
-  } else {
-    ctx.strokeStyle = 'rgba(176, 22, 30, 0.82)';
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.arc(cx, cy, baseGap * 1.5, 0, Math.PI * 2);
-    ctx.stroke();
   }
 
   tex.update();
   cache.textures.set(key, tex);
 
   const mat = buildWetWoundPBRMaterial(scene, `mat_wound_${key}`, tex, spec.tier);
-  // Stab slit layer: wet low-roughness PBR, sits above the bruise (-2) and below blood stains (-6)
+  // Stab slit layer (Layer 3): wet low-roughness PBR, the TOP of the hierarchy (bruise -2 < soak -3 < flow -4)
   mat.roughness = spec.tier === 'superficial' ? 0.14 : spec.tier === 'moderate' ? 0.1 : 0.07;
   mat.clearCoat.roughness = 0.06;
   mat.zOffset = STAB_DECAL_Z_OFFSET.woundSlit;
@@ -481,13 +401,15 @@ export function getCachedStabWoundMaterial(
 }
 
 /**
- * Decal layer polygon offsets (more negative = drawn on top). Shared by every stab decal layer so the
- * hierarchy bruise < wound slit < blood stain is fixed and never z-fights on mobile WebGL depth buffers.
+ * Decal layer polygon offsets (more negative = drawn on top). Shared by every stab decal layer so the 3-layer
+ * hierarchy is fixed and never z-fights on mobile WebGL depth buffers:
+ * Layer 1 bruise (skin) / cloth soak (garment) < Layer 2 rivulets < Layer 3 wound slit / fabric tear.
  */
 export const STAB_DECAL_Z_OFFSET = {
   bruise: -2,
-  woundSlit: -4,
-  bloodStain: -6,
+  bloodStain: -3,
+  flow: -4,
+  woundSlit: -6,
 } as const;
 
 /**

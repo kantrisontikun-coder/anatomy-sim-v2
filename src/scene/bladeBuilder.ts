@@ -145,6 +145,8 @@ export interface WoundDecalOptions {
   readonly isExit: boolean;
   readonly name: string;
   readonly zOffset?: number;
+  /** Blade spine thickness (cm): scales the narrow slit gape */
+  readonly bladeThicknessCm?: number;
 }
 
 /**
@@ -181,11 +183,13 @@ export function createWoundDecalMesh(opts: WoundDecalOptions): Mesh | null {
   const { tier, cue } = classifyWoundDepthTier(depthCm, hasBoneHit, hasOrganHit);
   const tierExtentBoost = tier === 'superficial' ? 0.86 : tier === 'moderate' ? 1.04 : 1.18;
 
-  // Slit decal is sized to the blade only: the subcutaneous bruise is its own skin-only layer (stabDecalLayers.ts)
+  // Slit decal is sized to the blade only (the painted slit spans 80% of the extent -> slit length ~ blade width);
+  // the subcutaneous bruise is its own skin-only layer (stabDecalLayers.ts)
   const baseExtentWorld = Math.max(
-    isExit ? 0.024 : 0.019,
-    slitWidthCm * CM_TO_WORLD * (isExit ? 1.9 : 1.75) * tierExtentBoost
+    0.012,
+    slitWidthCm * CM_TO_WORLD * (isExit ? 1.32 : 1.24) * (0.92 + 0.08 * tierExtentBoost)
   );
+  const gape = Math.round(Math.max(0.6, Math.min(1.6, (opts.bladeThicknessCm ?? 0.6) / 0.6)) * 5) / 5;
   // Shallow projection depth + cullBackFaces: no bleed through to the opposite side of slim limbs/waists
   const decalSize = new Vector3(baseExtentWorld, baseExtentWorld, shallowDecalDepth(baseExtentWorld));
 
@@ -236,6 +240,7 @@ export function createWoundDecalMesh(opts: WoundDecalOptions): Mesh | null {
     cue,
     hiltBruise,
     isExit,
+    gape,
   });
   decal.renderingGroupId = 0;
   decal.scaling.set(1, 1, 1);

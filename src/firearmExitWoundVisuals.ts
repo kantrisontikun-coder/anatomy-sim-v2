@@ -39,6 +39,7 @@ import {
 } from '@babylonjs/core';
 import type { WeaponSpec } from './types';
 import { applyWetSurfaceOptics } from './bloodMaterialFactory';
+import { BLOOD_HEX, BLOOD_PRESETS, bloodRgb } from './scene/bloodPalette';
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Public types
@@ -85,6 +86,10 @@ export interface FirearmWoundSpawnParams {
   readonly trackLengthCm: number;
   /** Body-attached node (e.g. recoil rig child) that spawned non-decal meshes are parented to */
   readonly bodyParent: TransformNode;
+  /** Entry wound decal extent (m): recessed core + abrasion collar (range-tier scaled by the engine) */
+  readonly entryDiameter: number;
+  /** Projectile energy ratio 0..1 at impact (scales the entry contusion halo) */
+  readonly impactEnergy01: number;
 }
 
 export interface FirearmWoundSpawnResult {
@@ -120,7 +125,16 @@ const MIN_DECAL_EXTENT = 0.012;
 const MAX_DECAL_EXTENT = 0.095;
 const MIN_DECAL_DEPTH = 0.006;
 const MAX_DECAL_DEPTH = 0.016;
-const DECAL_Z_OFFSET = -2;
+/**
+ * Strict 3-layer hierarchy on skin (never touches renderingGroupId, so back wounds stay occluded by the body):
+ * Layer 1 contusion halo (lowest alphaIndex / zOffset) < Layer 2 rivulets (bloodSystem, 245 / -4)
+ * < Layer 3 wound opening (highest alphaIndex / zOffset, crispest).
+ */
+const LAYER_HALO = { alphaIndex: 240, zOffset: -2 } as const;
+const LAYER_FOULING = { alphaIndex: 242, zOffset: -3 } as const;
+const LAYER_WOUND = { alphaIndex: 250, zOffset: -6 } as const;
+const ENTRY_VARIANTS = 3;
+const HALO_VARIANTS = 2;
 
 /** Exit morphology full-texture world extents (m) */
 const MORPH_EXTENT_M: Readonly<Record<ExitWoundMorphology, number>> = {
@@ -804,12 +818,91 @@ function paintContusionTexture(ctx: CanvasRenderingContext2D, rng: () => number)
   applyRadialMask(ctx, 0.55);
 }
 
+const rgba = (rgb: readonly number[], a: number): string => `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${a})`;
+const CORE_RGB = bloodRgb(BLOOD_PRESETS.woundCore.hex);
+const CLOT_RGB = bloodRgb(BLOOD_HEX.clot);
+const RIM_RGB = bloodRgb(BLOOD_HEX.freshRim);
+const ABRASION_RGB = bloodRgb(BLOOD_HEX.abrasion);
+
+/** Irregular closed radius path around the canvas centre (r(theta) = r0 * (1 + amp * fbm)). */
+function pathIrregularCircle(ctx: CanvasRenderingContext2D, fbm: (u: number) => number, r0: number, amp: number, phase: number): void {
+  const n = 48;
+  ctx.beginPath();
+  for (let i = 0; i <= n; i++) {
+    const u = i / n;
+    const th = u * Math.PI * 2;
+    const r = r0 * (1 + amp * fbm(u + phase));
+    const x = TEX_HALF + Math.cos(th) * r;
+    const y = TEX_HALF + Math.sin(th) * r;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+}
+
+/**
+ * Forensic ENTRY wound (Layer 3): small dark recessed core with fresh crimson lips inside a thin reddish-brown
+ * abrasion collar. Transparent outside the collar (the contusion halo is its own translucent Layer-1 decal).
+ */
+function paintEntryTexture(ctx: CanvasRenderingContext2D, rng: () => number): void {
+  ctx.clearRect(0, 0, TEX_SIZE, TEX_SIZE);
+  const fbm = makeFbm(rng, 3, 6);
+  const ph = rng();
+  // Thin abrasion collar (feathered outer edge, slightly eccentric like a real marginal abrasion)
+  ctx.save();
+  ctx.shadowColor = rgba(ABRASION_RGB, 0.55);
+  ctx.shadowBlur = 10;
+  ctx.fillStyle = rgba(ABRASION_RGB, 0.82);
+  pathIrregularCircle(ctx, fbm, TEX_HALF * 0.56, 0.08, ph);
+  ctx.fill();
+  ctx.restore();
+  // Fresh crimson dermal lips
+  ctx.fillStyle = rgba(RIM_RGB, 0.96);
+  pathIrregularCircle(ctx, fbm, TEX_HALF * 0.42, 0.1, ph + 0.37);
+  ctx.fill();
+  // Dark recessed core (deep ruby -> almost black at the centre: depth, not ink)
+  const g = ctx.createRadialGradient(TEX_HALF, TEX_HALF, 1, TEX_HALF, TEX_HALF, TEX_HALF * 0.34);
+  g.addColorStop(0, rgba(CLOT_RGB.map((c) => Math.round(c * 0.45)), 1));
+  g.addColorStop(0.6, rgba(CLOT_RGB, 1));
+  g.addColorStop(1, rgba(CORE_RGB, 0.98));
+  ctx.fillStyle = g;
+  pathIrregularCircle(ctx, fbm, TEX_HALF * 0.32, 0.12, ph + 0.71);
+  ctx.fill();
+  // Wet specular glint on the upper lip
+  ctx.strokeStyle = 'rgba(255, 196, 200, 0.32)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(TEX_HALF, TEX_HALF, TEX_HALF * 0.37, Math.PI * 1.15, Math.PI * 1.65);
+  ctx.stroke();
+}
+
+/** Layer-1 contusion halo: soft translucent purplish-crimson bruise, feathered to zero (no hard blotch edge). */
+function paintHaloTexture(ctx: CanvasRenderingContext2D, rng: () => number): void {
+  ctx.clearRect(0, 0, TEX_SIZE, TEX_SIZE);
+  const fbm = makeFbm(rng, 3, 5);
+  ctx.save();
+  ctx.filter = 'blur(10px)';
+  ctx.fillStyle = 'rgba(96, 30, 52, 0.42)';
+  pathIrregularCircle(ctx, fbm, TEX_HALF * 0.62, 0.16, rng());
+  ctx.fill();
+  ctx.fillStyle = 'rgba(112, 22, 38, 0.36)';
+  pathIrregularCircle(ctx, fbm, TEX_HALF * 0.36, 0.2, rng());
+  ctx.fill();
+  ctx.restore();
+  applyRadialMask(ctx, 0.45);
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Runtime records
 // ---------------------------------------------------------------------------------------------------------------------
 
 interface WoundGroup {
   readonly shotId: number;
+  /** Layer 3 entry opening + Layer 1 entry / exit contusion halos (skin) */
+  readonly entryDecal: Mesh | null;
+  readonly entryHalo: Mesh | null;
+  readonly entryHaloIntensity: number;
+  readonly exitHalo: Mesh | null;
   readonly entryFouling: Mesh | null;
   readonly foulingIntensity: number;
   readonly exitDecal: Mesh | null;
@@ -823,6 +916,7 @@ interface WoundGroup {
   readonly retainedBullet: InstancedMesh | null;
   appliedU: number;
   appliedXray: boolean;
+  appliedShell: number;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -842,6 +936,12 @@ export class FirearmWoundVisuals {
   private readonly foulingMaterials: PBRMaterial[] = []; // index = tier * 2 + variant
   private readonly contusionTextures: DynamicTexture[] = [];
   private readonly contusionMaterials: PBRMaterial[] = [];
+  private readonly entryTextures: DynamicTexture[] = [];
+  private readonly entryMaterials: PBRMaterial[] = [];
+  private readonly haloTextures: DynamicTexture[] = [];
+  private readonly haloMaterials: PBRMaterial[] = [];
+  /** X-Ray outer skin opacity multiplier for every skin decal (slider-synced, never toggles X-Ray) */
+  private shellAlpha = 1;
 
   private readonly boneTemplate: Mesh;
   private readonly tissueTemplate: Mesh;
@@ -871,7 +971,7 @@ export class FirearmWoundVisuals {
         const name = `fw_exit_${MORPHOLOGIES[m]}_${v}`;
         const tex = this.makeTexture(name, (ctx, rng) => paintWoundTexture(ctx, MORPHOLOGIES[m], v, rng), 1000 * (m + 1) + 37 * v + 11);
         this.woundTextures.push(tex);
-        this.woundMaterials.push(this.makeDecalMaterial(`${name}_mat`, tex, true));
+        this.woundMaterials.push(this.makeDecalMaterial(`${name}_mat`, tex, true, LAYER_WOUND.zOffset));
       }
     }
     // Entry fouling (near soot+stipple / far stipple) x 2 variants — entry only
@@ -880,7 +980,7 @@ export class FirearmWoundVisuals {
         const name = `fw_foul_${tier === 0 ? 'near' : 'far'}_${v}`;
         const tex = this.makeTexture(name, (ctx, rng) => paintFoulingTexture(ctx, tier === 0, rng), 7000 + tier * 100 + v * 13);
         this.foulingTextures.push(tex);
-        this.foulingMaterials.push(this.makeDecalMaterial(`${name}_mat`, tex, false));
+        this.foulingMaterials.push(this.makeDecalMaterial(`${name}_mat`, tex, false, LAYER_FOULING.zOffset));
       }
     }
     // Contusion decals for subcutaneous bulge
@@ -888,7 +988,25 @@ export class FirearmWoundVisuals {
       const name = `fw_contusion_${v}`;
       const tex = this.makeTexture(name, (ctx, rng) => paintContusionTexture(ctx, rng), 9100 + v * 17);
       this.contusionTextures.push(tex);
-      this.contusionMaterials.push(this.makeDecalMaterial(`${name}_mat`, tex, false));
+      this.contusionMaterials.push(this.makeDecalMaterial(`${name}_mat`, tex, false, LAYER_HALO.zOffset));
+    }
+
+    // Entry openings (Layer 3) + contusion halos (Layer 1)
+    for (let v = 0; v < ENTRY_VARIANTS; v++) {
+      const name = `fw_entry_${v}`;
+      const tex = this.makeTexture(name, (ctx, rng) => paintEntryTexture(ctx, rng), 5300 + v * 29);
+      this.entryTextures.push(tex);
+      this.entryMaterials.push(this.makeDecalMaterial(`${name}_mat`, tex, true, LAYER_WOUND.zOffset));
+    }
+    for (let v = 0; v < HALO_VARIANTS; v++) {
+      const name = `fw_halo_${v}`;
+      const tex = this.makeTexture(name, (ctx, rng) => paintHaloTexture(ctx, rng), 6100 + v * 41);
+      this.haloTextures.push(tex);
+      this.haloMaterials.push(this.makeDecalMaterial(`${name}_mat`, tex, false, LAYER_HALO.zOffset));
+    }
+    for (const m of this.foulingMaterials) {
+      m.zOffset = LAYER_FOULING.zOffset;
+      m.zOffsetUnits = LAYER_FOULING.zOffset;
     }
 
     // Shared fragment / bulge / retained bullet templates (instanced; hidden sources)
@@ -953,7 +1071,7 @@ export class FirearmWoundVisuals {
     return tex;
   }
 
-  private makeDecalMaterial(name: string, tex: DynamicTexture, wet: boolean): PBRMaterial {
+  private makeDecalMaterial(name: string, tex: DynamicTexture, wet: boolean, zOffset: number): PBRMaterial {
     const m = new PBRMaterial(name, this.scene);
     m.albedoTexture = tex;
     m.useAlphaFromAlbedoTexture = true;
@@ -972,8 +1090,8 @@ export class FirearmWoundVisuals {
     }
     m.backFaceCulling = false;
     m.disableDepthWrite = true;
-    m.zOffset = DECAL_Z_OFFSET;
-    m.zOffsetUnits = DECAL_Z_OFFSET;
+    m.zOffset = zOffset;
+    m.zOffsetUnits = zOffset;
     return m;
   }
 
@@ -1015,7 +1133,8 @@ export class FirearmWoundVisuals {
     height: number,
     rollJitter: number,
     flipU: boolean,
-    material: PBRMaterial
+    material: PBRMaterial,
+    alphaIndex: number = LAYER_WOUND.alphaIndex
   ): Mesh | null {
     if (!isFiniteVec(point) || !isFiniteVec(surfaceNormal) || surfaceNormal.lengthSquared() < 1e-8) return null;
 
@@ -1086,7 +1205,8 @@ export class FirearmWoundVisuals {
 
     decal.material = material;
     decal.isPickable = false;
-    decal.renderingGroupId = 0;
+    decal.alphaIndex = alphaIndex;
+    decal.metadata = { isBloodVisual: true, isWoundDecal: true };
     decal.scaling.set(1, 1, 1); // decals are NEVER scaled afterwards
     decal.isVisible = false;
     decal.visibility = 0;
@@ -1215,13 +1335,55 @@ export class FirearmWoundVisuals {
           size,
           (Math.random() - 0.5) * Math.PI,
           Math.random() < 0.5,
-          this.foulingMaterials[(near ? 0 : 1) * 2 + variant]
+          this.foulingMaterials[(near ? 0 : 1) * 2 + variant],
+          LAYER_FOULING.alphaIndex
         );
       }
     }
 
+    // --- Entry opening (Layer 3) + energy-scaled contusion halo (Layer 1), conformal skin decals ---
+    // (garment-shell entries: the skin under the dress gets the wound; the fabric tear is the cloth soak's core)
+    let entryDecal: Mesh | null = null;
+    let entryHalo: Mesh | null = null;
+    const energy = clamp(p.impactEnergy01, 0, 1);
+    const entryHaloIntensity = clamp(0.45 + 0.4 * energy + (p.hitBone ? 0.1 : 0), 0, 0.95);
+    const entrySkin = this.resolveSkinMesh(p.entryPoint, p.entryNormal);
+    if (entrySkin) {
+      const ext = clamp(p.entryDiameter, 0.009, 0.036);
+      entryDecal = this.projectDecal(
+        `fw_entry_${p.shotId}_${p.pelletIndex}`,
+        entrySkin,
+        p.entryPoint,
+        p.entryNormal,
+        p.entryDirection,
+        false,
+        ext,
+        ext,
+        0,
+        false,
+        this.entryMaterials[Math.floor(Math.random() * ENTRY_VARIANTS)],
+        LAYER_WOUND.alphaIndex
+      );
+      const haloExt = clamp(ext * (2.0 + 1.6 * energy), 0.024, 0.07);
+      entryHalo = this.projectDecal(
+        `fw_entry_halo_${p.shotId}_${p.pelletIndex}`,
+        entrySkin,
+        p.entryPoint,
+        p.entryNormal,
+        p.entryDirection,
+        false,
+        haloExt,
+        haloExt,
+        (Math.random() - 0.5) * Math.PI,
+        Math.random() < 0.5,
+        this.haloMaterials[Math.floor(Math.random() * HALO_VARIANTS)],
+        LAYER_HALO.alphaIndex
+      );
+    }
+
     // --- Exit wound (through-and-through) ---
     let exitDecal: Mesh | null = null;
+    let exitHalo: Mesh | null = null;
     const fragments: InstancedMesh[] = [];
     let morphology: ExitWoundMorphology | null = null;
     if (p.isThroughAndThrough && p.exitPoint && p.exitNormal) {
@@ -1255,8 +1417,26 @@ export class FirearmWoundVisuals {
             extent,
             (Math.random() - 0.5) * 0.6,
             Math.random() < 0.5,
-            this.woundMaterials[morphIdx * VARIANTS_PER_MORPHOLOGY + variant]
+            this.woundMaterials[morphIdx * VARIANTS_PER_MORPHOLOGY + variant],
+            LAYER_WOUND.alphaIndex
           );
+          if (exitDecal) {
+            const haloExt = clamp(extent * 1.7, 0.03, MAX_DECAL_EXTENT);
+            exitHalo = this.projectDecal(
+              `fw_exit_halo_${p.shotId}_${p.pelletIndex}`,
+              exitMesh,
+              p.exitPoint,
+              p.exitNormal,
+              p.exitDirection,
+              true,
+              haloExt,
+              haloExt,
+              (Math.random() - 0.5) * Math.PI,
+              Math.random() < 0.5,
+              this.haloMaterials[Math.floor(Math.random() * HALO_VARIANTS)],
+              LAYER_HALO.alphaIndex
+            );
+          }
           if (exitDecal && (p.weapon.category === 'rifle' || p.hitBone)) {
             this.spawnFragments(p, inv, extent, fragments);
           }
@@ -1320,7 +1500,8 @@ export class FirearmWoundVisuals {
             0.052,
             (Math.random() - 0.5) * Math.PI,
             Math.random() < 0.5,
-            this.contusionMaterials[Math.floor(Math.random() * 2)]
+            this.contusionMaterials[Math.floor(Math.random() * 2)],
+            LAYER_HALO.alphaIndex
           );
 
           // Deformed bullet lodged at the exact stopping coordinate, directly beneath the bulge (X-Ray only)
@@ -1350,6 +1531,10 @@ export class FirearmWoundVisuals {
 
     const group: WoundGroup = {
       shotId: p.shotId,
+      entryDecal,
+      entryHalo,
+      entryHaloIntensity,
+      exitHalo,
       entryFouling,
       foulingIntensity,
       exitDecal,
@@ -1363,6 +1548,7 @@ export class FirearmWoundVisuals {
       retainedBullet,
       appliedU: -1,
       appliedXray: !this.xrayEnabled,
+      appliedShell: -1,
     };
     this.groups.push(group);
     this.activeShotId = p.shotId;
@@ -1450,24 +1636,36 @@ export class FirearmWoundVisuals {
     }
   }
 
+  /** X-Ray slider sync: every skin wound decal fades with the outer skin shell opacity. */
+  setShellAlpha(skinAlpha: number): void {
+    const a = clamp(skinAlpha, 0, 1);
+    if (a === this.shellAlpha) return;
+    this.shellAlpha = a;
+    for (let i = 0; i < this.groups.length; i++) {
+      const g = this.groups[i];
+      this.applyGroup(g, g.appliedU < 0 ? 0 : g.appliedU);
+    }
+  }
+
   private applyGroup(g: WoundGroup, u: number): void {
-    if (g.appliedU === u && g.appliedXray === this.xrayEnabled) return;
+    if (g.appliedU === u && g.appliedXray === this.xrayEnabled && g.appliedShell === this.shellAlpha) return;
     g.appliedU = u;
     g.appliedXray = this.xrayEnabled;
+    g.appliedShell = this.shellAlpha;
+    const shell = this.shellAlpha;
+    const setVis = (m: Mesh | null, vis: number): void => {
+      if (!m || m.isDisposed()) return;
+      const v = vis * shell;
+      m.isVisible = v > 0.01;
+      m.visibility = v;
+    };
 
-    const fouling = g.entryFouling;
-    if (fouling && !fouling.isDisposed()) {
-      const vis = smooth01((u - U_ENTRY) / 0.05) * g.foulingIntensity;
-      fouling.isVisible = vis > 0.01;
-      fouling.visibility = vis;
-    }
-
-    const exitDecal = g.exitDecal;
-    if (exitDecal && !exitDecal.isDisposed()) {
-      const vis = smooth01((u - U_EXIT) / 0.06);
-      exitDecal.isVisible = vis > 0.01;
-      exitDecal.visibility = vis;
-    }
+    // Entry: opening snaps in at impact (crisp), halo spreads slowly afterwards (pure f(u))
+    setVis(g.entryDecal, smooth01((u - U_ENTRY) / 0.03));
+    setVis(g.entryHalo, smooth01((u - U_ENTRY) / 0.45) * g.entryHaloIntensity);
+    setVis(g.entryFouling, smooth01((u - U_ENTRY) / 0.05) * g.foulingIntensity);
+    setVis(g.exitDecal, smooth01((u - U_EXIT) / 0.06));
+    setVis(g.exitHalo, smooth01((u - U_EXIT) / 0.14) * 0.85);
 
     const showFragments = u >= U_EXIT + 0.03;
     for (let i = 0; i < g.fragments.length; i++) {
@@ -1486,12 +1684,7 @@ export class FirearmWoundVisuals {
       }
     }
 
-    const contusion = g.contusion;
-    if (contusion && !contusion.isDisposed()) {
-      const vis = smooth01((u - 0.86) / 0.07) * 0.92;
-      contusion.isVisible = vis > 0.01;
-      contusion.visibility = vis;
-    }
+    setVis(g.contusion, smooth01((u - 0.86) / 0.07) * 0.92);
 
     const bullet = g.retainedBullet;
     if (bullet && !bullet.isDisposed()) {
@@ -1508,6 +1701,9 @@ export class FirearmWoundVisuals {
       if (m && !m.isDisposed()) m.dispose(false, false);
     };
     killMesh(g.entryFouling);
+    killMesh(g.entryDecal);
+    killMesh(g.entryHalo);
+    killMesh(g.exitHalo);
     killMesh(g.exitDecal);
     killMesh(g.contusion);
     killMesh(g.bulge);
@@ -1550,6 +1746,17 @@ export class FirearmWoundVisuals {
     }
     for (const m of this.foulingMaterials) m.dispose(false, false);
     for (const m of this.contusionMaterials) m.dispose(false, false);
+    for (const m of this.entryMaterials) {
+      m.reflectionTexture = null;
+      m.dispose(false, false);
+    }
+    for (const m of this.haloMaterials) m.dispose(false, false);
+    for (const t of this.entryTextures) t.dispose();
+    for (const t of this.haloTextures) t.dispose();
+    this.entryMaterials.length = 0;
+    this.haloMaterials.length = 0;
+    this.entryTextures.length = 0;
+    this.haloTextures.length = 0;
     for (const t of this.woundTextures) t.dispose();
     for (const t of this.foulingTextures) t.dispose();
     for (const t of this.contusionTextures) t.dispose();
@@ -1572,6 +1779,7 @@ export class FirearmWoundVisuals {
     let n = 0;
     for (const g of this.groups) {
       n += (g.entryFouling ? 1 : 0) + (g.exitDecal ? 1 : 0) + (g.contusion ? 1 : 0);
+      n += (g.entryDecal ? 1 : 0) + (g.entryHalo ? 1 : 0) + (g.exitHalo ? 1 : 0);
       n += (g.bulge ? 1 : 0) + (g.retainedBullet ? 1 : 0) + g.fragments.length;
     }
     return n;

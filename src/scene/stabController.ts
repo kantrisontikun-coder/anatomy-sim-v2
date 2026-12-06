@@ -128,10 +128,10 @@ function bladeCoatIntensity(stainTarget: number): number {
 /** Timeline t at which the blade tip reaches the exit wall (> 1 when there is no exit wound). */
 function computeStabExitProgress(
   result: StabSimulationResult,
-  hasExitDecal: boolean,
+  hasExit: boolean,
   penetrationEndT: number
 ): number {
-  if (!hasExitDecal || !result.isPerforating || result.bodyThicknessCm === null || result.actualDepthCm <= 0) {
+  if (!hasExit || !result.isPerforating || result.bodyThicknessCm === null || result.actualDepthCm <= 0) {
     return 1.1;
   }
   const exitFrac = Math.max(0.05, Math.min(1, result.bodyThicknessCm / result.actualDepthCm));
@@ -147,6 +147,8 @@ class CommittedStabWound {
   public readonly woundChannel: Mesh | null;
   public readonly entryDecal: Mesh | null;
   public readonly exitDecal: Mesh | null;
+  /** Validated perforating exit (skin slit OR rear garment-shell tear): drives the exit timeline */
+  public readonly hasExit: boolean;
   /** Skin bruise + soaked clothing stain layers (t-driven, X-Ray synced) */
   public readonly decalLayers: StabDecalLayerSet | null;
   public isEmbedded: boolean;
@@ -166,6 +168,7 @@ class CommittedStabWound {
     woundChannel: Mesh | null;
     entryDecal: Mesh | null;
     exitDecal: Mesh | null;
+    hasExit: boolean;
     decalLayers: StabDecalLayerSet | null;
     isEmbedded: boolean;
     outerShell: { skin: number; cloth: number };
@@ -177,6 +180,7 @@ class CommittedStabWound {
     this.woundChannel = opts.woundChannel;
     this.entryDecal = opts.entryDecal;
     this.exitDecal = opts.exitDecal;
+    this.hasExit = opts.hasExit;
     this.decalLayers = opts.decalLayers;
     this.isEmbedded = opts.isEmbedded;
     this.withdrawn = !opts.isEmbedded;
@@ -765,7 +769,7 @@ export class StabController {
     const isHiltStopped = clampedEmbed >= bladeLenWorld * 0.95;
     const penetrationEndT = withdrawInTimeline ? 0.70 : 0.75;
 
-    const exitProgress = computeStabExitProgress(wound.result, wound.exitDecal !== null, penetrationEndT);
+    const exitProgress = computeStabExitProgress(wound.result, wound.hasExit, penetrationEndT);
 
     return {
       kind: 'stab',
@@ -1434,6 +1438,7 @@ export class StabController {
         hasBoneHit,
         hasOrganHit,
         edgeType: preset.edgeType,
+        bladeThicknessCm: preset.thicknessCm,
         hiltBruise: result.hiltBruise,
         isExit: false,
         name: `stab_decal_entry_${slot.sequenceNumber}`,
@@ -1464,6 +1469,7 @@ export class StabController {
           hasBoneHit,
           hasOrganHit,
           edgeType: preset.edgeType,
+          bladeThicknessCm: preset.thicknessCm,
           hiltBruise: false,
           isExit: true,
           name: `stab_decal_exit_${slot.sequenceNumber}`,
@@ -1486,7 +1492,9 @@ export class StabController {
           isExit: false,
         },
       ];
-      if (builtExitDecal && result.exitPoint && result.exitNormal) {
+      // Every validated perforating exit gets its outer layers, also when the rear surface is a garment shell
+      // (no skin slit there): matching outward-facing fabric tear + cloth soak + rear streams
+      if (this.isValidatedExitWound(result) && result.exitPoint && result.exitNormal) {
         decalSides.push({
           skinMesh: result.exitMesh,
           point: result.exitPoint,
@@ -1523,6 +1531,7 @@ export class StabController {
         woundChannel: builtChannel,
         entryDecal: builtEntryDecal,
         exitDecal: builtExitDecal,
+        hasExit: this.isValidatedExitWound(result),
         decalLayers: builtLayers,
         isEmbedded: !immediateWithdraw,
         outerShell: this.outerShell,
@@ -1659,7 +1668,7 @@ export class StabController {
     const holdBeforeWithdraw = immediateWithdraw ? 0.18 : 0;
     const withdrawDuration = immediateWithdraw ? 0.38 : 0;
     const penEndT = immediateWithdraw ? 0.7 : 0.75;
-    const liveExitProgress = computeStabExitProgress(result, wound.exitDecal !== null, penEndT);
+    const liveExitProgress = computeStabExitProgress(result, wound.hasExit, penEndT);
     // Live thrust drives decals through the SAME pure f(t) as replay scrubbing
     const emitLive = (t: number) => {
       wound.applyDecalTimeline(t, liveExitProgress, penEndT);
@@ -1958,7 +1967,7 @@ export class StabController {
     const startDepth = Math.min(wound.result.visualEmbedDepthCm, wound.result.preset.bladeLengthCm) * CM_TO_WORLD;
     const duration = 0.38;
     let elapsed = 0;
-    const withdrawExitProgress = computeStabExitProgress(wound.result, wound.exitDecal !== null, 0.7);
+    const withdrawExitProgress = computeStabExitProgress(wound.result, wound.hasExit, 0.7);
     // Delayed withdrawal: Phase 3 pressure-release droplets only (surface blood keeps its committed extent)
     const syncWithdrawBlood = (t: number) =>
       this.bloodSystem?.syncStabLiveProgress(wound.woundId, t, true, withdrawExitProgress, 0.7, false);

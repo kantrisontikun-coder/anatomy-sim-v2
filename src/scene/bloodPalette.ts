@@ -3,8 +3,9 @@ import { Color3, Color4, type PBRMaterial } from '@babylonjs/core';
 /**
  * Single shared human-blood palette + PBR preset helper.
  * Every blood element (wound / cloth soak, mouth + chest stains, gravity streams, droplets, floor pool)
- * pulls its base colour from here so they all read as the same deep dark-crimson. Never scarlet / tomato red,
- * zero emissive, lighting always on, low wet roughness.
+ * pulls its base colour from here so they all read as the same forensic crimson: a deep ruby-crimson core
+ * that thins to a translucent bright crimson at the edges, with a clear wet specular sheen (low roughness).
+ * Never matte brown / black ink, never scarlet / tomato red, zero emissive, lighting always on.
  */
 
 export type BloodPresetKey = 'woundCore' | 'freshFlow' | 'clothSoak';
@@ -19,22 +20,26 @@ export interface BloodPreset {
 }
 
 export const BLOOD_PRESETS: Readonly<Record<BloodPresetKey, BloodPreset>> = {
-  /** Very dark crimson-black wet sheen (wound interior / margin). */
-  woundCore: { hex: '#1c0205', roughness: 0.07, clearCoatIntensity: 1.0, clearCoatRoughness: 0.03 },
-  /** Streams, mouth streaks, droplets: deep rich dark red, glossy. */
-  freshFlow: { hex: '#430208', roughness: 0.09, clearCoatIntensity: 0.95, clearCoatRoughness: 0.035 },
-  /** Absorbed crimson on fabric: slightly darker / desaturated. */
-  clothSoak: { hex: '#3a0509', roughness: 0.13, clearCoatIntensity: 0.7, clearCoatRoughness: 0.06 },
+  /** Recessed wound interior: deep ruby-crimson (dark, but still red under light, never black). */
+  woundCore: { hex: '#3a040b', roughness: 0.07, clearCoatIntensity: 1.0, clearCoatRoughness: 0.03 },
+  /** Streams, mouth trickles, droplets: rich ruby-crimson, wet glossy. */
+  freshFlow: { hex: '#6c0912', roughness: 0.08, clearCoatIntensity: 1.0, clearCoatRoughness: 0.03 },
+  /** Absorbed crimson on fabric: softer, slightly darker; drawn translucent so weave / folds stay visible. */
+  clothSoak: { hex: '#5a0a13', roughness: 0.2, clearCoatIntensity: 0.55, clearCoatRoughness: 0.08 },
 };
 
-/** Extra shades derived from the same family (arterial spurts are only slightly livelier, still dark). */
+/** Extra shades derived from the same family. */
 export const BLOOD_HEX = {
-  arterial: '#580409',
-  venous: '#380307',
-  /** Diluted capillary margin of a cloth soak (low alpha, brown-crimson). */
-  soakMargin: '#701416',
-  /** Torn / clotted core. */
-  clot: '#140003',
+  arterial: '#860c16',
+  venous: '#5a070e',
+  /** Diluted capillary margin of a cloth soak (low alpha, translucent bright crimson). */
+  soakMargin: '#9a1b24',
+  /** Torn / clotted core (deep ruby, not black). */
+  clot: '#2a0308',
+  /** Fresh torn dermal lips / thin film edges: translucent bright crimson. */
+  freshRim: '#a8141f',
+  /** Entry-wound abrasion collar: thin reddish-brown ring. */
+  abrasion: '#7c2e22',
 } as const;
 
 /** 0..255 RGB bytes for canvas / ImageData painting. */

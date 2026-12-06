@@ -1,6 +1,24 @@
 # Agent Worklog
 > Newest entries at the top. Each entry mirrors its corresponding Pull Request.
 
+## 2026-12-06 | fix: unified forensic wound & blood pipeline (Gun + Stab, front & back, all characters)
+- Consolidated: Firearm + Stab skin rivulets now use the ONE shared `SurfaceBloodFlow` (clothBloodFlow.ts); the legacy
+  bloodSystem flat cloth disc (circular garment blob), flat hematoma plane and wide ribbons are gone for Gun/Stab
+  (Slash keeps its own path). Gun legacy flat entry disc + `createEntryWoundTexture` removed.
+- 3-layer hierarchy (no renderingGroupId changes): halo/soak -> rivulets -> wound opening via alphaIndex + zOffset,
+  no depth write. Gun skin 240/245/250; stab 200-205/215/230-232; gun cloth soak 232 (torn core) / flows 234.
+- Palette: ruby-crimson wet blood (not black ink), translucent soak (peak alpha ~0.72), bright-crimson thin edges.
+- Rivulets: entry 1-2 streams ~1.8-2.9 mm, exit 2-3 fuller; start below the lower rim; strict surface clamp (gap
+  tolerance + chord-midpoint ray), overhang cutoff (n.y < -0.42) -> drops; skin reveal = pure f(u) / f(t).
+- Gun: conformal entry decal (dark core + crimson lips + abrasion collar) + energy-scaled halo, exit halo; X-Ray
+  slider alpha. Channel tube inset/necked/radius-capped inside [entry, exit], X-Ray only; cavity radius chord-capped;
+  exit mist/cone/spray/tail fade out by u ~0.93-0.95; exit tent = low skin mound.
+- Stab: crisp fusiform slit (blade-width length, thickness gape, blunt spine), garment fabric tear on top of soak,
+  rear garment-shell exits now get tear + soak + streams (`hasExit`).
+- Face: Shock IV = 1-2 lip-corner trickles only; no off-surface fallback dashes; centre stream hidden when both
+  corners bleed; chest drip stains = conformal decal only (no flat disc fallback).
+- Typecheck + build pass; not browser-verified (per request).
+
 ## 2026-12-05 | fix: organic fabric-wick soak + surface-hugging gravity blood streams on clothed models (Gun + Stab)
 - New `src/scene/clothBloodFlow.ts`: `FabricWickStain` (noise-silhouette capillary threshold map, ragged torn core,
   wet PBR, canvas repaint over t) and `SurfaceBloodFlow` (3-5 meandering streams raycast step-wise down the real

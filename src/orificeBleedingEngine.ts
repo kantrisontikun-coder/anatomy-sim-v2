@@ -113,7 +113,7 @@ const GRAVITY_DOWN = new Vector3(0, -1, 0);
 /** Fine facial contour tracing parameters (sub-centimeter scale for nose/lips/eyelids/ears) */
 const FACE_SURFACE_LIFT = 0.0014; // 1.4 mm above skin prevents Z-fighting without visible gap
 const FACE_PROBE_OFFSET = 0.014; // 1.4 cm outward probe start
-const FACE_MAX_SNAP_DIST = 0.019; // 1.9 cm max jump so trails never teleport across nose/chin gaps
+const FACE_MAX_SNAP_DIST = 0.009; // 9 mm max snap (step 4.2 mm) so trails never bridge nose / lip / chin gaps
 const FACE_TRACE_STEP = 0.0042; // 4.2 mm step resolution for crisp cheek/lip/chin curves
 
 /** Slow-Mo time dilation multipliers for airborne droplets & pulsatile flow */
@@ -597,8 +597,6 @@ export class OrificeBleedingEngine {
   private readonly stainTex: DynamicTexture;
   private readonly matStainSkin: PBRMaterial;
   private readonly matStainCloth: PBRMaterial;
-  private readonly stainBaseSkin: Mesh;
-  private readonly stainBaseCloth: Mesh;
   private readonly mouthStains: MouthBloodStain[] = [];
   private readonly matTrickleSkin: PBRMaterial;
   private readonly matTrickleCloth: PBRMaterial;
@@ -606,7 +604,6 @@ export class OrificeBleedingEngine {
   private chinDripSeq = 0;
   private shellAlphaSkin = 1;
   private shellAlphaCloth = 1;
-  private readonly scratchStainQuat = new Quaternion();
   private cheekTrickleLeft: OrificeRibbonVisual | null = null;
   private cheekTrickleRight: OrificeRibbonVisual | null = null;
   private characterBounds: { min: Vector3; max: Vector3; size: Vector3 } | null = null;
@@ -738,17 +735,6 @@ export class OrificeBleedingEngine {
     };
     this.matStainSkin = makeStainMat('mat_mouth_blood_stain_skin');
     this.matStainCloth = makeStainMat('mat_mouth_blood_stain_cloth');
-    const makeStainBase = (name: string, mat: PBRMaterial): Mesh => {
-      const disc = MeshBuilder.CreateDisc(name, { radius: 1, tessellation: 10 }, scene);
-      disc.material = mat;
-      disc.isPickable = false;
-      disc.isVisible = false;
-      disc.parent = subjectRig;
-      disc.metadata = { isBloodVisual: true, isOrificeBloodVisual: true };
-      return disc;
-    };
-    this.stainBaseSkin = makeStainBase('mouth_stain_src_skin', this.matStainSkin);
-    this.stainBaseCloth = makeStainBase('mouth_stain_src_cloth', this.matStainCloth);
 
     // Glossy surface-hugging trickles running down the chest / dress from heavy mouth-drop stains
     const makeTrickleMat = (name: string, hex: string): PBRMaterial => {
@@ -1196,19 +1182,19 @@ export class OrificeBleedingEngine {
         id: 'mouth_center',
         worldPos: mouthCenterSnap.pos,
         worldNormal: mouthCenterSnap.norm,
-        baseWidthWorld: 0.0068,
-        poolMaxScale: 0.0155,
+        baseWidthWorld: 0.0034,
+        poolMaxScale: 0.011,
         maxSteps: 34,
         meanderBias: 0.0,
         seed: 1.31,
-        buildSatellite: true,
+        buildSatellite: false,
       },
       {
         id: 'mouth_left',
         worldPos: mouthLeftSnap.pos,
         worldNormal: mouthLeftSnap.norm,
-        baseWidthWorld: 0.0046,
-        poolMaxScale: 0.0095,
+        baseWidthWorld: 0.0026,
+        poolMaxScale: 0.0065,
         maxSteps: 30,
         meanderBias: -0.045,
         seed: 2.74,
@@ -1218,8 +1204,8 @@ export class OrificeBleedingEngine {
         id: 'mouth_right',
         worldPos: mouthRightSnap.pos,
         worldNormal: mouthRightSnap.norm,
-        baseWidthWorld: 0.0046,
-        poolMaxScale: 0.0095,
+        baseWidthWorld: 0.0026,
+        poolMaxScale: 0.0065,
         maxSteps: 30,
         meanderBias: 0.045,
         seed: 3.92,
@@ -1229,7 +1215,7 @@ export class OrificeBleedingEngine {
         id: 'nostril_left',
         worldPos: nostrilLeftSnap.pos,
         worldNormal: nostrilLeftSnap.norm,
-        baseWidthWorld: 0.0038,
+        baseWidthWorld: 0.0026,
         poolMaxScale: 0.0072,
         maxSteps: 26,
         meanderBias: -0.03,
@@ -1240,7 +1226,7 @@ export class OrificeBleedingEngine {
         id: 'nostril_right',
         worldPos: nostrilRightSnap.pos,
         worldNormal: nostrilRightSnap.norm,
-        baseWidthWorld: 0.0038,
+        baseWidthWorld: 0.0026,
         poolMaxScale: 0.0072,
         maxSteps: 26,
         meanderBias: 0.03,
@@ -1273,7 +1259,7 @@ export class OrificeBleedingEngine {
         id: 'eye_left',
         worldPos: eyeLeftSnap.pos,
         worldNormal: eyeLeftSnap.norm,
-        baseWidthWorld: 0.0030,
+        baseWidthWorld: 0.002,
         poolMaxScale: 0.0068,
         maxSteps: 24,
         meanderBias: -0.025,
@@ -1284,7 +1270,7 @@ export class OrificeBleedingEngine {
         id: 'eye_right',
         worldPos: eyeRightSnap.pos,
         worldNormal: eyeRightSnap.norm,
-        baseWidthWorld: 0.0030,
+        baseWidthWorld: 0.002,
         poolMaxScale: 0.0068,
         maxSteps: 24,
         meanderBias: 0.025,
@@ -1512,7 +1498,8 @@ export class OrificeBleedingEngine {
 
       const gDotN = Vector3.Dot(GRAVITY_DOWN, normal);
       const tangentDown = GRAVITY_DOWN.subtract(normal.scale(gDotN));
-      if (gDotN > 0.78 || tangentDown.lengthSquared() < 0.04) {
+      // Chin / jaw underside (surface turning to face downward): terminate cleanly at the overhang
+      if (gDotN > 0.5 || tangentDown.lengthSquared() < 0.04) {
         overhangWorld = p.add(normal.scale(lift));
         overhangNormalWorld = normal.clone();
         break;
@@ -1590,17 +1577,8 @@ export class OrificeBleedingEngine {
       normal = smoothed;
     }
 
-    // Fallback straight-down 3-point micro-trail if facial mesh lacked geometry under the anchor
-    if (pointsWorld.length < 2) {
-      const down = GRAVITY_DOWN.subtract(startNorm.scale(Vector3.Dot(GRAVITY_DOWN, startNorm)));
-      if (down.lengthSquared() > 1e-4) down.normalize();
-      else down.set(0, -1, 0);
-      for (let i = 1; i <= 4; i++) {
-        pointsWorld.push(pointsWorld[0].add(down.scale(i * 0.006)));
-        normalsWorld.push(startNorm.clone());
-      }
-    }
-
+    // No off-surface fallback: a path that cannot follow the face builds NO ribbon (the old straight-down
+    // 4-point fallback produced floating dark vertical dashes under the eyes / on the cheeks)
     return { pointsWorld, normalsWorld, overhangWorld, overhangNormalWorld };
   }
 
@@ -1646,7 +1624,7 @@ export class OrificeBleedingEngine {
       side.normalize();
 
       // Wider pooled meniscus at orifice -> natural organic taper -> glossy teardrop bead tip
-      const crownBoost = u < 0.16 ? 1.0 + 0.52 * Math.pow(1 - u / 0.16, 1.4) : 1.0;
+      const crownBoost = u < 0.16 ? 1.0 + 0.3 * Math.pow(1 - u / 0.16, 1.4) : 1.0;
       const bodyTaper = 0.92 - 0.36 * Math.pow(u, 0.78);
       const ripple = 1.0 + 0.12 * Math.sin(u * 16.0 + opts.seed * 3.9);
       let tipProfile = 1.0;
@@ -2968,30 +2946,45 @@ export class OrificeBleedingEngine {
       this.channelReveal.set(id, bestReveal);
       this.channelIntensity.set(id, bestIntensity);
       this.channelKind.set(id, bestKind);
+    }
 
+    // At most 2 delicate oral trickles: when both lip corners bleed, the mouth-centre stream is not drawn
+    // (three adjacent vertical streams under the lips read as a "barcode")
+    const active = (id: FacialOrificeId): boolean => (this.channelReveal.get(id) ?? 0) > 0.012;
+    const suppressCenter = active('mouth_left') && active('mouth_right') && active('mouth_center');
+    for (const id of ALL_ORIFICE_IDS) {
       const rig = this.orificeRigs.get(id);
-      if (rig) {
-        this.applyRigVisualState(rig, bestReveal, bestIntensity, bestKind, force);
-      }
+      if (!rig) continue;
+      const hide = suppressCenter && id === 'mouth_center';
+      this.applyRigVisualState(
+        rig,
+        hide ? 0 : this.channelReveal.get(id) ?? 0,
+        hide ? 0 : this.channelIntensity.get(id) ?? 0,
+        this.channelKind.get(id) ?? 'arterial',
+        force
+      );
     }
   }
 
+  /**
+   * ATLS Class IV systemic shock: ONLY 1-2 delicate glossy trickles from the lip corner(s), following the chin and
+   * ending at the chin overhang. No under-eye / cheek / nostril dashes and no stacked "barcode" bars under the mouth
+   * (eyes, ears, nostrils and the mouth centre bleed only from their own trauma events).
+   */
   private getAtlsClass4OrificeWeight(id: FacialOrificeId, shock01: number): number {
     switch (id) {
-      case 'mouth_left':
       case 'mouth_right':
-        return shock01 * 0.88;
+        return shock01 * 0.72;
+      case 'mouth_left':
+        return shock01 >= 0.7 ? clamp01((shock01 - 0.6) / 0.4) * 0.55 : 0;
+      case 'mouth_center':
       case 'nostril_left':
       case 'nostril_right':
-        return shock01 * 0.72;
-      case 'mouth_center':
-        return shock01 >= 0.55 ? clamp01((shock01 - 0.45) / 0.55) * 0.68 : 0;
       case 'eye_left':
       case 'eye_right':
-        return shock01 >= 0.62 ? clamp01((shock01 - 0.58) / 0.42) * 0.54 : 0;
       case 'ear_left':
       case 'ear_right':
-        return 0; // Otorrhagia is reserved for cranial/basilar skull trauma, not pure systemic shock
+        return 0;
     }
   }
 
@@ -3475,27 +3468,8 @@ export class OrificeBleedingEngine {
         mesh = decal;
       }
     }
-    if (!mesh) {
-      // Surface-patch fallback: flush disc instance on the hit point (parented to the body, follows recoil)
-      const base = impact.isCloth ? this.stainBaseCloth : this.stainBaseSkin;
-      const inst = base.createInstance(name);
-      inst.parent = this.subjectRig;
-      inst.isPickable = false;
-      inst.alphaIndex = MOUTH_STAIN_ALPHA_INDEX;
-      inst.metadata = { isBloodVisual: true, isOrificeBloodVisual: true };
-      this.scratchWorldPos.copyFrom(impact.point).addInPlace(impact.normal.scale(STAIN_SURFACE_LIFT));
-      Vector3.TransformCoordinatesToRef(this.scratchWorldPos, this.scratchInvMat, inst.position);
-      Vector3.TransformNormalToRef(impact.normal, this.scratchInvMat, this.scratchWorldNorm);
-      this.scratchWorldNorm.normalize();
-      Vector3.TransformNormalToRef(impact.tangent, this.scratchInvMat, this.scratchDir);
-      this.scratchDir.normalize();
-      // Disc lies in local XY: +Z = surface normal, +X = direction of travel (up = normal x travel)
-      Vector3.CrossToRef(this.scratchWorldNorm, this.scratchDir, this.scratchU);
-      Quaternion.FromLookDirectionLHToRef(this.scratchWorldNorm, this.scratchU, this.scratchStainQuat);
-      inst.rotationQuaternion = this.scratchStainQuat.clone();
-      inst.scaling.set(r * stretch, r, 1);
-      mesh = inst;
-    }
+    // Only a conformal decal on the struck surface: no flat disc fallback (it floated off curved breasts / garments)
+    if (!mesh) return;
 
     const stain: MouthBloodStain = {
       mesh,
@@ -3870,8 +3844,6 @@ export class OrificeBleedingEngine {
     this.frothTex.dispose();
 
     this.clearMouthStains();
-    this.stainBaseSkin.dispose(false, false);
-    this.stainBaseCloth.dispose(false, false);
     for (const m of [this.matStainSkin, this.matStainCloth, this.matTrickleSkin, this.matTrickleCloth]) {
       m.reflectionTexture = null; // shared studio cube: never disposed here
       m.albedoTexture = null;

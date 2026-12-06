@@ -1,99 +1,73 @@
 # Handoff State
-- **Last Updated:** 2026-12-05
-- **Base Commit:** `7cc5aa2` (origin/main)
+- **Last Updated:** 2026-12-06
+- **Base Commit:** `aaf0229` (origin/main)
 - **Build Status:** Passing (`npx tsc --noEmit` + `npm run build`; Vite warns about >3 MB chunk)
 - **Live URL:** `https://kantrisontikun-coder.github.io/anatomy-sim-v2/` (inferred from Pages workflow)
 
-## Current Focus: Clothed-body blood (Gun + Stab) - `src/scene/clothBloodFlow.ts` (new, shared)
-- `FabricWickStain` / `buildFabricWickMap` + `paintFabricWick`: per-texel arrival threshold (domain-warped multi-octave
-  noise front, gravity-biased, fibre fingers, optional ragged torn core + late splatter); wet PBR roughness 0.11-0.12;
-  wicking = quantised canvas repaint over t/u (never mesh scaling). Gun: ONE stain per garment site (old core+halo
-  discs and `createClothSoakTexture` removed), alphaIndex 232. Stab: same map (canvas streams removed).
-- `SurfaceBloodFlow`: 3-5 streams from the soak's lower rim, traced ONCE at build: each 1.5 cm step = inward probe
-  (-normal) at the gravity-tangent guess, fallback straight -Y probe; lift 1.6 mm along the normal. Width taper +
-  noise + gravity beads + 0-2 side forks; reveal = sub-mesh `indexCount` + head bead (pure f(progress)).
-  Hem/overhang -> velocity-stretched falling drops -> splat on legs (then a leg continuation stream) or floor (y 0.003).
-- Gun: `p.clothFlows` (outermost garment only, leading 1-2 pellets), window u 0.5..1 (exit 0.9..1); length
-  (0.16 + 0.62 sev) x1.25 heavy. Stab: entry/exit flows on outermost cloth hit, progress = soak frac (0.36..1).
-- X-Ray: gun `setXRayMode` + stab `setOuterOpacity` -> `setShellAlpha`. Dispose: gun `disposeSingleShotVisual`,
-  stab `StabDecalLayerSet.dispose` (root TransformNode + material + stain textures).
-- Bare skin (Chisa): no garment hits -> no stains/flows (skin blood paths unchanged).
+## Current Focus: Unified forensic wound & blood pipeline (Gun + Stab, front & back)
+### One path per concern (no duplicates)
+- Rivulets (skin AND garment, Gun AND Stab, entry AND exit): `SurfaceBloodFlow` in `src/scene/clothBloodFlow.ts`
+  with `rivuletPreset(kind, severity)` (entry 1-2 streams ~1.8-2.9 mm, exit 2-3 fuller/branched).
+  - Skin: built by `bloodSystem.createWoundSite` (firearm/stab only), rim = opening radius x1.35 (gun: from
+    `permanentCavityMm`; stab: 8.5 mm). Garment hits (`surfaceType === 'cloth'`) build NO skin site visuals.
+  - Garment: `ballisticsEngine.buildClothSoak` / `StabDecalLayerSet` (outermost garment layer).
+  - Trace: inward probe must be within gap tol (4.5 mm + 2.5 mm) of the guess, normal dot > 0.45, chord midpoint
+    re-raycast within 4.5 mm; surface normal n.y < -0.42 (under-bust/buttock/hem/chin) -> stop + falling drops.
+- Wound openings: Gun = `FirearmWoundVisuals` (entry decal + halo, exit morphology decal + halo, fouling);
+  Stab skin = `bladeBuilder.createWoundDecalMesh` + `getCachedStabWoundMaterial`; Stab garment = tear layer in
+  `stabDecalLayers.ts`. Legacy gun flat entry disc / bloodSystem hematoma plane / bloodSystem cloth disc removed.
+### 3-layer hierarchy (renderingGroupId never changed; translucent layers disableDepthWrite)
+- Gun skin: halo 240 (z -2) < fouling 242 (-3) < rivulets 245 (-4) < entry/exit opening 250 (-6).
+- Gun cloth: soak 232 (z -3, torn hole painted as its opaque core) < flows 234 (-4), flows start >= 1.8x tear radius.
+- Stab: bruise 200 (-2) / cloth soak 205 (-3) < flows + skin rivulets 215 (-4) < skin slit 230 / fabric tear 232 (-6).
+- Mouth chest stains 238, trickles 236 (unchanged).
+### Palette (`bloodPalette.ts`)
+- freshFlow `#6c0912`, woundCore `#3a040b`, clothSoak `#5a0a13` (soak alpha peak ~0.72 so prints/folds show),
+  arterial `#860c16`, freshRim `#a8141f`, abrasion `#7c2e22`. Ribbon edges = lighter, low-alpha (thin film).
+### Determinism / X-Ray / dispose
+- Gun skin rivulets: `syncLatestShotProgress(u)` sets `liveDripProgress = f(u)` (older shots = 1); no dt growth.
+- Stab: while `timelinePhaseFrac !== null` the base is the constant `timelineBaseProgress` (pure f(t));
+  real-time growth only after the timeline ends.
+- X-Ray: `BallisticsSceneManager.setXRayMode` -> `bloodSystem.setOuterShellAlpha(skin)`, gun
+  `woundVisuals.setShellAlpha(skin)`; gun channel + temp cavity are X-Ray only, alpha rises as the shell fades.
+- Dispose: `bloodSystem.disposeWoundSite` (meshes + flows + root), `FirearmWoundVisuals.disposeGroup` (entry/halo
+  decals), `StabDecalLayerSet.dispose` (tear mesh/material/texture).
+### Gun exit-cone fix (all firearms)
+- Channel tube: rings span y in [inset, 1-inset] of the chord, both ends necked (0.3x), radius <= 0.16 x chord.
+- Temp cavity radius <= 0.45 x chord. Exit mist cone alpha 0.07, gone by exitT 0.55; mist drops by 0.7; spray /
+  post-exit tail (now pale translucent tracer) by 0.6-0.65. Exit tent = <= 6 mm skin mound.
+### Stab
+- Slit texture: crisp fusiform (no broad halo), length ~ blade width (decal 1.24x/1.32x width, slit = 80%),
+  gape from `preset.thicknessCm` (quantised, part of the material cache key), blunt spine for single/serrated.
+- `CommittedStabWound.hasExit` (= `isValidatedExitWound`) drives exit timing + exit layers, so rear garment-shell
+  exits (Qingxiao `UNKNOWN_Up`, Zhezhi dress) get an outward tear + soak + streams even without a skin slit.
+### Face (`orificeBleedingEngine.ts`)
+- Shock IV weights: mouth_right (+ mouth_left at shock >= 0.7) only. Narrower ribbons, no mouth_center satellite,
+  no straight-down off-surface fallback, chin overhang at gDotN > 0.5, snap <= 9 mm; centre stream hidden when
+  both corners bleed. Mouth-drop chest stains: conformal CreateDecal only (flat disc fallback removed).
 
-## Previous Focus: Gun exit solver (ballisticsEngine.ts, all guns / every pellet)
-- `solveBodyExit(origin, dir, minDist, segLen, pierced)`: forward + reverse `multiPickWithRay` on `isExitShellMesh`
-  (isCharacterBody OR garment shell; excludes hair/belts/straps/ribbons/pendants/VFX/organs/bones), hits projected on
-  `d = dot(p - origin, dir)`, dedup 0.4 cm, depth walk (normal.dir > 0 leaves, < 0 enters, unknown = parity) ->
-  first exit of the pierced volume (min thickness 0.6 cm); clothing <= 2.5 cm behind it is crossed with it.
-  NEVER spans an air gap to a T-pose arm/hand/skirt. Re-run after bone deflection from `secStart` along `finalDir`.
-- Safety net (non-watertight GLB): far side of the pierced entry (sub)mesh AABB, capped before the next entering
-  surface and at 42 cm.
-- Invariants: organ spans/drag/lodging only in `[0, dExit)`; a stop at `d >= dExit` -> through-and-through with
-  `exitPoint` (exit decal, mist, Kill-Cam `ออก`). Channel = true lengths; temp cavity clipped to `[entry, end]`.
-- Previous: stab blade wet blood coat + cloth wicking (`bladeBloodCoatPlugin.ts`, `stabDecalLayers.ts`; see WORKLOG).
-
-## Previous Milestone (Stab blood)
-- Stab blood = 3-phase hemodynamics driven by the deterministic stab timeline `t` (`src/scene/stabHemodynamics.ts`):
-  - Phase 1 entry (contact 0.25..0.30): seam seep only (skin ribbons/cloth gated to <= 5%), NO airborne spray.
-  - Phase 2 tamponade (0.30..0.65): slow skin-hugging trickle (gate -> 42% withdrawn / 58% embedded) + 2-3 slow drops.
-  - Phase 3 withdrawal (0.65..1.0): release along the wound normal scaled by `computeStabBleedSeverity` (organs/vessel);
-    heart/aorta/arterial -> 3 decaying pulsatile bursts. Embedded blade -> slow continued drops only.
-  - Events pre-baked per wound from a seeded RNG; `sync(woundId, t)` fires events in (lastT, t]; rewind clears that
-    wound's droplets; forward jumps > 0.06 skip events (no burst on scrub). Same f(t) for live thrust + replay.
-  - Surface gate = `WoundBloodSite.timelinePhaseFrac` (multiplies effective reveal in `applyWoundSiteScale`; null = done).
-## Mouth Bleeding (stab)
-- `recordStabTrauma`: mouth bleeds ONLY for lungs, trachea/bronchus/larynx (name match), heart, stomach, esophagus.
-  Head/brain stabs keep nose/ear/eye bleeding but never mouth; liver/spleen/ribcage/neck-region rules removed for stab.
-- Mouth drops (Gun + Stab, shared path in `orificeBleedingEngine.ts`): bursts + chin drip-tip drips are seeded per
-  event (chin drips: event id + `chinDripSeq`), fall under 9.81 m/s^2 and pre-raycast ONCE (6 chords). A miss retries
-  with a small inward nudge toward the torso plane (-mouth normal, horizontal). Catch set = visible outer flesh/mixed/
-  clothing incl. clothing-only torsos (`UNKNOWN_Up`); hair/piaodai/ribbon/band/pendant/eye/teeth excluded.
-- Hit -> irregular splat `CreateDecal` (localMode, +U = travel, alphaIndex 238, no depth write; flush-disc instance
-  fallback on 0 verts). Drops within 1.3 cm of a stain feed it. Heavy hits / fed stains build a surface-walk trickle
-  (gravity on tangent plane, re-snapped by 1 short ray/step, stops on ledges / curve-away) revealed via indexCount.
-- Stains/trickles: X-Ray alpha via `setOuterShellAlpha`; rewind before the event, reset and bindCharacter dispose them.
-
-## Gun Garment Shell + Dress Blood (ballisticsEngine.ts)
-- `BallisticsEngine.pickGarmentShellEntry` = stab rule; exit falls back to the farthest outer shell (<= 42 cm).
-- Cloth soak = fabric-wick stain + surface flows (see Current Focus); exit mist cone, droplets and bullet-tip smear
-  from u >= 0.85 (severity-scaled, hash-seeded).
-
-## Stab Decal Layers
-- `src/scene/stabDecalLayers.ts` owns stab bruise (skin only) + soaked cloth stains (clothing crossed by stab line).
-- All stab decal visuals = f(t) via `CommittedStabWound.applyDecalTimeline` (live + replay) x X-Ray shell alpha.
-- zOffset: bruise -2 < wound slit -4 < blood stain/trail/mouth stains -6. Never scale CreateDecal meshes.
-
-## Recently Modified Files
-- Kill-Cam: `killCamController.ts`, `killCamTargets.ts` (new); hooks in `BallisticsSceneManager.ts`, `ballisticsEngine.ts`,
-  `stabController.ts` (read-only getters + playback dt scale), `hud.ts` (button + mount), `styles/main.css`.
-- `src/scene/stabHemodynamics.ts` (new), `src/scene/bloodSystem.ts`, `src/scene/stabController.ts` (+ shell entry)
-- `src/orificeBleedingEngine.ts`, `src/scene/BallisticsSceneManager.ts` (hitOrganIds to blood, X-Ray -> mouth stains)
+## Character coverage (code-level reasoning, not device-verified)
+- Chisa (bare skin + bikini on mixed atlas): skin entry/exit decals + skin rivulets (streams may run onto garments).
+- Zhezhi (layered dress): skin wound under dress (hidden), garment soak + tear/torn core + garment streams.
+- Qingxiao (`UNKNOWN_Up` shell): garment-shell entry/exit -> soak + tear (stab) / torn core (gun) + streams.
 
 ## Protected & Do-Not-Break Rules
-- Preserve mobile viewport layout and touch controls.
-- Do not modify or delete critical static assets or core deploy configs unless requested.
+- Preserve mobile viewport layout and touch controls. Kill-Cam, Slash mode and HUD untouched.
 - Protected: `public/models/*.glb`, `vite.config.ts` (`base: './'`), `tsconfig.json`, `.github/workflows/deploy.yml`, `index.html`.
 - Do not touch `src/config/weaponsConfig.ts` / weapon files for character work.
-- Gun/slash blood paths untouched (shared `spawnSpatterBurst` still used there; collision only for stab mouth drops).
 
 ## Known Issues / Risks
-- Airborne stab droplets ignore body collision (only mouth droplets collide); they die at the floor / lifetime.
-- Bloodsystem `update(dt)` uses real dt during slow-mo replay (pre-existing): droplets fall at real-time speed.
-- `Zhezhi_anatomyV1.glb` has no `BONE_Skull` -> head shots never register `brain`.
-- Trachea is detected by structure name (`trachea`/`bronch`/`larynx`); no `OrganId` exists for it.
-- `mixed` texel test is heuristic: pale/pink garments may count as skin (affects cloth vs skin stain alpha).
-- Draco decoder loads from `cdn.babylonjs.com` (headless tests must route it to `node_modules/@babylonjs/core/assets/Draco`).
+- Not browser-verified (per request). Watch: skin rivulet raycast cost on shotgun volleys (<= 5 sites, 1-2 streams,
+  ~3 rays/step); canvas `filter: blur` on halo textures is ignored on old Safari (radial mask still feathers).
+- Contact-range gas-torn stellate entry from the removed flat disc is gone; soot/stipple come from the fouling decal.
+- Stab skin slit is not drawn on skin under a garment shell (hidden there; visible only as garment tear).
+- Airborne stab droplets ignore body collision; replay droplets fall at real-time speed (pre-existing).
+- `Zhezhi_anatomyV1.glb` has no `BONE_Skull`; trachea detected by name only (pre-existing).
+- Draco decoder loads from `cdn.babylonjs.com` (headless tests must route it to node_modules).
+
 ## Immediate Next Step
-- Device check Qingxiao/Zhezhi abdomen gunshot + stab (X-Ray OFF): ragged stain (no oval), streams run DOWN the
-  dress/skirt, drip off the hem onto legs/floor; scrub back removes; X-Ray slider fades; no clipping. Watch build
-  cost of the stream raycasts on shotgun / mobile (reduce STEP count or streams if a hitch shows).
-- Device check mouth blood (Gun + Stab, Chisa/Zhezhi/Qingxiao): chin drips land on collarbone/chest/dress, stains
-  are irregular, trickles run DOWN the contour; X-Ray fades them; rewind/reset removes them.
-- Device check exit solver: waist / ribs / limb / angled T-pose shots (pistol, SMG, rifle, sniper, shotgun) ->
-  exit pin + `ออก` button, no red channel/cavity in air; low-energy pistol into thick torso still `ฝังใน`.
-- Device check stab (katana + knife): blade clean before contact, coats tip-up while thrusting, stays bloody on
-  pullout, scrub back cleans it; no blood on guard; slash/idle blade clean. Shader compile errors in console = check
-  the regex anchor after a Babylon upgrade.
-- Device check Qingxiao gun chest shot (X-Ray OFF): entry on dress, soak + drips, exit mist; scrub back hides all.
-- Device check: stab chest (lung/heart) -> scrub t: no spray at contact, slow drops mid, release on withdraw;
-  mouth drops leave small glossy stains on sternum/clothing; X-Ray slider fades them; rewind removes them.
-- Stab abdomen (liver only) -> confirm NO mouth bleeding; stab stomach -> venous hematemesis.
+- Device check (X-Ray OFF then slider): Gun pistol/DE .50AE oblique/rifle/shotgun on Chisa chest + back exit: small
+  dark entry with collar + faint halo, thin rivulet below rim, larger ragged exit, no red cone/channel outside.
+- Stab katana through torso on all 3 characters: crisp slit (skin) / dark cut on translucent soak (garment), rear
+  exit slit or tear facing outward, rear streams stop at buttock/hem overhangs; scrub back/forward exact.
+- Shock IV face: 1-2 lip-corner trickles ending at chin; no under-eye/cheek dashes; chest drops only on surface.

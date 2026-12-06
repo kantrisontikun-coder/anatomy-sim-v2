@@ -24,10 +24,40 @@ const SOAK_CLOT_RGB = bloodRgb(BLOOD_HEX.clot);
  * Shared clothed-body blood visuals (Gun + Stab):
  * - Fabric-wick soak texture: per-texel capillary "arrival" threshold (multi-frequency noise silhouette, ragged
  *   torn core, gravity-biased spread). Expansion = repaint at a quantised soak fraction, NEVER mesh scaling.
- * - Surface blood flow: 3-5 meandering streams traced once at build time down the ACTUAL outer surface
- *   (dress -> skirt -> legs) by step-wise raycasts, ribbons revealed by sub-mesh index count = pure f(progress).
- *   Overhangs / skirt hems detach into velocity-stretched falling drops that land on the legs or floor.
+ * - Surface blood flow (THE single rivulet builder for Gun + Stab, skin + garment, entry + exit): slender
+ *   meandering streams emerging from the wound's LOWER rim, traced once at build time down the ACTUAL outer
+ *   surface (skin / dress -> skirt -> legs) by step-wise raycasts, ribbons revealed by sub-mesh index count =
+ *   pure f(progress). Every step is clamped to the surface (tight gap + chord-midpoint check); a miss, an air gap or
+ *   a steep downward overhang (under-bust, buttock, hem, chin) terminates the ribbon cleanly there and detaches
+ *   into velocity-stretched falling drops that land on the legs or floor. Never a mid-air ribbon.
  */
+
+/** Wound-rivulet presets shared by every caller (entry = 1-2 thin streams, exit / deep = fuller + branched). */
+export type RivuletKind = 'entry' | 'exit';
+
+export interface RivuletPreset {
+  readonly streamCount: number;
+  /** Stream width at the rim (m) */
+  readonly baseWidth: number;
+  readonly maxLength: number;
+}
+
+export function rivuletPreset(kind: RivuletKind, severity: number, lowDetail = false): RivuletPreset {
+  const sev = Math.max(0, Math.min(1, severity));
+  if (kind === 'entry') {
+    // Narrower than the hole: ~1.5-3 mm, one stream (two for heavier bleeds)
+    return {
+      streamCount: lowDetail ? 1 : sev > 0.45 ? 2 : 1,
+      baseWidth: 0.0018 + 0.0011 * sev,
+      maxLength: 0.1 + 0.42 * sev,
+    };
+  }
+  return {
+    streamCount: lowDetail ? 2 : 2 + Math.round(sev),
+    baseWidth: 0.0032 + 0.0026 * sev,
+    maxLength: 0.14 + 0.56 * sev,
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Noise helpers
@@ -214,7 +244,8 @@ export function paintFabricWick(map: FabricWickMap, soak: number): void {
     rC *= 1 - tideK;
     gC *= 1 - tideK;
     bC *= 1 - tideK;
-    let al = smooth01(edge) * (0.3 + 0.62 * d) * map.weave[p];
+    // Translucent soak (peak ~0.72): the garment's own print / folds stay subtly visible through the stain
+    let al = smooth01(edge) * (0.22 + 0.5 * d) * map.weave[p];
     if (tr > 0.001) {
       // Torn hole + clotted fibre rim: near-black crimson, opaque
       rC += (SOAK_CLOT_RGB[0] - rC) * tr;
@@ -399,6 +430,10 @@ interface FallingDrop {
 
 const STEP = 0.015;
 const LIFT = 0.0016;
+/** Max distance (m) a traced step / chord midpoint may sit off the real surface before the ribbon terminates */
+const SURFACE_GAP_TOL = 0.0045;
+/** Surface normal facing this far downward (n.y) = overhang (under-bust, buttock, hem, chin): stop + drip */
+const OVERHANG_NY = -0.42;
 const DOWN = new Vector3(0, -1, 0);
 const IDX_PER_SEG = 12;
 
@@ -453,6 +488,16 @@ export class SurfaceBloodFlow {
     return { p: h.p.add(h.n.scale(LIFT)), n: h.n };
   }
 
+  /** Chord midpoint must lie on the surface (within SURFACE_GAP_TOL): rejects steps that bridge air. */
+  private chordOnSurface(a: Vector3, b: Vector3, na: Vector3, nb: Vector3): boolean {
+    const mid = a.add(b).scaleInPlace(0.5);
+    const n = na.add(nb);
+    if (n.lengthSquared() < 1e-6) return false;
+    n.normalize();
+    const h = this.probe(mid.add(n.scale(0.012)), n.scale(-1), 0.024);
+    return !!h && Vector3.Distance(h.p, mid) < SURFACE_GAP_TOL + LIFT;
+  }
+
   private trace(start: Vector3, n0: Vector3, budget: number, rng: () => number, lateralBias: number): TracedPath {
     const pts = [start.clone()];
     const nrm = [n0.clone()];
@@ -469,7 +514,7 @@ export class SurfaceBloodFlow {
       const dn = Vector3.Dot(DOWN, n);
       const g = DOWN.subtract(n.scale(dn));
       const gl = g.length();
-      if (gl < 0.14) {
+      if (gl < 0.14 || n.y < OVERHANG_NY) {
         // Surface faces up: blood pools and stops; faces down: overhang -> drips off
         detached = n.y < 0;
         break;
@@ -482,16 +527,20 @@ export class SurfaceBloodFlow {
       const guess = p.add(dir.scale(STEP));
       // 1) inward probe toward the body from slightly outside the surface at the guessed position
       let hit = this.probe(guess.add(n.scale(0.025)), n.scale(-1), 0.06);
+      // Strict surface clamp: the hit must lie on the surface right under the guess (tight gap), never on a
+      // deeper surface across an air gap (abdomen under the bust, leg under the hem)
       let ok =
         !!hit &&
-        Vector3.Distance(hit.p, p) < STEP * 2.2 &&
+        Math.abs(Vector3.Dot(hit.p.subtract(guess), n)) < SURFACE_GAP_TOL + 0.0025 &&
+        Vector3.Distance(hit.p, p) < STEP * 1.6 &&
         hit.p.y <= p.y + STEP * 0.25 &&
-        Vector3.Dot(hit.n, n) > 0.25;
+        Vector3.Dot(hit.n, n) > 0.45;
       if (!ok) {
         // 2) straight down (-Y) from just outside the current point: follows folds / seams that tuck under
-        hit = this.probe(p.add(n.scale(0.003)), DOWN, STEP * 1.8);
-        ok = !!hit && hit.p.y < p.y - 1e-4 && Vector3.Dot(hit.n, n) > -0.2;
+        hit = this.probe(p.add(n.scale(0.003)), DOWN, STEP * 0.9);
+        ok = !!hit && hit.p.y < p.y - 1e-4 && Vector3.Dot(hit.n, n) > 0.2;
       }
+      if (ok && hit && !this.chordOnSurface(p, hit.p, n, hit.n)) ok = false;
       if (!ok || !hit) {
         detached = true;
         break;
@@ -537,13 +586,16 @@ export class SurfaceBloodFlow {
     const total = path.cum[path.cum.length - 1];
     const tan = new Vector3();
     for (let i = 0; i < pts.length; i++) {
-      // Darker + more opaque right under the wound, tapering to a soft translucent tail; edges darken + fade.
+      // Deep ruby core right under the wound, thinning to a soft translucent tail; the thin film at the ribbon
+      // edges reads as translucent BRIGHT crimson (lighter + lower alpha), never a dark outline.
       const s = path.cum[i];
-      const body = 0.6 + 0.4 * smooth01(s / 0.14);
+      const body = 0.72 + 0.28 * smooth01(s / 0.14);
       const tail = 0.55 + 0.45 * smooth01((total - s) / 0.06);
-      const aC = Math.min(1, tail * (1.0 - 0.18 * smooth01(s / 0.14)));
-      const aE = aC * 0.5;
-      colors.push(body * 0.8, body * 0.8, body * 0.8, aE, body, body, body, aC, body * 0.8, body * 0.8, body * 0.8, aE);
+      const aC = Math.min(1, tail * (1.0 - 0.16 * smooth01(s / 0.14)));
+      const aE = aC * 0.38;
+      const eR = Math.min(1.6, body * 1.45);
+      const eG = body * 1.05;
+      colors.push(eR, eG, eG, aE, body, body, body, aC, eR, eG, eG, aE);
       const a = pts[Math.max(0, i - 1)];
       const b = pts[Math.min(pts.length - 1, i + 1)];
       b.subtractToRef(a, tan);
