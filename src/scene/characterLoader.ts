@@ -22,7 +22,12 @@ import type {
   MeshLayerItem,
   SurfaceType,
 } from '../types';
-import { classifyOuterMesh, isAnatomyOrganMesh, prepareMixedMeshTexels } from './meshClassifier';
+import {
+  classifyOuterMesh,
+  isAnatomyOrganMesh,
+  prepareClothingAlphaTexels,
+  prepareMixedMeshTexels,
+} from './meshClassifier';
 import { buildEmbeddedOrgansRig } from './embeddedOrganMapper';
 import { applyXRayTheme, createXRayHologramMaterial, updateXRayOpacity } from './materials';
 import type { BuiltOrgansRig } from './organBuilder';
@@ -610,6 +615,8 @@ export async function loadCharacterModel(
     meshClassCounts[meshClass] += 1;
     if (meshClass === 'mixed') {
       void prepareMixedMeshTexels(mesh);
+    } else if (meshClass === 'clothing') {
+      void prepareClothingAlphaTexels(mesh);
     }
     const shouldHide =
       hiddenMeshesByDefault.includes(layerId) ||

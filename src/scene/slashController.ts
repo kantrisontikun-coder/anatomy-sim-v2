@@ -25,11 +25,22 @@ import {
 } from './slashWeapons';
 import type { ReplayScrubberState, SlowMoSpeed } from '../types';
 import {
+  getBiomechanicalSlicePhaseLabel,
   getMeleePhaseLabel,
   MELEE_REPLAY_DURATIONS_SEC,
   SLASH_REPLAY_PHASES,
   type SlashReplaySnapshot,
 } from './meleeReplayTypes';
+import {
+  attachFallPoseLut,
+  buildSlicePlan,
+  createIdleSliceFrameState,
+  evaluateSliceAt,
+  SLICE_PHASE_T,
+  type MutableSliceFrameState,
+  type SliceFrameState,
+  type SlicePlan,
+} from './slicePlan';
 import type { CommittedOrganDamage, TraumaRegistry } from './traumaRegistry';
 import {
   classifyWoundDepthTier,
@@ -38,7 +49,7 @@ import {
 } from './woundMaterials';
 import type { SlashKatanaPose } from './weaponModelController';
 import { multiPickFlesh, pickFirstFlesh } from './meshClassifier';
-export type { SlashKatanaPose };
+export type { SlashKatanaPose, SliceFrameState, SlicePlan };
 
 export type QuickArcOrientation = 'horizontal' | 'diag_down' | 'diag_up';
 
@@ -92,6 +103,7 @@ export interface SlashControllerCallbacks {
   readonly onReplayStateChanged?: (state: ReplayScrubberState) => void;
   readonly onLiveProgress?: (progress01: number) => void;
   readonly onKatanaPose?: (pose: SlashKatanaPose | null) => void;
+  readonly onSliceFrameState?: (state: Readonly<SliceFrameState>) => void;
   readonly withRestPose?: <T>(fn: () => T) => T;
 }
 
@@ -173,8 +185,8 @@ interface SlashTextureCache { readonly bloodDropletTex: DynamicTexture; }
 const PHYSICS_STEP_COUNT = 22;
 /** Live cut progress at which the blade cleaves through and the 3D sever executes. */
 const SEVER_CUT_PROGRESS = 0.45;
-/** Same moment on the replay timeline (cut phase spans t = 0.25..0.75): the rewind `cutThreshold`. */
-const SEVER_REPLAY_CUT_T = 0.25 + 0.5 * SEVER_CUT_PROGRESS;
+/** Replay progress t at which dismemberment detaches (matches biomechanical rear exit t_exit = 0.74). */
+const SEVER_REPLAY_CUT_T = SLICE_PHASE_T.exit;
 const MIN_HIT_SPACING_WORLD = 0.005; // 0.5 cm
 const MAX_CONTIGUOUS_GAP_WORLD = 0.045; // 4.5 cm air-gap split threshold
 const TAP_DRAG_THRESHOLD_PX = 8;
@@ -528,6 +540,8 @@ export class SlashController {
   private readonly replayScratchUpAxis = new Vector3(0, 1, 0);
   private readonly replayScratchRightAxis = new Vector3(1, 0, 0);
   private readonly replayScratchRotMat = Matrix.Identity();
+  /** Read-only PR 2 shader hook backing state (updated in-place inside applySliceAt, zero allocations) */
+  private readonly sliceFrameState: MutableSliceFrameState = createIdleSliceFrameState();
 
   private isDrawingStroke = false;
   private drawPointerId: number | null = null;
@@ -855,6 +869,19 @@ export class SlashController {
 
   // --- Pure Visual/Kinematic Slow-Motion Replay & Timeline Scrubbing ---
 
+  /** Read-only hook for PR 2 GPU vertex-shader skin indentation plugins. */
+  getSliceFrameState(): Readonly<SliceFrameState> {
+    return this.sliceFrameState;
+  }
+
+  private clearSliceFrameState(): void {
+    if (this.sliceFrameState.isActive) {
+      this.sliceFrameState.isActive = false;
+      this.sliceFrameState.microVibrationOffset = 0;
+      this.callbacks.onSliceFrameState?.(this.sliceFrameState);
+    }
+  }
+
   getReplayScrubberState(): ReplayScrubberState {
     if (!this.replaySnapshot) {
       return {
@@ -865,12 +892,15 @@ export class SlashController {
         phaseLabelTh: 'พร้อมจำลอง',
       };
     }
+    const phaseLabelTh = this.replaySnapshot.slicePlan
+      ? getBiomechanicalSlicePhaseLabel(this.replaySnapshot.slicePlan, this.replayProgress)
+      : getMeleePhaseLabel(this.replaySnapshot.phases, this.replayProgress);
     return {
       hasShot: true,
       progress: this.replayProgress,
       playing: this.replayPlaying,
       speed: this.replaySpeed,
-      phaseLabelTh: getMeleePhaseLabel(this.replaySnapshot.phases, this.replayProgress),
+      phaseLabelTh,
     };
   }
 
@@ -937,6 +967,7 @@ export class SlashController {
   }
 
   private restoreSlashReplayVisuals(snap: SlashReplaySnapshot): void {
+    this.clearSliceFrameState();
     if (!snap.severed) {
       if (snap.woundRibbon && !snap.woundRibbon.isDisposed()) {
         snap.woundRibbon.isVisible = true;
@@ -956,8 +987,13 @@ export class SlashController {
           bm.mesh.isVisible = this.xrayEnabled;
         }
       }
-    } else if (snap.severId !== null) {
-      this.dismembermentController?.endSeverReplay(snap.severId);
+    } else {
+      if (snap.woundRibbon && !snap.woundRibbon.isDisposed()) {
+        snap.woundRibbon.isVisible = false;
+      }
+      if (snap.severId !== null) {
+        this.dismembermentController?.endSeverReplay(snap.severId);
+      }
     }
     this.bloodSystem?.restoreWoundReplayVisuals(snap.woundId);
   }
@@ -976,6 +1012,7 @@ export class SlashController {
 
   clearReplayState(): void {
     this.stopReplayObserver();
+    this.clearSliceFrameState();
     const prevSnap = this.replaySnapshot;
     this.replaySnapshot = null;
     this.replayProgress = 0;
@@ -1097,7 +1134,9 @@ export class SlashController {
     contactTipPoint: Vector3,
     cutDir: Vector3,
     tangent: Vector3,
-    bladeLengthWorld: number
+    bladeLengthWorld: number,
+    lateralJitterWorld = 0,
+    extraDrawAngleRad = 0
   ): void {
     if (!isFiniteVec3(contactTipPoint) || !isFiniteVec3(cutDir) || !isFiniteVec3(tangent)) return;
     const c = this.replayScratchCutDir.copyFrom(cutDir);
@@ -1108,8 +1147,9 @@ export class SlashController {
     if (t.lengthSquared() < 1e-8) return;
     t.normalize();
 
-    const cosDraw = Math.cos(SLASH_DRAW_ANGLE_RAD);
-    const sinDraw = Math.sin(SLASH_DRAW_ANGLE_RAD);
+    const drawAngle = SLASH_DRAW_ANGLE_RAD + extraDrawAngleRad;
+    const cosDraw = Math.cos(drawAngle);
+    const sinDraw = Math.sin(drawAngle);
     const bladeForward = this.replayScratchBladeFwd.set(
       t.x * cosDraw + c.x * sinDraw,
       t.y * cosDraw + c.y * sinDraw,
@@ -1147,18 +1187,109 @@ export class SlashController {
     Quaternion.FromRotationMatrixToRef(this.replayScratchRotMat, root.rotationQuaternion);
 
     this.replayScratchHiltPos.set(
-      contactTipPoint.x - bladeForward.x * bladeLengthWorld,
-      contactTipPoint.y - bladeForward.y * bladeLengthWorld,
-      contactTipPoint.z - bladeForward.z * bladeLengthWorld
+      contactTipPoint.x - bladeForward.x * bladeLengthWorld + xThick.x * lateralJitterWorld,
+      contactTipPoint.y - bladeForward.y * bladeLengthWorld + xThick.y * lateralJitterWorld,
+      contactTipPoint.z - bladeForward.z * bladeLengthWorld + xThick.z * lateralJitterWorld
     );
     root.position.copyFrom(this.replayScratchHiltPos);
   }
 
   /**
+   * Pure deterministic 4-phase biomechanical slice evaluator: drives BOTH live slow-mo playback and
+   * forward/backward/paused timeline scrubbing identically with zero physics drift.
+   * Updates `this.sliceFrameState` in-place (read-only hook for PR 2 GPU skin indentation shader).
+   */
+  applySliceAt(
+    t01: number,
+    slicePlan: SlicePlan,
+    target: {
+      readonly weapon: BuiltSlashWeapon;
+      readonly bladeLengthWorld: number;
+      readonly stainIntensity: number;
+      readonly stainContactRatio: number;
+      readonly woundId: string;
+      readonly severId: number;
+      readonly woundRibbon: Mesh | null;
+      readonly woundIdxPerSeg: number;
+      readonly woundTotalSegs: number;
+      readonly katanaPhase: 'lead' | 'cut' | 'follow' | 'replay';
+    }
+  ): ReturnType<typeof evaluateSliceAt> {
+    const sample = evaluateSliceAt(t01, slicePlan, this.sliceFrameState);
+
+    this.alignReplayWeaponZeroAlloc(
+      target.weapon.root,
+      this.sliceFrameState.bladeEdgeWorld,
+      slicePlan.sweepForward,
+      this.sliceFrameState.bladeTangentDir,
+      target.bladeLengthWorld,
+      sample.microVibrationOffset,
+      sample.arcSwingAngleRad
+    );
+    if (this.externalKatanaEnabled) {
+      const katPhase =
+        target.katanaPhase === 'replay'
+          ? 'replay'
+          : sample.phase === 'windup'
+            ? 'lead'
+            : sample.hasClearedExit
+              ? 'follow'
+              : 'cut';
+      this.callbacks.onKatanaPose?.({
+        phase: katPhase,
+        contactPoint: this.sliceFrameState.bladeEdgeWorld,
+        cutDir: slicePlan.sweepForward,
+        tangent: this.sliceFrameState.bladeTangentDir,
+        arcSwingAngleRad: sample.arcSwingAngleRad,
+        lateralJitterWorld: sample.microVibrationOffset,
+        visible: true,
+      });
+    }
+
+    if (sample.bladeStain01 <= 0.001) {
+      target.weapon.applyBloodStain(0, 0.08);
+    } else {
+      target.weapon.applyBloodStain(
+        target.stainIntensity * sample.bladeStain01,
+        Math.max(0.12, Math.min(1, target.stainContactRatio * (0.2 + 0.8 * sample.bladeStain01)))
+      );
+    }
+
+    // Progressive crimson incision slit strictly during Phase 2 & 3 (0.22–0.74) while body is 100% intact;
+    // hides cleanly at t >= t_exit (0.74) when the 3D recessed cross-section and clipped organs take over.
+    if (target.woundRibbon && !target.woundRibbon.isDisposed()) {
+      if (t01 < slicePlan.tEntry || sample.hasClearedExit) {
+        target.woundRibbon.isVisible = false;
+        if (target.woundRibbon.subMeshes.length > 0 && t01 < slicePlan.tEntry) {
+          target.woundRibbon.subMeshes[0].indexCount = 0;
+        }
+      } else {
+        target.woundRibbon.isVisible = true;
+        if (target.woundRibbon.subMeshes.length > 0) {
+          const segs = Math.max(
+            1,
+            Math.min(target.woundTotalSegs, Math.ceil(sample.incisionReveal01 * target.woundTotalSegs))
+          );
+          target.woundRibbon.subMeshes[0].indexCount = segs * target.woundIdxPerSeg;
+        }
+      }
+    }
+
+    // Body remains 100% intact until blade clears rear exit at t_exit (~0.74); then inertial hang -> lubricated slide -> tip
+    this.dismembermentController?.applySeverReplayProgress(target.severId, t01, slicePlan.tExit);
+
+    // Blood decals/stains along sweep + strict t_aorta arterial jet + dual-side post-exit bleeders
+    this.bloodSystem?.syncSlashReplayProgress(target.woundId, t01);
+    this.bloodSystem?.syncSliceBleedAt(target.woundId, t01, slicePlan.tAorta, slicePlan.tExit);
+
+    this.callbacks.onSliceFrameState?.(this.sliceFrameState);
+    return sample;
+  }
+
+  /**
    * Pure kinematic slash replay driven solely by normalized progress t in [0, 1]:
-   * - t < 0.25: Wind-up — hide ONLY latest slash cut & blood meshes
-   * - 0.25 <= t <= 0.75: Curved sweep — progressively reveal cut segments & blood along sweep path
-   * - t > 0.75: Follow-through — full visibility on latest cut & blood meshes
+   * - Severing cuts with `slicePlan`: delegated 100% to pure `applySliceAt(t, slicePlan)` (4 biomechanical phases).
+   * - Non-sever shallow cuts: legacy 3-phase progressive ribbon reveal.
    */
   private applySlashReplayAtProgress(progress01: number): void {
     const snap = this.replaySnapshot;
@@ -1167,6 +1298,22 @@ export class SlashController {
     const weapon = this.ensureReplayWeapon(snap.weaponId);
     if (!this.replayWeaponVisible) {
       this.setReplayWeaponVisible(true);
+    }
+
+    if (snap.slicePlan && snap.severed && snap.severId !== null) {
+      this.applySliceAt(progress01, snap.slicePlan, {
+        weapon,
+        bladeLengthWorld: snap.bladeLengthWorld,
+        stainIntensity: snap.stainIntensity,
+        stainContactRatio: snap.stainContactRatio,
+        woundId: snap.woundId,
+        severId: snap.severId,
+        woundRibbon: snap.woundRibbon,
+        woundIdxPerSeg: snap.woundIdxPerSeg,
+        woundTotalSegs: snap.woundTotalSegs,
+        katanaPhase: 'replay',
+      });
+      return;
     }
 
     const n = snap.bottomPoints.length;
@@ -1321,7 +1468,7 @@ export class SlashController {
 
     this.bloodSystem?.syncSlashReplayProgress(snap.woundId, progress01);
 
-    // Deterministic sever rewind: intact body before the cut threshold, recorded fall trajectory after it
+    // Legacy fallback if a severed snapshot ever lacks a SlicePlan
     if (snap.severed && snap.severId !== null) {
       this.dismembermentController?.applySeverReplayProgress(snap.severId, progress01, SEVER_REPLAY_CUT_T);
       this.bloodSystem?.setWoundParticlesReplayMuted(snap.woundId, progress01 < SEVER_REPLAY_CUT_T);
@@ -1820,25 +1967,26 @@ export class SlashController {
       const builtTrail = this.buildSwingTrailRibbon(slot.sequenceNumber, result);
       builtCommitted.setTransientSwingVisuals(builtWeapon, builtTrail.mesh);
 
-      // Dismemberment Guard: if the slash will sever via dismembermentEngine, do NOT spawn a floating
-      // wrap-around skin ribbon or slice plane across the severed gap — only bloodstain & blood spray!
-      if (!severPlan) {
-        const builtWound = this.buildWoundRibbon(
-          slot.sequenceNumber,
-          result,
-          slot.zOffset,
-          slot.normalLiftSlot
-        );
-        woundRibbon = builtWound.mesh;
-        woundIdxPerSeg = builtWound.indicesPerSeg;
-        woundTotalSegs = builtWound.segmentCount;
-        wrappedContourPoints = builtWound.contourPoints;
-        wrappedContourNormals = builtWound.contourNormals;
-        if (woundRibbon && woundRibbon.subMeshes.length > 0) {
-          woundRibbon.subMeshes[0].indexCount = 0;
-          builtCommitted.setWoundRibbon(woundRibbon);
-        }
+      // Build progressive crimson incision slit for ALL slashes (for sever cuts it tracks the blade contact
+      // front during Phase 2-3 while body is intact, then hides cleanly at t >= t_exit when 3D split opens).
+      const builtWound = this.buildWoundRibbon(
+        slot.sequenceNumber,
+        result,
+        slot.zOffset,
+        slot.normalLiftSlot
+      );
+      woundRibbon = builtWound.mesh;
+      woundIdxPerSeg = builtWound.indicesPerSeg;
+      woundTotalSegs = builtWound.segmentCount;
+      wrappedContourPoints = builtWound.contourPoints;
+      wrappedContourNormals = builtWound.contourNormals;
+      if (woundRibbon && woundRibbon.subMeshes.length > 0) {
+        woundRibbon.subMeshes[0].indexCount = 0;
+        woundRibbon.isVisible = false;
+        builtCommitted.setWoundRibbon(woundRibbon);
+      }
 
+      if (!severPlan) {
         const builtSlice = this.buildSliceRibbon(
           slot.sequenceNumber,
           result,
@@ -2498,6 +2646,263 @@ export class SlashController {
     const bladeLenW = result.preset.bladeLengthCm * SLASH_CM_TO_WORLD;
     const stainMax = Math.min(1, 0.55 + (result.maxDepthCm / 8) * 0.45);
     const contactRatio = Math.max(0.25, Math.min(1, result.incisionLengthCm / Math.max(6, result.preset.bladeLengthCm)));
+
+    // --- Deterministic Biomechanical SlicePlan path (all severing slashes: torso, neck, limbs) ---
+    if (severPlan && this.dismembermentController) {
+      this.callbacks.onBeforeSever?.();
+      const severRes = this.dismembermentController.sever({
+        weaponId: severPlan.weaponId,
+        swingForceN: severPlan.swingForceN,
+        planePoint: severPlan.planePoint,
+        planeNormal: severPlan.planeNormal,
+        slashDirection: severPlan.slashDirection,
+        bladePitchRad: severPlan.bladePitchRad,
+        cutArcPoints: severPlan.cutArcPoints,
+        bypassEligibilityCheck: true,
+      });
+
+      if (severRes) {
+        if (severRes.severedOrganIds.length > 0) {
+          this.traumaRegistry?.appendWoundOrganDamage(committed.woundId, severRes.severedOrganIds);
+          if (this.organsRig) {
+            this.traumaRegistry?.syncAllOrganHighlights(this.organsRig);
+          }
+        }
+        // Release generic non-sever drip/spurt slots so aorta jet + dual-side cut-plane bleeders have full mobile budget
+        committed.disposeParticleSystem(blood.woundDrips);
+        if (blood.arterialSpurt) committed.disposeParticleSystem(blood.arterialSpurt);
+
+        const charBounds = this.getCharacterBounds() ?? {
+          min: new Vector3(-0.35, 0, -0.2),
+          max: new Vector3(0.35, 1.62, 0.2),
+        };
+        const basePlan = buildSlicePlan({
+          zone: severRes.zone,
+          subRegion: severRes.subRegion,
+          cutPlanePoint: severRes.cutPlanePoint,
+          cutPlaneNormal: severRes.cutPlaneNormal,
+          slashDirection: severPlan.slashDirection,
+          cutDir: result.cutDir,
+          arcPoints: result.arcPoints,
+          modelBounds: charBounds,
+          organsRig: this.organsRig,
+        });
+        const slicePlan = attachFallPoseLut(basePlan, {
+          plan: basePlan,
+          initialCom: severRes.severedPartCenterOfMass,
+          initialRot: Quaternion.Identity(),
+          hullPoints: severRes.hullPoints,
+          floorY: severRes.floorY,
+          flatRestHeight: severRes.flatRestHeight,
+          worldScale: severRes.worldScale,
+        });
+
+        // Lock the 3D split & clipped organs strictly intact until blade clears rear exit at t_exit (0.74)
+        this.dismembermentController.bindDeterministicSlicePlan(
+          severRes.severId,
+          slicePlan.fallPoseLut,
+          slicePlan.tExit
+        );
+
+        const isCore = severRes.zone === 'torso_waist' || severRes.zone === 'neck_head';
+        // Lower cut-plane stump blood & arterial jets (muted until t >= t_exit)
+        this.callbacks.onSeverExecuted?.({
+          woundId: committed.woundId,
+          severResult: severRes,
+          slashResult: result,
+          zOffsetSlot,
+        });
+        // Upper cut-plane active bleeding emitter parented directly to upper glossy vessel stump (or upper cap)
+        const upperEmitter = severRes.severedVesselMesh ?? severRes.severedCapMesh;
+        if (upperEmitter) {
+          this.bloodSystem?.recordSeveredPartBleed({
+            woundId: committed.woundId,
+            emitterMesh: upperEmitter,
+            localDirection: severRes.cutPlaneNormal.scale(-1),
+            isCore,
+          });
+        }
+        // Directional high-pressure arterial jet triggered strictly at t >= t_aorta during Phase 3
+        this.bloodSystem?.recordSliceAortaJet({
+          woundId: committed.woundId,
+          worldPosition: slicePlan.aortaWorldPos,
+          direction: slicePlan.aortaJetDir,
+          isCore,
+        });
+
+        if (this.traumaRegistry && this.organsRig) {
+          this.traumaRegistry.syncAllOrganHighlights(this.organsRig);
+        }
+        this.callbacks.onSlashCommitted?.({
+          woundId: committed.woundId,
+          result,
+          zOffsetSlot,
+          severResult: severRes,
+          wrappedContourPoints,
+          wrappedContourNormals,
+        });
+
+        const latestCutMeshes: Mesh[] = [];
+        if (woundRibbon) latestCutMeshes.push(woundRibbon);
+        const recordedSliceSnapshot: SlashReplaySnapshot = {
+          kind: 'slash',
+          woundId: committed.woundId,
+          weaponId: result.preset.id,
+          bladeLengthWorld: bladeLenW,
+          bladePitchRad: (result.report.bladePitchDeg * Math.PI) / 180,
+          cutDir: slicePlan.sweepForward.clone(),
+          startLeadTip: slicePlan.windupStartTip.clone(),
+          endFollowTip: slicePlan.followThroughTip.clone(),
+          arcPoints: result.arcPoints.map((p) => p.clone()),
+          bottomPoints: result.bottomPoints.map((p) => p.clone()),
+          tangents: result.tangents.map((t) => t.clone()),
+          stainIntensity: stainMax,
+          stainContactRatio: contactRatio,
+          woundRibbon,
+          woundIdxPerSeg,
+          woundTotalSegs,
+          sliceRibbon: null,
+          sliceIdxPerSeg,
+          totalSegs: segCount,
+          boneMarkers: [],
+          latestSlashCutMeshes: latestCutMeshes,
+          latestBloodMeshes: this.bloodSystem?.getWoundBloodMeshes(committed.woundId) ?? [],
+          severed: true,
+          severId: severRes.severId,
+          slicePlan,
+          phases: SLASH_REPLAY_PHASES,
+        };
+
+        const applyTarget = {
+          weapon,
+          bladeLengthWorld: bladeLenW,
+          stainIntensity: stainMax,
+          stainContactRatio: contactRatio,
+          woundId: committed.woundId,
+          severId: severRes.severId,
+          woundRibbon,
+          woundIdxPerSeg,
+          woundTotalSegs,
+          katanaPhase: 'cut' as const,
+        };
+
+        const pushTrailSlice = (tipPt: Vector3, tan: Vector3) => {
+          const spinePt = tipPt
+            .subtract(slicePlan.sweepForward.scale(Math.min(0.06, bladeLenW * 0.35)))
+            .subtract(tan.scale(0.01));
+          for (let i = TRAIL_SAMPLES - 1; i > 0; i--) {
+            trail.outerPts[i].copyFrom(trail.outerPts[i - 1]);
+            trail.innerPts[i].copyFrom(trail.innerPts[i - 1]);
+          }
+          trail.outerPts[0].copyFrom(tipPt);
+          trail.innerPts[0].copyFrom(spinePt);
+          if (!trail.mesh.isDisposed()) {
+            MeshBuilder.CreateRibbon(
+              trail.mesh.name,
+              { pathArray: [trail.outerPts, trail.innerPts], instance: trail.mesh },
+              this.scene
+            );
+          }
+        };
+
+        const liveDurSec = 1.35;
+        let elapsed = 0;
+        let contactEmitted = false;
+        let aortaAudioPlayed = false;
+        let spineAudioPlayed = false;
+        let exitAudioPlayed = false;
+        let castOffDisposedSlice = false;
+        let completedSlice = false;
+
+        const finishSlice = () => {
+          if (completedSlice) return;
+          completedSlice = true;
+          committed.clearActiveObserver();
+          this.applySliceAt(1, slicePlan, applyTarget);
+          this.clearSliceFrameState();
+          this.callbacks.onLiveProgress?.(1);
+          if (!castOffDisposedSlice) {
+            castOffDisposedSlice = true;
+            blood.castOff.emitRate = 0;
+            committed.disposeParticleSystem(blood.castOff);
+          }
+          committed.disposeTransientSwingVisuals();
+          this.callbacks.onKatanaPose?.(null);
+          this.bloodSystem?.restoreWoundReplayVisuals(committed.woundId);
+          this.isAnimating = false;
+          this.callbacks.onAnimationStateChanged?.(false);
+          this.emitState();
+          if (this.enabled) {
+            this.activateReplaySnapshot(recordedSliceSnapshot);
+          }
+          this.callbacks.onSlashCompleted?.(result.report);
+        };
+
+        // Frame 0: strictly intact, blade outside torso bounding box, all blood muted
+        this.applySliceAt(0, slicePlan, applyTarget);
+        this.callbacks.onLiveProgress?.(0);
+        meleeAudioEngine.playSwing(result.preset.id, result.report.swingForceN);
+
+        const sliceObserver = this.scene.onBeforeRenderObservable.add(() => {
+          const dt = Math.min(this.scene.getEngine().getDeltaTime() / 1000, 0.05);
+          elapsed += dt;
+          const t = Math.min(1, elapsed / liveDurSec);
+          const sample = this.applySliceAt(t, slicePlan, applyTarget);
+          this.callbacks.onLiveProgress?.(t);
+
+          pushTrailSlice(this.sliceFrameState.bladeEdgeWorld, this.sliceFrameState.bladeTangentDir);
+          trail.mat.alpha = t < slicePlan.tExit ? 0.34 : 0.34 * Math.max(0, 1 - (t - slicePlan.tExit) / 0.18);
+
+          if (!contactEmitted && t >= slicePlan.tEntry) {
+            contactEmitted = true;
+            this.callbacks.onSlashContact?.({
+              woundId: committed.woundId,
+              result,
+              willSever: true,
+              slashStartT: slicePlan.tEntry,
+            });
+            meleeAudioEngine.playSlashImpact(
+              result.preset.id,
+              result.maxDepthCm,
+              result.report.swingForceN,
+              'none'
+            );
+          }
+          if (!aortaAudioPlayed && sample.hasCrossedAorta) {
+            aortaAudioPlayed = true;
+            meleeAudioEngine.playArterialSpurt(1.0);
+          }
+          if (!spineAudioPlayed && sample.isCrossingSpine) {
+            spineAudioPlayed = true;
+            meleeAudioEngine.playBoneImpact('fracture', result.report.swingForceN);
+          }
+          if (!exitAudioPlayed && sample.hasClearedExit) {
+            exitAudioPlayed = true;
+            meleeAudioEngine.playSeverImpact(severRes.zone, severPlan.weaponId);
+          }
+
+          // Fine cast-off blood spray emitted strictly along blade tip velocity vector during Phase 2 & 3
+          if (!castOffDisposedSlice) {
+            if (t >= slicePlan.tEntry && t < slicePlan.tExit) {
+              const velDir = this.sliceFrameState.bladeTravelDir;
+              blood.castOffEmitterPos.copyFrom(this.sliceFrameState.bladeEdgeWorld);
+              blood.castOff.direction1 = velDir.scale(0.9).add(new Vector3(-0.18, 0.04, -0.18));
+              blood.castOff.direction2 = velDir.scale(1.6).add(new Vector3(0.18, 0.24, 0.18));
+              blood.castOff.emitRate = t >= slicePlan.tDrawEnd ? 115 : 70;
+            } else {
+              blood.castOff.emitRate = 0;
+            }
+          }
+
+          if (t >= 1) {
+            finishSlice();
+          }
+        });
+        committed.setActiveObserver(sliceObserver, finishSlice);
+        return;
+      }
+    }
+
     const leadDur = 0.18;
     const cutDur = Math.max(0.34, Math.min(0.66, 0.28 + result.incisionLengthCm * 0.011));
     const followDur = 0.24;
@@ -2592,11 +2997,12 @@ export class SlashController {
           slashResult: result,
           zOffsetSlot,
         });
-        // Detached piece keeps bleeding from its own cut face (emitter rides on the falling cut cap)
-        if (severRes.severedCapMesh) {
+        // Detached piece keeps bleeding from its own cut face (emitter rides on the falling vessel stump / cap)
+        const upperEmitter = severRes.severedVesselMesh ?? severRes.severedCapMesh;
+        if (upperEmitter) {
           this.bloodSystem?.recordSeveredPartBleed({
             woundId: committed.woundId,
-            emitterMesh: severRes.severedCapMesh,
+            emitterMesh: upperEmitter,
             localDirection: severRes.cutPlaneNormal.scale(-1),
             isCore: severRes.zone === 'torso_waist' || severRes.zone === 'neck_head',
           });
@@ -2653,6 +3059,7 @@ export class SlashController {
         latestBloodMeshes: [],
         severed: Boolean(executedSeverResult),
         severId: executedSeverResult ? executedSeverResult.severId : null,
+        slicePlan: null,
         phases: SLASH_REPLAY_PHASES,
       };
       if (this.traumaRegistry && this.organsRig) {

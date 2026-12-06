@@ -1,6 +1,7 @@
 import {
   AbstractMesh,
   Color3,
+  DynamicTexture,
   Material,
   Matrix,
   Mesh,
@@ -157,12 +158,18 @@ export interface SeverExecutionResult {
   readonly severedPartCenterOfMass: Vector3;
   readonly stumpCapMesh: Mesh | null;
   readonly severedCapMesh: Mesh | null;
+  readonly stumpVesselMesh: Mesh | null;
+  readonly severedVesselMesh: Mesh | null;
   readonly cutPlanePoint: Vector3;
   readonly cutPlaneNormal: Vector3;
   readonly clippedOrgans: boolean;
   readonly hiddenOrganMeshes: readonly AbstractMesh[];
   readonly severedOrganIds: readonly OrganId[];
   readonly affectedMeshCount: number;
+  readonly hullPoints: readonly Vector3[];
+  readonly flatRestHeight: number;
+  readonly floorY: number;
+  readonly worldScale: number;
 }
 
 // ============================================================================
@@ -436,6 +443,8 @@ interface SeverReplayRecord {
   readonly appliedOrganReveal: boolean;
   /** Seconds of physics recorded since the sever moment. */
   elapsedSec: number;
+  /** True when poseTrack is precomputed by a deterministic SlicePlan (disables live physics drift). */
+  deterministicControlled: boolean;
   /** Last replay state applied: 'intact' | 'severed' | null (live). */
   replayState: 'intact' | 'severed' | null;
 }
@@ -2694,44 +2703,114 @@ function sampleBakedConvexHullPoints(
 // Wet Cross-Section Cut Caps
 // ============================================================================
 
-/** Shared deep-crimson wet tissue materials for cut caps (opaque limb caps / translucent-core torso & neck caps). */
+/** Shared wet PBR tissue & glossy major-vessel materials for 3D anatomical cross-sections (built once). */
 interface CutCapMaterials {
-  readonly opaque: PBRMaterial;
-  readonly translucent: PBRMaterial;
-}
-
-function createCutCapMaterial(name: string, scene: Scene, translucent: boolean): PBRMaterial {
-  const mat = new PBRMaterial(name, scene);
-  // Vertex colors carry the crimson gradient; albedo stays neutral so they are not double-tinted
-  mat.albedoColor = new Color3(1, 1, 1);
-  mat.metallic = 0;
-  mat.roughness = 0.2;
-  // No self-illumination / flat ambient fill: the cut must read deep and wet, never glowing plastic
-  mat.emissiveColor = new Color3(0, 0, 0);
-  mat.ambientColor = new Color3(0, 0, 0);
-  mat.environmentIntensity = 0.45;
-  mat.directIntensity = 0.85;
-  mat.specularIntensity = 0.9;
-  // Thin glossy wet film on top of the tissue
-  mat.clearCoat.isEnabled = true;
-  mat.clearCoat.intensity = 0.8;
-  mat.clearCoat.roughness = 0.06;
-  mat.backFaceCulling = false;
-  mat.twoSidedLighting = true;
-  if (translucent) {
-    mat.transparencyMode = PBRMaterial.PBRMATERIAL_ALPHABLEND;
-    mat.forceDepthWrite = false;
-  }
-  return mat;
+  readonly cavityWall: PBRMaterial;
+  readonly vesselStump: PBRMaterial;
+  readonly bumpTexture: DynamicTexture;
 }
 
 /**
- * Builds a flat wet cross-section cap mesh from a `CapFrame` star contour (world units around `centerWorld`).
- * - `facing`: unit normal the visible cap side faces (out of the cut surface).
- * - `translucentCore`: torso/neck caps fade to a semi-transparent blood film toward the center so the real
- *   clipped 3D organs stay readable through a dark crimson tint; limb caps stay fully opaque.
- * - Exactly one of `rigLocal` (bake into a parent's local space) or `localOrigin` (vertices relative to the
- *   cap center; caller positions the mesh) is used.
+ * Generates a compact 128x128 tangent-space normal map with radial muscle striations and organic
+ * adipose/fascia relief so recessed cavity walls catch realistic wet specular light on mobile WebGL.
+ */
+function createTissueBumpTexture(scene: Scene): DynamicTexture {
+  const size = 128;
+  const tex = new DynamicTexture('dismember_tissue_bump', { width: size, height: size }, scene, true);
+  const ctx = tex.getContext();
+  const img = ctx.getImageData(0, 0, size, size);
+  const data = img.data;
+  const half = size * 0.5;
+  const hField = new Float32Array(size * size);
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const dx = (x - half) / half;
+      const dy = (y - half) / half;
+      const r = Math.hypot(dx, dy);
+      const ang = Math.atan2(dy, dx);
+      // Concentric muscle bundles + radial fascial septa + high-frequency organic dimples
+      const radialFibers = Math.sin(ang * 18 + Math.sin(r * 14) * 0.9) * 0.35;
+      const concentric = Math.sin(r * 28 + Math.cos(ang * 7) * 1.1) * 0.3;
+      const cellular =
+        Math.sin(x * 0.43 + Math.cos(y * 0.37) * 1.4) * Math.cos(y * 0.47 - Math.sin(x * 0.31) * 1.2) * 0.35;
+      hField[y * size + x] = radialFibers + concentric + cellular;
+    }
+  }
+
+  const strength = 2.4;
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1 + size) % size;
+    const yp = (y + 1) % size;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size;
+      const xp = (x + 1) % size;
+      const gx = (hField[y * size + xp] - hField[y * size + xm]) * strength;
+      const gy = (hField[yp * size + x] - hField[ym * size + x]) * strength;
+      let nx = -gx;
+      let ny = -gy;
+      let nz = 1;
+      const invLen = 1 / Math.hypot(nx, ny, nz);
+      nx *= invLen;
+      ny *= invLen;
+      nz *= invLen;
+      const idx = (y * size + x) * 4;
+      data[idx] = Math.round((nx * 0.5 + 0.5) * 255);
+      data[idx + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+      data[idx + 2] = Math.round((nz * 0.5 + 0.5) * 255);
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  tex.update(true);
+  tex.level = 0.68;
+  return tex;
+}
+
+function createCutCapMaterials(scene: Scene): CutCapMaterials {
+  const bumpTexture = createTissueBumpTexture(scene);
+
+  const cavityWall = new PBRMaterial('dismember_cavity_wall_pbr', scene);
+  cavityWall.albedoColor = new Color3(1, 1, 1);
+  cavityWall.metallic = 0;
+  cavityWall.roughness = 0.16;
+  cavityWall.emissiveColor = new Color3(0, 0, 0);
+  cavityWall.ambientColor = new Color3(0, 0, 0);
+  cavityWall.environmentIntensity = 0.5;
+  cavityWall.directIntensity = 0.9;
+  cavityWall.specularIntensity = 0.95;
+  cavityWall.bumpTexture = bumpTexture;
+  cavityWall.clearCoat.isEnabled = true;
+  cavityWall.clearCoat.intensity = 0.92;
+  cavityWall.clearCoat.roughness = 0.045;
+  cavityWall.backFaceCulling = false;
+  cavityWall.twoSidedLighting = true;
+
+  const vesselStump = new PBRMaterial('dismember_vessel_stump_pbr', scene);
+  vesselStump.albedoColor = new Color3(1, 1, 1);
+  vesselStump.metallic = 0;
+  vesselStump.roughness = 0.1;
+  vesselStump.emissiveColor = new Color3(0, 0, 0);
+  vesselStump.ambientColor = new Color3(0, 0, 0);
+  vesselStump.environmentIntensity = 0.55;
+  vesselStump.directIntensity = 0.95;
+  vesselStump.specularIntensity = 1.0;
+  vesselStump.clearCoat.isEnabled = true;
+  vesselStump.clearCoat.intensity = 1.0;
+  vesselStump.clearCoat.roughness = 0.025;
+  vesselStump.backFaceCulling = false;
+  vesselStump.twoSidedLighting = true;
+
+  return { cavityWall, vesselStump, bumpTexture };
+}
+
+/**
+ * Builds a 3D recessed bloody anatomical cross-section cavity mesh (replaces the legacy flat disc):
+ * - When `recessedVisceralCavity` is true (torso/neck with real clipped 3D organs): recesses the dark-crimson
+ *   muscular/fat cavity wall 4–26 mm BEHIND the cut plane so the `clipPlane`-sliced spine, ribcage, intestines,
+ *   stomach, and liver sit cleanly exposed right at the cut plane with real depth contrast and zero occlusion.
+ * - When false (limb cross-section): builds a concave striated muscle bed with dermal/adipose bevel and a
+ *   subtle pale-ivory cortical bone core slightly raised at the center.
  */
 function buildCutCapMesh(
   name: string,
@@ -2739,62 +2818,204 @@ function buildCutCapMesh(
   facing: Vector3,
   scene: Scene,
   scale: number,
-  translucentCore: boolean,
+  recessedVisceralCavity: boolean,
   rigLocal: Matrix | null
 ): Mesh {
   const contour = frame.hull2D;
   const ringCount = contour.length;
   const n = facing.clone().normalize();
-  // Lift ~0.4 mm out of the cut plane to avoid z-fighting with the split skin rim
-  const lift = n.scale(0.0004 * scale);
-  const center = frame.centerWorld.add(lift);
+  const baseCenter = frame.centerWorld;
 
-  const INNER_RING = 0.62;
-  const worldPts: Vector3[] = [center.clone()];
-  for (let r = 0; r < 2; r++) {
-    const k = r === 0 ? INNER_RING : 1;
+  // Radial ring profiles: (radialScale, recessDepthAlongMinusN, r, g, b)
+  const rings: readonly {
+    readonly k: number;
+    readonly recess: number;
+    readonly r: number;
+    readonly g: number;
+    readonly b: number;
+  }[] = recessedVisceralCavity
+    ? [
+        // Inner muscular cavity wall recessed behind clipped 3D organs
+        { k: 0.42, recess: 0.022 * scale, r: 0.13, g: 0.008, b: 0.014 },
+        // Mid striated dark-crimson muscle ring
+        { k: 0.76, recess: 0.013 * scale, r: 0.25, g: 0.016, b: 0.022 },
+        // Subcutaneous fat & fascia bevel just beneath skin
+        { k: 0.91, recess: 0.0038 * scale, r: 0.44, g: 0.12, b: 0.065 },
+        // Outer dermal cut edge flush with split skin rim
+        { k: 1.0, recess: 0.0003 * scale, r: 0.36, g: 0.032, b: 0.038 },
+      ]
+    : [
+        // Limb cortical bone core (slightly raised ivory/marrow center)
+        { k: 0.28, recess: -0.0022 * scale, r: 0.72, g: 0.56, b: 0.48 },
+        // Deep striated muscle compartment
+        { k: 0.72, recess: 0.0048 * scale, r: 0.24, g: 0.016, b: 0.022 },
+        // Subcutaneous fat rim
+        { k: 0.91, recess: 0.0022 * scale, r: 0.46, g: 0.13, b: 0.07 },
+        // Dermal cut edge
+        { k: 1.0, recess: 0.0002 * scale, r: 0.38, g: 0.034, b: 0.04 },
+      ];
+
+  const centerRecess = recessedVisceralCavity ? 0.026 * scale : -0.0008 * scale;
+  const centerColor: readonly [number, number, number] = recessedVisceralCavity
+    ? [0.08, 0.004, 0.009]
+    : [0.36, 0.05, 0.055]; // marrow core on limb
+
+  const maxSpan = Math.max(0.03, frame.radiusU, frame.radiusV);
+  const worldPts: Vector3[] = [baseCenter.subtract(n.scale(centerRecess))];
+  const uvs: number[] = [0.5, 0.5];
+  const colors: number[] = [centerColor[0], centerColor[1], centerColor[2], 1];
+
+  for (let rIdx = 0; rIdx < rings.length; rIdx++) {
+    const ring = rings[rIdx];
     for (let i = 0; i < ringCount; i++) {
       const p = contour[i];
-      worldPts.push(center.add(frame.uAxis.scale(p.u * k)).add(frame.vAxis.scale(p.v * k)));
+      const uVal = p.u * ring.k;
+      const vVal = p.v * ring.k;
+      // Subtle organic recess variation around the perimeter so the wall reads as living tissue
+      const wobble = 1 + 0.08 * Math.sin(i * 1.7 + rIdx * 2.1);
+      const wp = baseCenter
+        .add(frame.uAxis.scale(uVal))
+        .add(frame.vAxis.scale(vVal))
+        .subtractInPlace(n.scale(ring.recess * wobble));
+      worldPts.push(wp);
+      uvs.push(0.5 + (uVal / (maxSpan * 2)), 0.5 + (vVal / (maxSpan * 2)));
+      colors.push(ring.r, ring.g, ring.b, 1);
     }
   }
 
   const positions: number[] = [];
-  const normals: number[] = [];
-  const colors: number[] = [];
-  let localNormal = n;
-  if (rigLocal) {
-    localNormal = Vector3.TransformNormal(n, rigLocal).normalize();
-  }
-
-  const coreAlpha = translucentCore ? 0.42 : 1;
-  const innerAlpha = translucentCore ? 0.78 : 1;
   for (let i = 0; i < worldPts.length; i++) {
     const wp = worldPts[i];
-    const lp = rigLocal ? Vector3.TransformCoordinates(wp, rigLocal) : wp.subtract(center);
+    const lp = rigLocal ? Vector3.TransformCoordinates(wp, rigLocal) : wp.subtract(baseCenter);
     positions.push(lp.x, lp.y, lp.z);
-    normals.push(localNormal.x, localNormal.y, localNormal.z);
-    if (i === 0) {
-      // Deep venous core
-      colors.push(0.16, 0.008, 0.016, coreAlpha);
-    } else if (i <= ringCount) {
-      // Muscle band
-      colors.push(0.26, 0.016, 0.026, innerAlpha);
-    } else {
-      // Slightly brighter oxygenated rim right under the skin edge
-      colors.push(0.36, 0.035, 0.04, 1);
-    }
   }
 
   const indices: number[] = [];
+  // Center fan -> Ring 0
   for (let i = 0; i < ringCount; i++) {
     const a = 1 + i;
     const b = 1 + ((i + 1) % ringCount);
     indices.push(0, a, b);
-    const oa = a + ringCount;
-    const ob = b + ringCount;
-    indices.push(a, oa, ob, a, ob, b);
   }
+  // Consecutive rings
+  for (let rIdx = 0; rIdx < rings.length - 1; rIdx++) {
+    const baseA = 1 + rIdx * ringCount;
+    const baseB = 1 + (rIdx + 1) * ringCount;
+    for (let i = 0; i < ringCount; i++) {
+      const next = (i + 1) % ringCount;
+      indices.push(baseA + i, baseB + i, baseB + next);
+      indices.push(baseA + i, baseB + next, baseA + next);
+    }
+  }
+
+  const normals: number[] = [];
+  VertexData.ComputeNormals(positions, indices, normals);
+  // Orient computed normals toward `facing` so wet clearcoat catches light cleanly on the exposed interior
+  const refNormal = rigLocal ? Vector3.TransformNormal(n, rigLocal).normalize() : n;
+  let dotSum = 0;
+  for (let i = 0; i < normals.length; i += 3) {
+    dotSum += normals[i] * refNormal.x + normals[i + 1] * refNormal.y + normals[i + 2] * refNormal.z;
+  }
+  if (dotSum < 0) {
+    for (let i = 0; i < normals.length; i++) normals[i] = -normals[i];
+  }
+
+  const mesh = new Mesh(name, scene);
+  const vd = new VertexData();
+  vd.positions = positions;
+  vd.normals = normals;
+  vd.uvs = uvs;
+  vd.colors = colors;
+  vd.indices = indices;
+  vd.applyToMesh(mesh, false);
+  mesh.hasVertexAlpha = false;
+  mesh.isPickable = false;
+  mesh.metadata = { isDismembermentVisual: true, isCutCap: true };
+  if (!rigLocal) {
+    mesh.position.copyFrom(baseCenter);
+  }
+  return mesh;
+}
+
+/**
+ * Builds ONE merged low-poly mesh of glossy dark-blood-coated major vessel cross-sections / stumps
+ * (e.g. abdominal aorta + vena cava near the spine on torso cuts, bilateral carotids on neck,
+ * femoral/brachial artery on limbs) parented to either the lower or upper cut plane.
+ */
+function buildVesselStumpClusterMesh(
+  name: string,
+  frame: CapFrame,
+  facing: Vector3,
+  arterialPoints: readonly ArterialSpurtPoint[],
+  zone: SeverableZoneId,
+  scene: Scene,
+  scale: number,
+  rigLocal: Matrix | null
+): Mesh | null {
+  if (arterialPoints.length === 0) return null;
+
+  const n = facing.clone().normalize();
+  const baseCenter = frame.centerWorld;
+  const sides = 10;
+  const positions: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+
+  const isTorso = zone === 'torso_waist';
+  const isNeck = zone === 'neck_head';
+  const count = Math.min(2, arterialPoints.length);
+
+  for (let vIdx = 0; vIdx < count; vIdx++) {
+    const sp = arterialPoints[vIdx];
+    const outerR = (isTorso ? (vIdx === 0 ? 0.0115 : 0.013) : isNeck ? 0.0068 : 0.0055) * scale;
+    const innerR = outerR * 0.56;
+    const baseDepth = -0.012 * scale; // anchored inside recessed cavity wall
+    const tipHeight = (isTorso ? 0.0042 : 0.003) * scale; // glossy beveled stump protruding at the cut plane
+
+    const isVein = isTorso && vIdx === 1;
+    const wallR = isVein ? 0.16 : 0.34;
+    const wallG = isVein ? 0.012 : 0.022;
+    const wallB = isVein ? 0.032 : 0.028;
+
+    const anchorWorld = sp.worldPosition;
+    const ringOffsets = [
+      { r: outerR * 1.15, h: baseDepth, col: [0.12, 0.006, 0.012] as const },
+      { r: outerR, h: tipHeight, col: [wallR, wallG, wallB] as const },
+      { r: innerR, h: tipHeight * 0.72, col: [0.06, 0.002, 0.006] as const },
+      { r: innerR * 0.75, h: baseDepth * 0.6, col: [0.02, 0.001, 0.003] as const },
+    ];
+
+    const vBase = positions.length / 3;
+    for (let rIdx = 0; rIdx < ringOffsets.length; rIdx++) {
+      const ro = ringOffsets[rIdx];
+      for (let s = 0; s < sides; s++) {
+        const ang = (s / sides) * Math.PI * 2;
+        const ca = Math.cos(ang) * ro.r;
+        const sa = Math.sin(ang) * ro.r;
+        const wp = anchorWorld
+          .add(frame.uAxis.scale(ca))
+          .add(frame.vAxis.scale(sa))
+          .addInPlace(n.scale(ro.h));
+        const lp = rigLocal ? Vector3.TransformCoordinates(wp, rigLocal) : wp.subtract(baseCenter);
+        positions.push(lp.x, lp.y, lp.z);
+        colors.push(ro.col[0], ro.col[1], ro.col[2], 1);
+      }
+    }
+
+    for (let rIdx = 0; rIdx < ringOffsets.length - 1; rIdx++) {
+      const a0 = vBase + rIdx * sides;
+      const b0 = vBase + (rIdx + 1) * sides;
+      for (let s = 0; s < sides; s++) {
+        const sn = (s + 1) % sides;
+        indices.push(a0 + s, b0 + s, b0 + sn);
+        indices.push(a0 + s, b0 + sn, a0 + sn);
+      }
+    }
+  }
+
+  if (positions.length === 0) return null;
+  const normals: number[] = [];
+  VertexData.ComputeNormals(positions, indices, normals);
 
   const mesh = new Mesh(name, scene);
   const vd = new VertexData();
@@ -2803,12 +3024,11 @@ function buildCutCapMesh(
   vd.colors = colors;
   vd.indices = indices;
   vd.applyToMesh(mesh, false);
-  mesh.hasVertexAlpha = translucentCore;
+  mesh.hasVertexAlpha = false;
   mesh.isPickable = false;
-  mesh.metadata = { isDismembermentVisual: true, isCutCap: true };
+  mesh.metadata = { isDismembermentVisual: true, isCutCap: true, isVesselStump: true };
   if (!rigLocal) {
-    // Caller parents/positions this mesh; vertices are relative to the lifted cap center
-    mesh.position.copyFrom(center);
+    mesh.position.copyFrom(baseCenter);
   }
   return mesh;
 }
@@ -3252,11 +3472,14 @@ export class DismembermentController {
       this.organRevealActive = true;
     }
 
-    // Wet deep-crimson cross-section caps on BOTH the standing stump and the falling piece
-    // (translucent core on torso/neck so the clipped real organs stay readable through a dark blood film)
-    const translucentCore = clippedOrgans;
+    // Compute exact world-space arterial spurt points on the primary standing stump cross-section first
+    // so glossy blood-coated major vessel stumps sit at the exact anatomical aorta/IVC/carotid/limb loci.
+    const arterialSpurtPoints = this.computeArterialSpurtPoints(zone, subRegion, capFrame);
+
+    // 3D bloody anatomical cross-section: recessed bump-mapped dark-crimson muscular/fat cavity wall
+    // (exposing clipPlane-sliced 3D organs right at the cut plane) + glossy vessel stumps on BOTH halves
+    const recessedVisceralCavity = clippedOrgans;
     const capMats = this.ensureCapMaterials();
-    const capMat = translucentCore ? capMats.translucent : capMats.opaque;
     const standingCaps: Mesh[] = [];
     const severedCaps: Mesh[] = [];
     const useRig = Boolean(rigWorldInv && this.subjectRig && !this.subjectRig.isDisposed());
@@ -3268,10 +3491,10 @@ export class DismembermentController {
         severedNormal,
         this.scene,
         scale,
-        translucentCore,
+        recessedVisceralCavity,
         useRig ? rigWorldInv! : null
       );
-      sCap.material = capMat;
+      sCap.material = capMats.cavityWall;
       sCap.parent = useRig ? this.subjectRig : this.dismembermentRoot;
       standingCaps.push(sCap);
 
@@ -3281,21 +3504,53 @@ export class DismembermentController {
         severedNormal.scale(-1),
         this.scene,
         scale,
-        translucentCore,
+        recessedVisceralCavity,
         null
       );
-      uCap.material = capMat;
+      uCap.material = capMats.cavityWall;
       uCap.parent = severedRoot;
       // severedRoot sits at comWorld with identity rotation at the sever moment
       uCap.position.subtractInPlace(comWorld);
       severedCaps.push(uCap);
       if (ci > 0) newSeveredMeshes.push(uCap);
     }
+
+    // Glossy dark-blood-coated major vessel stumps parented to BOTH lower and upper cut planes (+1 draw call / half)
+    const stumpVesselMesh = buildVesselStumpClusterMesh(
+      `${severTag}_stump_vessels`,
+      capFrame,
+      severedNormal,
+      arterialSpurtPoints,
+      zone,
+      this.scene,
+      scale,
+      useRig ? rigWorldInv! : null
+    );
+    if (stumpVesselMesh) {
+      stumpVesselMesh.material = capMats.vesselStump;
+      stumpVesselMesh.parent = useRig ? this.subjectRig : this.dismembermentRoot;
+      standingCaps.push(stumpVesselMesh);
+    }
+
+    const severedVesselMesh = buildVesselStumpClusterMesh(
+      `${severTag}_severed_vessels`,
+      capFrame,
+      severedNormal.scale(-1),
+      arterialSpurtPoints,
+      zone,
+      this.scene,
+      scale,
+      null
+    );
+    if (severedVesselMesh) {
+      severedVesselMesh.material = capMats.vesselStump;
+      severedVesselMesh.parent = severedRoot;
+      severedVesselMesh.position.subtractInPlace(comWorld);
+      newSeveredMeshes.push(severedVesselMesh);
+    }
+
     const standingCapMesh: Mesh | null = standingCaps[0] ?? null;
     const severedCapMesh: Mesh | null = severedCaps[0] ?? null;
-
-    // Compute exact world-space arterial spurt points on the primary standing stump cross-section
-    const arterialSpurtPoints = this.computeArterialSpurtPoints(zone, subRegion, capFrame);
 
     // Register severed zone and active stump record
     this.severedZones.add(zone);
@@ -3421,6 +3676,7 @@ export class DismembermentController {
       organRevealBefore,
       appliedOrganReveal: ranOrganSevering,
       elapsedSec: 0,
+      deterministicControlled: false,
       replayState: null,
     });
 
@@ -3436,12 +3692,18 @@ export class DismembermentController {
       severedPartCenterOfMass: comWorld.clone(),
       stumpCapMesh: standingCapMesh,
       severedCapMesh,
+      stumpVesselMesh,
+      severedVesselMesh,
       cutPlanePoint: capFrame.centerWorld.clone(),
       cutPlaneNormal: severedNormal.clone(),
       clippedOrgans,
       hiddenOrganMeshes,
       severedOrganIds,
       affectedMeshCount: pendingSplits.length,
+      hullPoints: hullPoints.map((p) => p.clone()),
+      flatRestHeight,
+      floorY: this.floorY,
+      worldScale: this.worldScale,
     };
   }
 
@@ -3689,17 +3951,75 @@ export class DismembermentController {
   }
 
   /**
+   * Binds a precomputed deterministic Phase 4 pose LUT (from `SlicePlan`) to a sever record so
+   * forward play, ultra slow-mo, pause, and backward scrubbing have ZERO physics drift.
+   * Immediately initializes the record into intact pre-cut state (`t = 0`).
+   */
+  bindDeterministicSlicePlan(
+    severId: number,
+    poses: readonly { readonly u: number; readonly pos: Vector3; readonly rot: Quaternion }[],
+    tExit: number
+  ): boolean {
+    const rec = this.severReplayRecords.get(severId);
+    if (!rec || this.disposed || poses.length === 0) return false;
+    rec.deterministicControlled = true;
+    rec.elapsedSec = 1;
+
+    const mainPart = rec.parts[0];
+    if (mainPart) {
+      mainPart.poseTrack.length = 0;
+      for (let i = 0; i < poses.length; i++) {
+        mainPart.poseTrack.push({
+          time: poses[i].u,
+          pos: poses[i].pos.clone(),
+          rot: poses[i].rot.clone(),
+        });
+      }
+      mainPart.velocity.set(0, 0, 0);
+      mainPart.angularVelocity.set(0, 0, 0);
+      mainPart.settled = true;
+    }
+
+    if (mainPart && rec.parts.length > 1) {
+      const basePos0 = poses[0].pos;
+      const floorY = this.floorY + 0.004 * this.worldScale;
+      for (let pi = 1; pi < rec.parts.length; pi++) {
+        const extra = rec.parts[pi];
+        const origPos = extra.poseTrack[0]?.pos ?? extra.root.position.clone();
+        const origRot = extra.poseTrack[0]?.rot ?? Quaternion.Identity();
+        extra.poseTrack.length = 0;
+        for (let i = 0; i < poses.length; i++) {
+          const delta = poses[i].pos.subtract(basePos0);
+          const nextPos = origPos.add(delta);
+          const minY = floorY + extra.flatRestHeight;
+          if (nextPos.y < minY) nextPos.y = minY;
+          extra.poseTrack.push({
+            time: poses[i].u,
+            pos: nextPos,
+            rot: poses[i].rot.multiply(origRot),
+          });
+        }
+        extra.velocity.set(0, 0, 0);
+        extra.angularVelocity.set(0, 0, 0);
+        extra.settled = true;
+      }
+    }
+
+    this.applySeverReplayProgress(severId, 0, tExit);
+    return true;
+  }
+
+  /**
    * Deterministic rewind of one sever event as a pure function of normalized replay progress.
    * - `t01 < cutThreshold`: intact pre-cut body (new split meshes/caps disabled, originals/retired splits and
    *   organ state restored), falling piece parked exactly on the cut seam.
-   * - `t01 >= cutThreshold`: post-cut state; the falling piece follows its recorded physics trajectory, with
-   *   `(t01 - cutThreshold) / (1 - cutThreshold)` mapped linearly onto the recorded time (Lerp / Slerp between samples).
-   * Any still-falling piece is first fast-forwarded to rest so the trajectory is complete. Returns false if unknown.
+   * - `t01 >= cutThreshold`: post-cut state; the falling piece follows its precomputed / recorded trajectory, with
+   *   `(t01 - cutThreshold) / (1 - cutThreshold)` mapped linearly onto the track (Lerp / Slerp between samples).
    */
   applySeverReplayProgress(severId: number, t01: number, cutThreshold: number): boolean {
     const rec = this.severReplayRecords.get(severId);
     if (!rec || this.disposed) return false;
-    if (rec.replayState === null) {
+    if (rec.replayState === null && !rec.deterministicControlled) {
       this.fastForwardUntilSettled(rec);
     }
     const t = Math.max(0, Math.min(1, Number.isFinite(t01) ? t01 : 1));
@@ -3714,6 +4034,18 @@ export class DismembermentController {
       if (part.root.isDisposed()) continue;
       this.samplePartPose(part, sampleTime);
       this.syncUpperOrganClipPlane(part);
+      if (
+        rec.deterministicControlled &&
+        !intact &&
+        !part.hasHitFloor &&
+        u >= 0.86 &&
+        this.onSeveredPartHitFloor
+      ) {
+        part.hasHitFloor = true;
+        part.hasBodyImpactBlood = true;
+        this.tmpContactWorld.set(part.root.position.x, this.floorY, part.root.position.z);
+        this.onSeveredPartHitFloor(this.tmpContactWorld.clone(), part.zone);
+      }
     }
     return true;
   }
@@ -3723,7 +4055,9 @@ export class DismembermentController {
     const rec = this.severReplayRecords.get(severId);
     if (!rec || this.disposed || rec.replayState === null) return;
     this.applySeverReplayProgress(severId, 1, 0);
-    rec.replayState = null;
+    if (!rec.deterministicControlled) {
+      rec.replayState = null;
+    }
   }
 
   private fastForwardUntilSettled(rec: SeverReplayRecord): void {
@@ -3816,10 +4150,7 @@ export class DismembermentController {
 
   private ensureCapMaterials(): CutCapMaterials {
     if (!this.capMaterials) {
-      this.capMaterials = {
-        opaque: createCutCapMaterial('dismember_cut_cap_opaque', this.scene, false),
-        translucent: createCutCapMaterial('dismember_cut_cap_translucent', this.scene, true),
-      };
+      this.capMaterials = createCutCapMaterials(this.scene);
     }
     return this.capMaterials;
   }
@@ -4013,8 +4344,9 @@ export class DismembermentController {
     this.boundOrgansRig = null;
     this.onSeveredPartHitFloor = null;
     if (this.capMaterials) {
-      this.capMaterials.opaque.dispose(false, false);
-      this.capMaterials.translucent.dispose(false, false);
+      this.capMaterials.cavityWall.dispose(false, false);
+      this.capMaterials.vesselStump.dispose(false, false);
+      this.capMaterials.bumpTexture.dispose();
       this.capMaterials = null;
     }
     if (!this.dismembermentRoot.isDisposed()) {

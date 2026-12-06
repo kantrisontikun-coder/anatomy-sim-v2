@@ -41,10 +41,17 @@ import type { WeaponSpec } from './types';
 import { applyWetSurfaceOptics } from './bloodMaterialFactory';
 import { BLOOD_HEX, BLOOD_PRESETS, bloodRgb } from './scene/bloodPalette';
 import { isValidBodyHitMesh, measureDecalFootprintRadius, normalizeDecalScaleFactor } from './scene/decalWorldSize';
+import { isFleshHit } from './scene/meshClassifier';
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Public types
 // ---------------------------------------------------------------------------------------------------------------------
+
+export interface SkinSurfaceTarget {
+  readonly mesh: AbstractMesh;
+  readonly point: Vector3;
+  readonly normal: Vector3;
+}
 
 export type ExitWoundMorphology =
   | 'slit_y_tear'
@@ -76,9 +83,13 @@ export interface FirearmWoundSpawnParams {
   readonly entryPoint: Vector3;
   readonly entryNormal: Vector3;
   readonly entryDirection: Vector3;
+  /** Optional underlying skin mesh/hit resolved via pass-through raycast behind clothing layers */
+  readonly entrySkinOverride?: SkinSurfaceTarget | null;
   /** World-space exit point / outward normal (through-and-through only) */
   readonly exitPoint: Vector3 | null;
   readonly exitNormal: Vector3 | null;
+  /** Optional underlying exit skin target resolved via pass-through raycast behind clothing layers */
+  readonly exitSkinOverride?: SkinSurfaceTarget | null;
   /** Travel direction at exit / end of track */
   readonly exitDirection: Vector3;
   /** World-space rest point of a retained bullet (non-perforating only) */
@@ -1099,22 +1110,52 @@ export class FirearmWoundVisuals {
   // -------------------------------------------------------------------------------------------------------------------
 
   /**
-   * Resolves the character skin mesh under `point` (probing inward from outside along -normal). Picks the valid
-   * body surface whose hit lies ON the wound point (not a layer floating above / below it), so decals never land
-   * on a loose layer near hair or accessories; rejects the probe when no surface is within 1.5 cm of the point (the decal box could not reach it anyway).
+   * Resolves the underlying character skin surface at `point`.
+   * 1. Tight probe (±1.5 cm along -outwardNormal) requiring `isFleshHit` (passes through mixed-atlas cloth texels).
+   * 2. Pass-through fallback along `travelDir` (up to 7 cm) so shots penetrating waist/layered clothing always
+   *    project the crisp skin bullet wound onto the body mesh beneath (`Object_557` / `Object_559`).
    */
-  private resolveSkinMesh(point: Vector3, outwardNormal: Vector3): AbstractMesh | null {
+  private resolveSkinSurface(
+    point: Vector3,
+    outwardNormal: Vector3,
+    travelDir?: Vector3,
+    isExit = false
+  ): SkinSurfaceTarget | null {
     const PROBE_LIFT = 0.03;
     const origin = point.add(outwardNormal.scale(PROBE_LIFT));
     const ray = new Ray(origin, outwardNormal.scale(-1), 0.09);
-    let best: AbstractMesh | null = null;
+    let best: SkinSurfaceTarget | null = null;
     let bestErr = 0.015;
     for (const hit of this.scene.multiPickWithRay(ray, this.skinPredicate) ?? []) {
-      if (!hit.hit || !hit.pickedMesh || !Number.isFinite(hit.distance)) continue;
+      if (!hit.hit || !hit.pickedMesh || !hit.pickedPoint || !Number.isFinite(hit.distance)) continue;
+      if (!isFleshHit(hit)) continue;
       const err = Math.abs(hit.distance - PROBE_LIFT);
       if (err <= bestErr) {
         bestErr = err;
-        best = hit.pickedMesh;
+        const n = hit.getNormal(true)?.clone() ?? outwardNormal.clone();
+        if (n.lengthSquared() < 1e-8) n.copyFrom(outwardNormal);
+        else n.normalize();
+        best = { mesh: hit.pickedMesh, point: hit.pickedPoint.clone(), normal: n };
+      }
+    }
+    if (best) return best;
+
+    if (travelDir && travelDir.lengthSquared() > 1e-8) {
+      const dir = travelDir.clone().normalize();
+      const probeDir = isExit ? dir.scale(-1) : dir;
+      const start = point.subtract(probeDir.scale(0.015));
+      const passRay = new Ray(start, probeDir, 0.085);
+      let nearestDist = Infinity;
+      for (const hit of this.scene.multiPickWithRay(passRay, this.skinPredicate) ?? []) {
+        if (!hit.hit || !hit.pickedMesh || !hit.pickedPoint || !Number.isFinite(hit.distance)) continue;
+        if (!isFleshHit(hit)) continue;
+        if (hit.distance < nearestDist) {
+          nearestDist = hit.distance;
+          const n = hit.getNormal(true)?.clone() ?? outwardNormal.clone();
+          if (n.lengthSquared() < 1e-8) n.copyFrom(outwardNormal);
+          else n.normalize();
+          best = { mesh: hit.pickedMesh, point: hit.pickedPoint.clone(), normal: n };
+        }
       }
     }
     return best;
@@ -1340,48 +1381,47 @@ export class FirearmWoundVisuals {
     const inv = new Matrix();
     parent.getWorldMatrix().invertToRef(inv);
 
+    const entrySkinTarget =
+      p.entrySkinOverride ?? this.resolveSkinSurface(p.entryPoint, p.entryNormal, p.entryDirection, false);
+
     // --- Entry fouling (ENTRY ONLY; exit wounds are always clean) ---
     let entryFouling: Mesh | null = null;
     let foulingIntensity = 0;
-    if (p.isPrimaryPellet && p.distanceMeters < FOULING_MAX_DISTANCE_M) {
-      const entryMesh = this.resolveSkinMesh(p.entryPoint, p.entryNormal);
-      if (entryMesh) {
-        const d = Math.max(0.0, p.distanceMeters);
-        const near = d < FOULING_NEAR_DISTANCE_M;
-        const size = near ? lerp(0.05, 0.075, d / FOULING_NEAR_DISTANCE_M) : lerp(0.078, 0.095, (d - FOULING_NEAR_DISTANCE_M) / (FOULING_MAX_DISTANCE_M - FOULING_NEAR_DISTANCE_M));
-        foulingIntensity = d <= 0.2 ? 1 : near ? lerp(1, 0.6, (d - 0.2) / 0.3) : lerp(0.5, 0.12, (d - FOULING_NEAR_DISTANCE_M) / (FOULING_MAX_DISTANCE_M - FOULING_NEAR_DISTANCE_M));
-        const variant = Math.floor(Math.random() * 2);
-        entryFouling = this.projectDecal(
-          `fw_entry_fouling_${p.shotId}_${p.pelletIndex}`,
-          entryMesh,
-          p.entryPoint,
-          p.entryNormal,
-          p.entryDirection,
-          false,
-          size,
-          size,
-          (Math.random() - 0.5) * Math.PI,
-          Math.random() < 0.5,
-          this.foulingMaterials[(near ? 0 : 1) * 2 + variant],
-          LAYER_FOULING.alphaIndex
-        );
-      }
+    if (p.isPrimaryPellet && p.distanceMeters < FOULING_MAX_DISTANCE_M && entrySkinTarget) {
+      const d = Math.max(0.0, p.distanceMeters);
+      const near = d < FOULING_NEAR_DISTANCE_M;
+      const size = near ? lerp(0.05, 0.075, d / FOULING_NEAR_DISTANCE_M) : lerp(0.078, 0.095, (d - FOULING_NEAR_DISTANCE_M) / (FOULING_MAX_DISTANCE_M - FOULING_NEAR_DISTANCE_M));
+      foulingIntensity = d <= 0.2 ? 1 : near ? lerp(1, 0.6, (d - 0.2) / 0.3) : lerp(0.5, 0.12, (d - FOULING_NEAR_DISTANCE_M) / (FOULING_MAX_DISTANCE_M - FOULING_NEAR_DISTANCE_M));
+      const variant = Math.floor(Math.random() * 2);
+      entryFouling = this.projectDecal(
+        `fw_entry_fouling_${p.shotId}_${p.pelletIndex}`,
+        entrySkinTarget.mesh,
+        entrySkinTarget.point,
+        entrySkinTarget.normal,
+        p.entryDirection,
+        false,
+        size,
+        size,
+        (Math.random() - 0.5) * Math.PI,
+        Math.random() < 0.5,
+        this.foulingMaterials[(near ? 0 : 1) * 2 + variant],
+        LAYER_FOULING.alphaIndex
+      );
     }
 
     // --- Entry opening (Layer 3) + energy-scaled contusion halo (Layer 1), conformal skin decals ---
-    // (garment-shell entries: the skin under the dress gets the wound; the fabric tear is the cloth soak's core)
+    // (pass-through ensures shots penetrating waist/layered clothing always mark the underlying body skin)
     let entryDecal: Mesh | null = null;
     let entryHalo: Mesh | null = null;
     const energy = clamp(p.impactEnergy01, 0, 1);
     const entryHaloIntensity = clamp(0.45 + 0.4 * energy + (p.hitBone ? 0.1 : 0), 0, 0.95);
-    const entrySkin = this.resolveSkinMesh(p.entryPoint, p.entryNormal);
-    if (entrySkin) {
+    if (entrySkinTarget) {
       const ext = clamp(p.entryDiameter, 0.009, 0.036);
       entryDecal = this.projectDecal(
         `fw_entry_${p.shotId}_${p.pelletIndex}`,
-        entrySkin,
-        p.entryPoint,
-        p.entryNormal,
+        entrySkinTarget.mesh,
+        entrySkinTarget.point,
+        entrySkinTarget.normal,
         p.entryDirection,
         false,
         ext,
@@ -1394,9 +1434,9 @@ export class FirearmWoundVisuals {
       const haloExt = clamp(ext * (2.0 + 1.6 * energy), 0.024, 0.07);
       entryHalo = this.projectDecal(
         `fw_entry_halo_${p.shotId}_${p.pelletIndex}`,
-        entrySkin,
-        p.entryPoint,
-        p.entryNormal,
+        entrySkinTarget.mesh,
+        entrySkinTarget.point,
+        entrySkinTarget.normal,
         p.entryDirection,
         false,
         haloExt,
@@ -1423,8 +1463,9 @@ export class FirearmWoundVisuals {
           distanceMeters: p.distanceMeters,
           hitBone: p.hitBone,
         });
-        const exitMesh = this.resolveSkinMesh(p.exitPoint, p.exitNormal);
-        if (exitMesh) {
+        const exitSkinTarget =
+          p.exitSkinOverride ?? this.resolveSkinSurface(p.exitPoint, p.exitNormal, p.exitDirection, true);
+        if (exitSkinTarget) {
           const morphIdx = MORPHOLOGIES.indexOf(morphology);
           const variant = Math.floor(Math.random() * VARIANTS_PER_MORPHOLOGY);
           const massKg = p.weapon.projectileMassGrams / 1000;
@@ -1435,9 +1476,9 @@ export class FirearmWoundVisuals {
           const extent = MORPH_EXTENT_M[morphology] * jitter * (0.96 + 0.08 * eRatio) * pelletScale;
           exitDecal = this.projectDecal(
             `fw_exit_${morphology}_${p.shotId}_${p.pelletIndex}`,
-            exitMesh,
-            p.exitPoint,
-            p.exitNormal,
+            exitSkinTarget.mesh,
+            exitSkinTarget.point,
+            exitSkinTarget.normal,
             p.exitDirection,
             true,
             extent,
@@ -1451,9 +1492,9 @@ export class FirearmWoundVisuals {
             const haloExt = clamp(extent * 1.7, 0.03, MAX_DECAL_EXTENT);
             exitHalo = this.projectDecal(
               `fw_exit_halo_${p.shotId}_${p.pelletIndex}`,
-              exitMesh,
-              p.exitPoint,
-              p.exitNormal,
+              exitSkinTarget.mesh,
+              exitSkinTarget.point,
+              exitSkinTarget.normal,
               p.exitDirection,
               true,
               haloExt,

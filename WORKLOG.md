@@ -1,6 +1,24 @@
 # Agent Worklog
 > Newest entries at the top. Each entry mirrors its corresponding Pull Request.
 
+## 2026-12-06 | fix: cloth-vs-skin bullet wounds, deterministic biomechanical SlicePlan, 3D anatomical cross-section
+- Cloth-vs-skin wounds (`meshClassifier.ts`, `characterLoader.ts`, `ballisticsEngine.ts`, `firearmExitWoundVisuals.ts`):
+  added 256² alpha-texel caching for clothing/mixed meshes (`prepareClothingAlphaTexels`, `isOpaqueGarmentHit`), pass-through
+  skin resolution (`skinEntryHits` + `resolveSkinSurface`) so lower-abdomen shots always project crisp skin wounds onto
+  underlying body meshes (`Object_557`/`Object_559`), skipped sheer/transparent pixels (`alpha < 0.5`), and tightened opaque
+  waist-cloth overlays over bare skin to `3.4–5.2 cm` localized stains.
+- Biomechanical `SlicePlan` (`slicePlan.ts`, `slashController.ts`, `meleeReplayTypes.ts`, `BallisticsSceneManager.ts`):
+  precomputed immutable `SlicePlan` (expanded-AABB outside wind-up, 96-sample tissue resistance LUT with ~52% cortical bone
+  slowdown + micro-vibration at `t_spine`, strict `t_aorta` jet, `v_slide = g - dot(g,n)*n`, 64-sample Phase 4 pose LUT)
+  evaluated via pure `applySliceAt(t, slicePlan)` for both live playback and forward/backward scrubbing (`0.00–0.22` outside
+  wind-up, `0.22–0.38` draw-cut + progressive crimson slit + cast-off, `0.38–0.74` cleave with intact torso until `t_exit = 0.74`,
+  `0.74–1.00` inertial lag + lubricated slide + deterministic floor rest). Exported read-only `SliceFrameState` hook for PR 2.
+- 3D bloody cross-section (`dismembermentEngine.ts`, `bloodSystem.ts`): replaced flat cut disc with procedural bump-mapped
+  recessed dark-crimson muscular/fat cavity wall exposing `clipPlane`-sliced 3D organs cleanly at the cut plane, added glossy
+  major vessel stumps (aorta/IVC, carotids, limb arteries) on BOTH halves (+1 draw call/half), and added `recordSliceAortaJet`
+  + `syncSliceBleedAt` gating directional `t_aorta` jets and dual-side post-exit bleeders.
+- Verified: `npx tsc --noEmit` and `npm run build` pass with zero errors. Not browser-verified.
+
 ## 2026-12-06 | fix: pre-FPS stabilization — bullet decals, slice cap & bleed, deterministic sever rewind
 - Decals: new `src/scene/decalWorldSize.ts`; bullet entry/skin raycasts use `isValidBodyHitMesh` (no hair/accessory/
   hidden/decal meshes), skin mesh resolved at the wound point, skin + cloth-soak decals normalized to world footprint.

@@ -921,8 +921,8 @@ export class BallisticsSceneManager {
             direction: this.scratchSlashDir,
             intensity: ev.willSever ? baseIntensity * 0.55 : baseIntensity,
             startT: ev.slashStartT,
-            // Clamp pre-severance contact window (0.25 -> 0.44) strictly before cleave at t = 0.475
-            durationT: ev.willSever ? 0.19 : 0.5,
+            // Clamp pre-severance contact window (0.22 -> 0.70) strictly before rear exit at t_exit = 0.74
+            durationT: ev.willSever ? 0.48 : 0.5,
             hitPoint: midPt,
           });
         },
