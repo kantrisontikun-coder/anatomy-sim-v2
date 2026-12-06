@@ -171,6 +171,10 @@ interface ResampledArc { readonly points: Vector3[]; readonly normals: Vector3[]
 interface SlashTextureCache { readonly bloodDropletTex: DynamicTexture; }
 
 const PHYSICS_STEP_COUNT = 22;
+/** Live cut progress at which the blade cleaves through and the 3D sever executes. */
+const SEVER_CUT_PROGRESS = 0.45;
+/** Same moment on the replay timeline (cut phase spans t = 0.25..0.75): the rewind `cutThreshold`. */
+const SEVER_REPLAY_CUT_T = 0.25 + 0.5 * SEVER_CUT_PROGRESS;
 const MIN_HIT_SPACING_WORLD = 0.005; // 0.5 cm
 const MAX_CONTIGUOUS_GAP_WORLD = 0.045; // 4.5 cm air-gap split threshold
 const TAP_DRAG_THRESHOLD_PX = 8;
@@ -952,6 +956,8 @@ export class SlashController {
           bm.mesh.isVisible = this.xrayEnabled;
         }
       }
+    } else if (snap.severId !== null) {
+      this.dismembermentController?.endSeverReplay(snap.severId);
     }
     this.bloodSystem?.restoreWoundReplayVisuals(snap.woundId);
   }
@@ -1314,6 +1320,12 @@ export class SlashController {
     }
 
     this.bloodSystem?.syncSlashReplayProgress(snap.woundId, progress01);
+
+    // Deterministic sever rewind: intact body before the cut threshold, recorded fall trajectory after it
+    if (snap.severed && snap.severId !== null) {
+      this.dismembermentController?.applySeverReplayProgress(snap.severId, progress01, SEVER_REPLAY_CUT_T);
+      this.bloodSystem?.setWoundParticlesReplayMuted(snap.woundId, progress01 < SEVER_REPLAY_CUT_T);
+    }
   }
 
   /** Full reset invoked ONLY by explicit Reset button or character swap */
@@ -2580,6 +2592,15 @@ export class SlashController {
           slashResult: result,
           zOffsetSlot,
         });
+        // Detached piece keeps bleeding from its own cut face (emitter rides on the falling cut cap)
+        if (severRes.severedCapMesh) {
+          this.bloodSystem?.recordSeveredPartBleed({
+            woundId: committed.woundId,
+            emitterMesh: severRes.severedCapMesh,
+            localDirection: severRes.cutPlaneNormal.scale(-1),
+            isCore: severRes.zone === 'torso_waist' || severRes.zone === 'neck_head',
+          });
+        }
       } else if (!slashImpactAudioPlayed) {
         // Fallback: if geometry did not split, run normal impact audio cleanly
         slashImpactAudioPlayed = true;
@@ -2631,6 +2652,7 @@ export class SlashController {
         latestSlashCutMeshes: latestCutMeshes,
         latestBloodMeshes: [],
         severed: Boolean(executedSeverResult),
+        severId: executedSeverResult ? executedSeverResult.severId : null,
         phases: SLASH_REPLAY_PHASES,
       };
       if (this.traumaRegistry && this.organsRig) {
@@ -2804,7 +2826,7 @@ export class SlashController {
         cutProgress = Math.min(1, phaseTime / cutDur);
 
         // Trigger biomechanical 3D dismemberment right as the blade cleaves across the center of the limb/torso
-        if (severPlan && !severTriggered && cutProgress >= 0.45) {
+        if (severPlan && !severTriggered && cutProgress >= SEVER_CUT_PROGRESS) {
           triggerSeverIfPlanned();
           if (executedSeverResult) {
             hitStopRem = 0.045;

@@ -202,14 +202,19 @@ interface ManagedParticleEntry {
   readonly ps: ParticleSystem;
   readonly capacity: number;
   readonly woundId: string;
-  readonly role: 'stab_drip' | 'stab_arterial' | 'slash_drip' | 'slash_arterial' | 'transient';
+  readonly role: 'stab_drip' | 'stab_arterial' | 'slash_drip' | 'slash_arterial' | 'severed_upper' | 'transient';
   readonly isExit: boolean;
   isEmbedded: boolean;
   withdrawalSurgeRemainingSec: number;
   baseEmitRate: number;
   isArterial: boolean;
   replayMuted: boolean;
+  /** Seconds since emission (re)started; drives the decaying `severed_upper` bleed */
+  ageSec: number;
 }
+
+/** Detached upper-half bleed: decays from full rate to zero over this many seconds */
+const SEVERED_UPPER_BLEED_DURATION_SEC = 9;
 
 interface ExpandingFloorPool {
   readonly mesh: Mesh;
@@ -638,7 +643,67 @@ export class BloodSimulationSystem {
       baseEmitRate: opts?.baseEmitRate ?? ps.emitRate,
       isArterial: opts?.isArterial ?? false,
       replayMuted: false,
+      ageSec: 0,
     });
+  }
+
+  /**
+   * Active bleed from the detached (falling) piece's cut face. `emitterMesh` is the severed cut cap (parented to the
+   * falling rigid body), so the emitter rides along with it; `localDirection` is the cap's outward normal in its
+   * local space. Counted against the shared bleeding-particle pool and decays to zero over ~9 s.
+   */
+  recordSeveredPartBleed(input: {
+    readonly woundId: string;
+    readonly emitterMesh: AbstractMesh;
+    readonly localDirection: Vector3;
+    readonly isCore: boolean;
+  }): void {
+    const cap = this.graphicsMode === 'smooth' ? 60 : 100;
+    const dir = input.localDirection.clone().normalize();
+    const ps = new ParticleSystem(`severed_upper_bleed_${input.woundId}`, cap, this.scene);
+    ps.particleTexture = this.dropletTex;
+    ps.emitter = input.emitterMesh;
+    const box = input.isCore ? 0.05 : 0.02;
+    ps.minEmitBox = new Vector3(-box, -box, -box);
+    ps.maxEmitBox = new Vector3(box, box, box);
+    ps.minSize = 0.005;
+    ps.maxSize = 0.013;
+    ps.minLifeTime = 0.4;
+    ps.maxLifeTime = 0.95;
+    const baseRate = (this.graphicsMode === 'smooth' ? 70 : 110) * (input.isCore ? 1 : 0.6);
+    ps.emitRate = baseRate;
+    ps.direction1 = dir.scale(0.35).add(new Vector3(-0.12, -0.05, -0.12));
+    ps.direction2 = dir.scale(0.9).add(new Vector3(0.12, 0.08, 0.12));
+    ps.minEmitPower = 0.25;
+    ps.maxEmitPower = 0.85;
+    ps.gravity = new Vector3(0, -4.1, 0);
+    ps.color1 = PARTICLE_CRIMSON_1.clone();
+    ps.color2 = PARTICLE_CRIMSON_2.clone();
+    ps.colorDead = PARTICLE_CRIMSON_DEAD.clone();
+    ps.blendMode = ParticleSystem.BLENDMODE_STANDARD;
+    ps.start();
+    this.registerBleedingParticleSystem(ps, cap, input.woundId, 'severed_upper', {
+      baseEmitRate: baseRate,
+      isArterial: false,
+    });
+  }
+
+  /**
+   * Replay gate for a severed slash: mutes every particle system of `woundId` (stump jets + detached-piece bleed)
+   * before the cut threshold, and restarts the detached-piece decay when the timeline crosses it again.
+   */
+  setWoundParticlesReplayMuted(woundId: string, muted: boolean): void {
+    for (let i = 0; i < this.activeParticleSystems.length; i++) {
+      const psEntry = this.activeParticleSystems[i];
+      if (psEntry.woundId !== woundId) continue;
+      if (muted) {
+        psEntry.replayMuted = true;
+        psEntry.ps.emitRate = 0;
+        if (psEntry.role === 'severed_upper') psEntry.ageSec = 0;
+      } else {
+        psEntry.replayMuted = false;
+      }
+    }
   }
 
   /** Unregisters and safely disposes a specific ParticleSystem (e.g. transient cast-off after cut) */
@@ -2562,6 +2627,14 @@ export class BloodSimulationSystem {
     for (const psEntry of this.activeParticleSystems) {
       if (psEntry.replayMuted) {
         psEntry.ps.emitRate = 0;
+        continue;
+      }
+      if (psEntry.role === 'severed_upper') {
+        psEntry.ageSec += dt;
+        const remain = Math.max(0, 1 - psEntry.ageSec / SEVERED_UPPER_BLEED_DURATION_SEC);
+        // Residual ooze with a faint pulse while the heart still beats, fading smoothly to zero
+        const pulse = currentVitals.hrBpm > 10 ? 0.7 + 0.3 * systolicPulse : 0.85;
+        psEntry.ps.emitRate = Math.round(psEntry.baseEmitRate * Math.pow(remain, 1.4) * pulse);
         continue;
       }
       if (psEntry.role === 'stab_drip' || psEntry.role === 'stab_arterial') {

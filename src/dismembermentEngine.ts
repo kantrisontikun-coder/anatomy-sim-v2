@@ -1,9 +1,11 @@
 import {
   AbstractMesh,
+  Color3,
   Material,
   Matrix,
   Mesh,
   Node,
+  PBRMaterial,
   Plane,
   Quaternion,
   Scene,
@@ -143,6 +145,8 @@ export interface SeverExecutionParams {
 }
 
 export interface SeverExecutionResult {
+  /** Unique id of this sever event (drives deterministic rewind via `applySeverReplayProgress`). */
+  readonly severId: number;
   readonly eligibility: SeverEligibilityResult;
   readonly zone: SeverableZoneId;
   readonly subRegion: SeverSubRegion;
@@ -393,7 +397,52 @@ interface UpperOrganClipGroup {
   readonly clonedMeshes: AbstractMesh[];
 }
 
+/** One recorded rigid-body pose sample (time in seconds since the sever moment). */
+interface SeveredPoseSample {
+  readonly time: number;
+  readonly pos: Vector3;
+  readonly rot: Quaternion;
+}
+
+/** Hard cap on recorded pose samples per severed part (~15 s at 60 fps). */
+const MAX_POSE_SAMPLES = 900;
+/** Fast-forward step & limit used to finish an in-flight fall before a rewind replay takes over. */
+const REPLAY_FAST_FORWARD_DT = 1 / 60;
+const REPLAY_FAST_FORWARD_MAX_SEC = 10;
+
+interface ClipPlaneChange {
+  readonly material: Material;
+  readonly beforePlane: Plane | null;
+  readonly beforeBackFaceCulling: boolean;
+  readonly afterPlane: Plane;
+}
+
+/**
+ * Everything one `sever()` call changed, so a rewind can toggle between the exact pre-cut and post-cut
+ * visual states with `setEnabled` / visibility only (nothing is ever disposed until `reset()`).
+ */
+interface SeverReplayRecord {
+  readonly severId: number;
+  readonly parts: SeveredRigidBodyPart[];
+  readonly newStandingMeshes: Mesh[];
+  readonly standingCaps: Mesh[];
+  readonly retiredStandingMeshes: Mesh[];
+  readonly hiddenOriginals: { readonly mesh: AbstractMesh; readonly wasVisible: boolean }[];
+  readonly hiddenOrgans: { readonly mesh: AbstractMesh; readonly wasVisible: boolean }[];
+  readonly clipChanges: ClipPlaneChange[];
+  /** Earlier stump caps re-parented onto this sever's falling root (they stay visible pre-cut). */
+  readonly migratedCaps: Set<Mesh>;
+  readonly organRevealBefore: boolean;
+  readonly appliedOrganReveal: boolean;
+  /** Seconds of physics recorded since the sever moment. */
+  elapsedSec: number;
+  /** Last replay state applied: 'intact' | 'severed' | null (live). */
+  replayState: 'intact' | 'severed' | null;
+}
+
 interface SeveredRigidBodyPart {
+  readonly severId: number;
+  readonly poseTrack: SeveredPoseSample[];
   readonly zone: SeverableZoneId;
   readonly subRegion: SeverSubRegion;
   readonly root: TransformNode;
@@ -2641,6 +2690,129 @@ function sampleBakedConvexHullPoints(
  * anatomical cross-section stump caps, internal organ clipping, sequential severing,
  * and zero-allocation rigid-body falling physics with 100% lossless `reset()`.
  */
+// ============================================================================
+// Wet Cross-Section Cut Caps
+// ============================================================================
+
+/** Shared deep-crimson wet tissue materials for cut caps (opaque limb caps / translucent-core torso & neck caps). */
+interface CutCapMaterials {
+  readonly opaque: PBRMaterial;
+  readonly translucent: PBRMaterial;
+}
+
+function createCutCapMaterial(name: string, scene: Scene, translucent: boolean): PBRMaterial {
+  const mat = new PBRMaterial(name, scene);
+  // Vertex colors carry the crimson gradient; albedo stays neutral so they are not double-tinted
+  mat.albedoColor = new Color3(1, 1, 1);
+  mat.metallic = 0;
+  mat.roughness = 0.2;
+  // No self-illumination / flat ambient fill: the cut must read deep and wet, never glowing plastic
+  mat.emissiveColor = new Color3(0, 0, 0);
+  mat.ambientColor = new Color3(0, 0, 0);
+  mat.environmentIntensity = 0.45;
+  mat.directIntensity = 0.85;
+  mat.specularIntensity = 0.9;
+  // Thin glossy wet film on top of the tissue
+  mat.clearCoat.isEnabled = true;
+  mat.clearCoat.intensity = 0.8;
+  mat.clearCoat.roughness = 0.06;
+  mat.backFaceCulling = false;
+  mat.twoSidedLighting = true;
+  if (translucent) {
+    mat.transparencyMode = PBRMaterial.PBRMATERIAL_ALPHABLEND;
+    mat.forceDepthWrite = false;
+  }
+  return mat;
+}
+
+/**
+ * Builds a flat wet cross-section cap mesh from a `CapFrame` star contour (world units around `centerWorld`).
+ * - `facing`: unit normal the visible cap side faces (out of the cut surface).
+ * - `translucentCore`: torso/neck caps fade to a semi-transparent blood film toward the center so the real
+ *   clipped 3D organs stay readable through a dark crimson tint; limb caps stay fully opaque.
+ * - Exactly one of `rigLocal` (bake into a parent's local space) or `localOrigin` (vertices relative to the
+ *   cap center; caller positions the mesh) is used.
+ */
+function buildCutCapMesh(
+  name: string,
+  frame: CapFrame,
+  facing: Vector3,
+  scene: Scene,
+  scale: number,
+  translucentCore: boolean,
+  rigLocal: Matrix | null
+): Mesh {
+  const contour = frame.hull2D;
+  const ringCount = contour.length;
+  const n = facing.clone().normalize();
+  // Lift ~0.4 mm out of the cut plane to avoid z-fighting with the split skin rim
+  const lift = n.scale(0.0004 * scale);
+  const center = frame.centerWorld.add(lift);
+
+  const INNER_RING = 0.62;
+  const worldPts: Vector3[] = [center.clone()];
+  for (let r = 0; r < 2; r++) {
+    const k = r === 0 ? INNER_RING : 1;
+    for (let i = 0; i < ringCount; i++) {
+      const p = contour[i];
+      worldPts.push(center.add(frame.uAxis.scale(p.u * k)).add(frame.vAxis.scale(p.v * k)));
+    }
+  }
+
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const colors: number[] = [];
+  let localNormal = n;
+  if (rigLocal) {
+    localNormal = Vector3.TransformNormal(n, rigLocal).normalize();
+  }
+
+  const coreAlpha = translucentCore ? 0.42 : 1;
+  const innerAlpha = translucentCore ? 0.78 : 1;
+  for (let i = 0; i < worldPts.length; i++) {
+    const wp = worldPts[i];
+    const lp = rigLocal ? Vector3.TransformCoordinates(wp, rigLocal) : wp.subtract(center);
+    positions.push(lp.x, lp.y, lp.z);
+    normals.push(localNormal.x, localNormal.y, localNormal.z);
+    if (i === 0) {
+      // Deep venous core
+      colors.push(0.16, 0.008, 0.016, coreAlpha);
+    } else if (i <= ringCount) {
+      // Muscle band
+      colors.push(0.26, 0.016, 0.026, innerAlpha);
+    } else {
+      // Slightly brighter oxygenated rim right under the skin edge
+      colors.push(0.36, 0.035, 0.04, 1);
+    }
+  }
+
+  const indices: number[] = [];
+  for (let i = 0; i < ringCount; i++) {
+    const a = 1 + i;
+    const b = 1 + ((i + 1) % ringCount);
+    indices.push(0, a, b);
+    const oa = a + ringCount;
+    const ob = b + ringCount;
+    indices.push(a, oa, ob, a, ob, b);
+  }
+
+  const mesh = new Mesh(name, scene);
+  const vd = new VertexData();
+  vd.positions = positions;
+  vd.normals = normals;
+  vd.colors = colors;
+  vd.indices = indices;
+  vd.applyToMesh(mesh, false);
+  mesh.hasVertexAlpha = translucentCore;
+  mesh.isPickable = false;
+  mesh.metadata = { isDismembermentVisual: true, isCutCap: true };
+  if (!rigLocal) {
+    // Caller parents/positions this mesh; vertices are relative to the lifted cap center
+    mesh.position.copyFrom(center);
+  }
+  return mesh;
+}
+
 export class DismembermentController {
   private readonly scene: Scene;
   private readonly subjectRig: TransformNode | null;
@@ -2661,6 +2833,11 @@ export class DismembermentController {
   private readonly severedParts: SeveredRigidBodyPart[] = [];
   private readonly clippedOrganMaterials = new Map<Material, ClippedMaterialRecord>();
   private readonly hiddenOrganSnapshots = new Map<AbstractMesh, HiddenOrganSnapshot>();
+  /** Standing split meshes superseded by later cuts: disabled (never disposed) so rewinds can restore them. */
+  private readonly retiredStandingEntries: StandingMeshEntry[] = [];
+  private readonly severReplayRecords = new Map<number, SeverReplayRecord>();
+  private capMaterials: CutCapMaterials | null = null;
+  private organRevealActive = false;
   private severCounter = 0;
   private disposed = false;
 
@@ -2886,7 +3063,12 @@ export class DismembermentController {
     severedRoot.position.copyFrom(comWorld);
     severedRoot.rotationQuaternion = Quaternion.Identity();
 
+    const severId = this.severCounter;
     const newSeveredMeshes: Mesh[] = [];
+    const newStandingMeshes: Mesh[] = [];
+    const retiredStandingMeshes: Mesh[] = [];
+    const hiddenOriginalsThisCut: { mesh: AbstractMesh; wasVisible: boolean }[] = [];
+    const migratedCaps = new Set<Mesh>();
     const replacedStandingMeshes = new Set<Mesh>();
     const pendingExtraIslands: { readonly builder: MeshSideBuilder; readonly sourceOriginal: AbstractMesh }[] = [];
 
@@ -2904,6 +3086,7 @@ export class DismembermentController {
             originalMaterial: sourceOriginal.material,
           });
         }
+        hiddenOriginalsThisCut.push({ mesh: sourceOriginal, wasVisible: sourceOriginal.isVisible });
         sourceOriginal.isVisible = false;
         sourceOriginal.isPickable = false;
       } else if (srcMesh instanceof Mesh) {
@@ -2935,6 +3118,7 @@ export class DismembermentController {
           isStandingSplitMesh: true,
         };
         this.standingSplitEntries.push({ mesh: standingMesh, sourceOriginal });
+        newStandingMeshes.push(standingMesh);
       }
 
       // Build detached falling mesh centered around true COM (strictly non-pickable)
@@ -2963,14 +3147,17 @@ export class DismembermentController {
       }
     }
 
-    // Dispose superseded intermediate standing split meshes from previous cuts
+    // Retire (disable, never dispose) superseded standing split meshes from previous cuts so a rewind
+    // can restore the exact pre-cut body; they are disposed only by `reset()`.
     if (replacedStandingMeshes.size > 0) {
       for (let i = this.standingSplitEntries.length - 1; i >= 0; i--) {
         const entry = this.standingSplitEntries[i];
         if (replacedStandingMeshes.has(entry.mesh)) {
           if (!entry.mesh.isDisposed()) {
-            entry.mesh.material = null; // NEVER dispose shared original character materials
-            entry.mesh.dispose(false, false);
+            entry.mesh.setEnabled(false);
+            entry.mesh.isPickable = false;
+            retiredStandingMeshes.push(entry.mesh);
+            this.retiredStandingEntries.push(entry);
           }
           this.standingSplitEntries.splice(i, 1);
         }
@@ -2999,6 +3186,7 @@ export class DismembermentController {
         cap.scaling.copyFrom(scl);
         cap.isPickable = false;
         newSeveredMeshes.push(cap);
+        migratedCaps.add(cap);
       };
 
       for (const prevStump of this.activeStumps) {
@@ -3035,15 +3223,17 @@ export class DismembermentController {
     );
     const capFrame = capFrames[0];
 
-    const standingCapMesh: Mesh | null = null;
-    const severedCapMesh: Mesh | null = null;
-
     // Split & clip real 3D internal organs cleanly across BOTH standing lower and falling upper halves
     let clippedOrgans = false;
     let hiddenOrganMeshes: AbstractMesh[] = [];
     let severedOrganIds: OrganId[] = [];
     let upperOrganClip: UpperOrganClipGroup | null = null;
+    let clipChanges: ClipPlaneChange[] = [];
+    let hiddenOrgansThisCut: { mesh: AbstractMesh; wasVisible: boolean }[] = [];
+    const organRevealBefore = this.organRevealActive;
+    let ranOrganSevering = false;
     if ((zone === 'torso_waist' || zone === 'neck_head') && organsRig) {
+      ranOrganSevering = true;
       const organRes = this.applyOrganSevering(
         organsRig,
         zone,
@@ -3057,7 +3247,52 @@ export class DismembermentController {
       hiddenOrganMeshes = organRes.hiddenMeshes;
       severedOrganIds = organRes.severedOrganIds;
       upperOrganClip = organRes.upperOrganClip;
+      clipChanges = organRes.clipChanges;
+      hiddenOrgansThisCut = organRes.hiddenOrganStates;
+      this.organRevealActive = true;
     }
+
+    // Wet deep-crimson cross-section caps on BOTH the standing stump and the falling piece
+    // (translucent core on torso/neck so the clipped real organs stay readable through a dark blood film)
+    const translucentCore = clippedOrgans;
+    const capMats = this.ensureCapMaterials();
+    const capMat = translucentCore ? capMats.translucent : capMats.opaque;
+    const standingCaps: Mesh[] = [];
+    const severedCaps: Mesh[] = [];
+    const useRig = Boolean(rigWorldInv && this.subjectRig && !this.subjectRig.isDisposed());
+    for (let ci = 0; ci < capFrames.length; ci++) {
+      const frame = capFrames[ci];
+      const sCap = buildCutCapMesh(
+        `${severTag}_stump_cap_${ci}`,
+        frame,
+        severedNormal,
+        this.scene,
+        scale,
+        translucentCore,
+        useRig ? rigWorldInv! : null
+      );
+      sCap.material = capMat;
+      sCap.parent = useRig ? this.subjectRig : this.dismembermentRoot;
+      standingCaps.push(sCap);
+
+      const uCap = buildCutCapMesh(
+        `${severTag}_severed_cap_${ci}`,
+        frame,
+        severedNormal.scale(-1),
+        this.scene,
+        scale,
+        translucentCore,
+        null
+      );
+      uCap.material = capMat;
+      uCap.parent = severedRoot;
+      // severedRoot sits at comWorld with identity rotation at the sever moment
+      uCap.position.subtractInPlace(comWorld);
+      severedCaps.push(uCap);
+      if (ci > 0) newSeveredMeshes.push(uCap);
+    }
+    const standingCapMesh: Mesh | null = standingCaps[0] ?? null;
+    const severedCapMesh: Mesh | null = severedCaps[0] ?? null;
 
     // Compute exact world-space arterial spurt points on the primary standing stump cross-section
     const arterialSpurtPoints = this.computeArterialSpurtPoints(zone, subRegion, capFrame);
@@ -3071,7 +3306,7 @@ export class DismembermentController {
       stumpOutwardNormal: severedNormal.clone(),
       arterialSpurtPoints,
       stumpCapMesh: standingCapMesh,
-      extraStumpCapMeshes: [],
+      extraStumpCapMeshes: standingCaps.slice(1),
       detachedWithParent: false,
     });
 
@@ -3090,7 +3325,12 @@ export class DismembermentController {
       params.swingForceN
     );
 
-    this.severedParts.push({
+    const severRecordParts: SeveredRigidBodyPart[] = [];
+    const mainPart: SeveredRigidBodyPart = {
+      severId,
+      poseTrack: [
+        { time: 0, pos: severedRoot.position.clone(), rot: severedRoot.rotationQuaternion!.clone() },
+      ],
       zone,
       subRegion,
       root: severedRoot,
@@ -3107,7 +3347,9 @@ export class DismembermentController {
       hasBodyImpactBlood: false,
       settled: false,
       settleTimer: 0,
-    });
+    };
+    this.severedParts.push(mainPart);
+    severRecordParts.push(mainPart);
 
     // Spawn independent gravity-driven falling bodies for any isolated detached limb islands
     for (let eIdx = 0; eIdx < pendingExtraIslands.length; eIdx++) {
@@ -3140,7 +3382,11 @@ export class DismembermentController {
       extraVel.y = Math.min(extraVel.y, 0.1 * this.worldScale);
       const extraAng = angularVelocity.scale(0.85);
 
-      this.severedParts.push({
+      const islandPart: SeveredRigidBodyPart = {
+        severId,
+        poseTrack: [
+          { time: 0, pos: extraRoot.position.clone(), rot: extraRoot.rotationQuaternion!.clone() },
+        ],
         zone,
         subRegion,
         root: extraRoot,
@@ -3157,10 +3403,29 @@ export class DismembermentController {
         hasBodyImpactBlood: true,
         settled: false,
         settleTimer: 0,
-      });
+      };
+      this.severedParts.push(islandPart);
+      severRecordParts.push(islandPart);
     }
 
+    this.severReplayRecords.set(severId, {
+      severId,
+      parts: severRecordParts,
+      newStandingMeshes,
+      standingCaps,
+      retiredStandingMeshes,
+      hiddenOriginals: hiddenOriginalsThisCut,
+      hiddenOrgans: hiddenOrgansThisCut,
+      clipChanges,
+      migratedCaps,
+      organRevealBefore,
+      appliedOrganReveal: ranOrganSevering,
+      elapsedSec: 0,
+      replayState: null,
+    });
+
     return {
+      severId,
       eligibility,
       zone,
       subRegion,
@@ -3194,6 +3459,17 @@ export class DismembermentController {
     const subSteps = clampedDt > 0.022 ? 2 : 1;
     const subDt = clampedDt / subSteps;
 
+    // Advance the recording clock of every live (non-replaying) sever that still has moving parts
+    for (const rec of this.severReplayRecords.values()) {
+      if (rec.replayState !== null) continue;
+      for (let pi = 0; pi < rec.parts.length; pi++) {
+        if (!rec.parts[pi].settled) {
+          rec.elapsedSec += clampedDt;
+          break;
+        }
+      }
+    }
+
     const gravityMag = Math.abs(DEFAULT_GRAVITY_MPS2) * this.worldScale;
     const gravityAcc = -gravityMag;
     const floorY = this.floorY + 0.004 * this.worldScale;
@@ -3209,6 +3485,8 @@ export class DismembermentController {
     for (let i = 0; i < this.severedParts.length; i++) {
       const part = this.severedParts[i];
       if (part.settled || part.root.isDisposed()) continue;
+      const partRecord = this.severReplayRecords.get(part.severId);
+      if (partRecord && partRecord.replayState !== null) continue;
 
       const q = part.root.rotationQuaternion ?? (part.root.rotationQuaternion = Quaternion.Identity());
       const hull = part.hullPoints;
@@ -3398,7 +3676,152 @@ export class DismembermentController {
         }
       }
       this.syncUpperOrganClipPlane(part);
+
+      // Record the pose for deterministic rewind (pure f(t) playback later)
+      if (partRecord && part.poseTrack.length < MAX_POSE_SAMPLES) {
+        part.poseTrack.push({
+          time: partRecord.elapsedSec,
+          pos: part.root.position.clone(),
+          rot: q.clone(),
+        });
+      }
     }
+  }
+
+  /**
+   * Deterministic rewind of one sever event as a pure function of normalized replay progress.
+   * - `t01 < cutThreshold`: intact pre-cut body (new split meshes/caps disabled, originals/retired splits and
+   *   organ state restored), falling piece parked exactly on the cut seam.
+   * - `t01 >= cutThreshold`: post-cut state; the falling piece follows its recorded physics trajectory, with
+   *   `(t01 - cutThreshold) / (1 - cutThreshold)` mapped linearly onto the recorded time (Lerp / Slerp between samples).
+   * Any still-falling piece is first fast-forwarded to rest so the trajectory is complete. Returns false if unknown.
+   */
+  applySeverReplayProgress(severId: number, t01: number, cutThreshold: number): boolean {
+    const rec = this.severReplayRecords.get(severId);
+    if (!rec || this.disposed) return false;
+    if (rec.replayState === null) {
+      this.fastForwardUntilSettled(rec);
+    }
+    const t = Math.max(0, Math.min(1, Number.isFinite(t01) ? t01 : 1));
+    const thr = Math.max(0, Math.min(0.999, cutThreshold));
+    const intact = t < thr;
+    this.applySeverRecordVisualState(rec, intact);
+
+    const span = Math.max(1e-6, 1 - thr);
+    const u = intact ? 0 : Math.min(1, (t - thr) / span);
+    const sampleTime = u * rec.elapsedSec;
+    for (const part of rec.parts) {
+      if (part.root.isDisposed()) continue;
+      this.samplePartPose(part, sampleTime);
+      this.syncUpperOrganClipPlane(part);
+    }
+    return true;
+  }
+
+  /** Restores a sever's final live state (t = 1) and releases replay control. */
+  endSeverReplay(severId: number): void {
+    const rec = this.severReplayRecords.get(severId);
+    if (!rec || this.disposed || rec.replayState === null) return;
+    this.applySeverReplayProgress(severId, 1, 0);
+    rec.replayState = null;
+  }
+
+  private fastForwardUntilSettled(rec: SeverReplayRecord): void {
+    let simulated = 0;
+    const anyMoving = (): boolean => rec.parts.some((p) => !p.settled && !p.root.isDisposed());
+    while (anyMoving() && simulated < REPLAY_FAST_FORWARD_MAX_SEC) {
+      this.update(REPLAY_FAST_FORWARD_DT);
+      simulated += REPLAY_FAST_FORWARD_DT;
+    }
+    for (const part of rec.parts) {
+      if (part.settled || part.root.isDisposed()) continue;
+      // Hard stop for a piece that never came to rest: freeze it where it is and close the track there
+      part.velocity.set(0, 0, 0);
+      part.angularVelocity.set(0, 0, 0);
+      part.settled = true;
+      part.poseTrack.push({
+        time: rec.elapsedSec,
+        pos: part.root.position.clone(),
+        rot: (part.root.rotationQuaternion ?? Quaternion.Identity()).clone(),
+      });
+    }
+  }
+
+  private samplePartPose(part: SeveredRigidBodyPart, time: number): void {
+    const track = part.poseTrack;
+    if (track.length === 0) return;
+    const rot = part.root.rotationQuaternion ?? (part.root.rotationQuaternion = Quaternion.Identity());
+    if (time <= track[0].time || track.length === 1) {
+      part.root.position.copyFrom(track[0].pos);
+      rot.copyFrom(track[0].rot);
+      return;
+    }
+    const last = track[track.length - 1];
+    if (time >= last.time) {
+      part.root.position.copyFrom(last.pos);
+      rot.copyFrom(last.rot);
+      return;
+    }
+    // Binary search for the bracketing samples
+    let lo = 0;
+    let hi = track.length - 1;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (track[mid].time <= time) lo = mid;
+      else hi = mid;
+    }
+    const a = track[lo];
+    const b = track[hi];
+    const k = b.time > a.time ? (time - a.time) / (b.time - a.time) : 0;
+    Vector3.LerpToRef(a.pos, b.pos, k, part.root.position);
+    Quaternion.SlerpToRef(a.rot, b.rot, k, rot);
+  }
+
+  private applySeverRecordVisualState(rec: SeverReplayRecord, intact: boolean): void {
+    const next: 'intact' | 'severed' = intact ? 'intact' : 'severed';
+    if (rec.replayState === next) return;
+    rec.replayState = next;
+
+    const setMesh = (m: AbstractMesh, enabled: boolean): void => {
+      if (!m.isDisposed()) m.setEnabled(enabled);
+    };
+    for (const m of rec.newStandingMeshes) setMesh(m, !intact);
+    for (const m of rec.standingCaps) setMesh(m, !intact);
+    for (const m of rec.retiredStandingMeshes) setMesh(m, intact);
+    for (const part of rec.parts) {
+      for (const m of part.meshes) {
+        // Earlier stump caps carried by this piece are still on the body before the cut
+        setMesh(m, !intact || rec.migratedCaps.has(m));
+      }
+      if (part.capMesh) setMesh(part.capMesh, !intact);
+      if (part.upperOrganClip) {
+        for (const m of part.upperOrganClip.clonedMeshes) setMesh(m, !intact);
+      }
+    }
+    for (const h of rec.hiddenOriginals) {
+      if (!h.mesh.isDisposed()) h.mesh.isVisible = intact ? h.wasVisible : false;
+    }
+    for (const h of rec.hiddenOrgans) {
+      if (!h.mesh.isDisposed()) h.mesh.isVisible = intact ? h.wasVisible : false;
+    }
+    for (const c of rec.clipChanges) {
+      c.material.clipPlane = intact ? c.beforePlane : c.afterPlane;
+      c.material.backFaceCulling = intact ? c.beforeBackFaceCulling : false;
+      c.material.markAsDirty(Material.MiscDirtyFlag);
+    }
+    if (rec.appliedOrganReveal) {
+      this.boundOrgansRig?.setSeverRevealOverride?.(intact ? rec.organRevealBefore : true);
+    }
+  }
+
+  private ensureCapMaterials(): CutCapMaterials {
+    if (!this.capMaterials) {
+      this.capMaterials = {
+        opaque: createCutCapMaterial('dismember_cut_cap_opaque', this.scene, false),
+        translucent: createCutCapMaterial('dismember_cut_cap_translucent', this.scene, true),
+      };
+    }
+    return this.capMaterials;
   }
 
   private syncUpperOrganClipPlane(part: SeveredRigidBodyPart): void {
@@ -3423,7 +3846,7 @@ export class DismembermentController {
    * (useful when X-Ray mode or skin pallor swaps materials on original meshes).
    */
   syncStandingMaterialsFromOriginals(): void {
-    for (const entry of this.standingSplitEntries) {
+    for (const entry of [...this.standingSplitEntries, ...this.retiredStandingEntries]) {
       if (!entry.mesh.isDisposed() && !entry.sourceOriginal.isDisposed()) {
         entry.mesh.material = entry.sourceOriginal.material;
         entry.mesh.visibility = entry.sourceOriginal.visibility;
@@ -3556,14 +3979,17 @@ export class DismembermentController {
     }
     this.activeStumps.length = 0;
 
-    // 4. Dispose all standing split meshes
-    for (const entry of this.standingSplitEntries) {
+    // 4. Dispose all standing split meshes (active + retired by later cuts)
+    for (const entry of [...this.standingSplitEntries, ...this.retiredStandingEntries]) {
       if (!entry.mesh.isDisposed()) {
         entry.mesh.material = null;
         entry.mesh.dispose(false, false);
       }
     }
     this.standingSplitEntries.length = 0;
+    this.retiredStandingEntries.length = 0;
+    this.severReplayRecords.clear();
+    this.organRevealActive = false;
 
     // 5. Restore all hidden original intact meshes 100%
     for (const snap of this.originalSnapshots.values()) {
@@ -3586,6 +4012,11 @@ export class DismembermentController {
     this.boundModelBounds = null;
     this.boundOrgansRig = null;
     this.onSeveredPartHitFloor = null;
+    if (this.capMaterials) {
+      this.capMaterials.opaque.dispose(false, false);
+      this.capMaterials.translucent.dispose(false, false);
+      this.capMaterials = null;
+    }
     if (!this.dismembermentRoot.isDisposed()) {
       this.dismembermentRoot.dispose(false, false);
     }
@@ -3688,7 +4119,11 @@ export class DismembermentController {
     readonly hiddenMeshes: AbstractMesh[];
     readonly severedOrganIds: OrganId[];
     readonly upperOrganClip: UpperOrganClipGroup | null;
+    readonly clipChanges: ClipPlaneChange[];
+    readonly hiddenOrganStates: { mesh: AbstractMesh; wasVisible: boolean }[];
   } {
+    const clipChanges: ClipPlaneChange[] = [];
+    const hiddenOrganStates: { mesh: AbstractMesh; wasVisible: boolean }[] = [];
     organsRig.organRoot.computeWorldMatrix(true);
     severedRoot.computeWorldMatrix(true);
 
@@ -3836,6 +4271,7 @@ export class DismembermentController {
             wasVisible: organMesh.isVisible,
           });
         }
+        hiddenOrganStates.push({ mesh: organMesh, wasVisible: organMesh.isVisible });
         organMesh.isVisible = false;
         hiddenMeshes.push(organMesh);
         clippedAny = true;
@@ -3849,6 +4285,14 @@ export class DismembermentController {
             material: mat,
             previousClipPlane: mat.clipPlane ?? null,
             previousBackFaceCulling: mat.backFaceCulling,
+          });
+        }
+        if (!clipChanges.some((c) => c.material === mat)) {
+          clipChanges.push({
+            material: mat,
+            beforePlane: mat.clipPlane ?? null,
+            beforeBackFaceCulling: mat.backFaceCulling,
+            afterPlane: lowerClipPlane,
           });
         }
         mat.clipPlane = lowerClipPlane;
@@ -3882,6 +4326,8 @@ export class DismembermentController {
       hiddenMeshes,
       severedOrganIds: Array.from(severedOrganIdSet),
       upperOrganClip,
+      clipChanges,
+      hiddenOrganStates,
     };
   }
 
