@@ -4,6 +4,15 @@
 - **Build Status:** Passing (`npx tsc --noEmit` + `npm run build`; Vite warns about >3 MB chunk)
 - **Live URL:** `https://kantrisontikun-coder.github.io/anatomy-sim-v2/` (inferred from Pages workflow)
 
+## Latest Fix: False "bone hit" on abdominal stabs (src/scene/stabEngine.ts only)
+- Cause: bone hits aggregated per mesh (merged skeleton mesh spans ribs/spine/pelvis). Stray lateral blade-edge
+  rays set the bone entry depth at a shallow side bone; `hitCount >= 35% of rays` counted as a core impact; bone
+  beyond blade length still arrested the stab. Name-fallback regex also matched substrings (e.g. "bone" in any name).
+- Fix: bone intervals re-anchor to core rays (|offset| <= 0.75 cm: `coreEntryDepthCm/coreExitDepthCm`); core impact =
+  a core-ray triangle hit only (`centerHitCount > 0`); bone with entry >= blade length is dropped (unreachable);
+  a deep stab reaching the lumbar spine stops at its true soft-tissue depth. Fallback regex now word-bounded.
+- Untouched: wound slits, 3-phase f(t), blade blood coat, X-Ray, dispose(). Not browser-verified (tsc + build only).
+
 ## Current Focus: Unified forensic wound & blood pipeline (Gun + Stab, front & back)
 ### One path per concern (no duplicates)
 - Rivulets (skin AND garment, Gun AND Stab, entry AND exit): `SurfaceBloodFlow` in `src/scene/clothBloodFlow.ts`

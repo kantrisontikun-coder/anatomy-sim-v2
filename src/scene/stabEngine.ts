@@ -148,6 +148,9 @@ interface MeshIntervalAggregate {
   centerBoneNormal: Vector3 | null;
   hitCount: number;
   centerHitCount: number;
+  /** Nearest/farthest depth among core-width rays only (|offset| <= 0.75 cm); null if no core ray hit. */
+  coreEntryDepthCm: number | null;
+  coreExitDepthCm: number | null;
 }
 
 interface MeshMetaLike {
@@ -353,7 +356,7 @@ function classifyTissue(mesh: AbstractMesh, hitWorldY?: number): TissueClassific
   }
 
   // Fallback mapper by mesh name if tissue metadata is absent
-  if (meta.isSkeleton || /rib|sternum|clavicle|spine|vertebra|bone|skull|pelvis/.test(lowName)) {
+  if (meta.isSkeleton || /\b(rib|ribs|sternum|clavicle|spine|vertebra|vertebrae|skull|pelvis)\b|(^|[_\s.-])bone(s)?($|[_\s.-])/.test(lowName)) {
     const isSpine = /spine|vertebra/.test(lowName);
     return {
       organId: isSpine ? 'spine' : 'ribcage',
@@ -813,11 +816,19 @@ export function simulateStab(input: StabSimulationInput): StabSimulationResult |
           centerBoneNormal: isCoreRay ? validHitNorm : null,
           hitCount: 1,
           centerHitCount: isCoreRay ? 1 : 0,
+          coreEntryDepthCm: isCoreRay ? entryDistCm : null,
+          coreExitDepthCm: isCoreRay ? exitDistCm : null,
         });
       } else {
         existing.hitCount += 1;
         if (isCoreRay) {
           existing.centerHitCount += 1;
+          if (existing.coreEntryDepthCm === null || entryDistCm < existing.coreEntryDepthCm) {
+            existing.coreEntryDepthCm = entryDistCm;
+          }
+          if (existing.coreExitDepthCm === null || exitDistCm > existing.coreExitDepthCm) {
+            existing.coreExitDepthCm = exitDistCm;
+          }
           if (validHitNorm && (!existing.centerBoneNormal || entryDistCm < existing.entryDepthCm)) {
             existing.centerBoneNormal = validHitNorm;
           }
@@ -878,6 +889,21 @@ export function simulateStab(input: StabSimulationInput): StabSimulationResult |
         bodyExitNormal = resolvedNorm;
         bodyExitMesh = chosen.hit.pickedMesh;
       }
+    }
+  }
+
+  // Bone intervals are aggregated per mesh, and one merged skeleton mesh spans ribs, spine and pelvis.
+  // A lateral blade-edge ray striking a distant/side bone must not place a solid bone at the shallow depth
+  // of that stray hit: re-anchor each bone to the depth of the rays actually inside the blade core, and
+  // ignore bone the blade cannot physically reach (beyond its true blade length).
+  for (const [mesh, seg] of Array.from(intervalsByMesh.entries())) {
+    if (seg.classification.tissueClass !== 'bone') continue;
+    if (seg.coreEntryDepthCm !== null && seg.coreExitDepthCm !== null) {
+      seg.entryDepthCm = seg.coreEntryDepthCm;
+      seg.rawExitDepthCm = Math.max(seg.coreExitDepthCm, seg.coreEntryDepthCm + 0.3);
+    }
+    if (seg.entryDepthCm >= preset.bladeLengthCm) {
+      intervalsByMesh.delete(mesh);
     }
   }
 
@@ -956,8 +982,8 @@ export function simulateStab(input: StabSimulationInput): StabSimulationResult |
           continue;
         }
 
-        const isCoreBoneImpact =
-          seg.centerHitCount > 0 || seg.hitCount >= Math.ceil(offsetsCm.length * 0.35);
+        // Bone arrests the blade only when a ray inside the blade core strikes it (true triangle hit)
+        const isCoreBoneImpact = seg.centerHitCount > 0;
 
         // An outer blade edge merely grazing a rib margin or spinal process deflects off bone with minor drag
         // rather than arresting a full-force soft-tissue abdominal thrust

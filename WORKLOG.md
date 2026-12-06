@@ -1,6 +1,12 @@
 # Agent Worklog
 > Newest entries at the top. Each entry mirrors its corresponding Pull Request.
 
+## 2026-12-06 | fix: false bone hit on abdominal stabs (machete / all blades, all characters)
+- stabEngine.ts: bone arrest now needs a core-width ray (|offset| <= 0.75 cm) true mesh-triangle hit; bone depth is
+  anchored to core rays (merged skeleton mesh no longer places a bone at a lateral stray hit's depth); bone beyond
+  blade length is ignored; deep stabs stop at true soft-tissue depth before the spine; name-fallback regex word-bounded.
+- Verified: `npx tsc --noEmit`, `npm run build`. No browser/screenshots by request.
+
 ## 2026-12-06 | fix: unified forensic wound & blood pipeline (Gun + Stab, front & back, all characters)
 - Consolidated: Firearm + Stab skin rivulets now use the ONE shared `SurfaceBloodFlow` (clothBloodFlow.ts); the legacy
   bloodSystem flat cloth disc (circular garment blob), flat hematoma plane and wide ribbons are gone for Gun/Stab
