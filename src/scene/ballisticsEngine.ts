@@ -2,7 +2,6 @@ import {
   AbstractMesh,
   Camera,
   Color3,
-  DynamicTexture,
   GlowLayer,
   Matrix,
   Mesh,
@@ -52,7 +51,7 @@ import {
   type BulletKinematics,
 } from './bulletDeformation';
 import { computeOuterShellAlpha } from './stabDecalLayers';
-import { computeGravityDecalAngle, FabricWickStain, SurfaceBloodFlow } from './clothBloodFlow';
+import { computeGravityDecalAngle, FabricWickStain, rivuletPreset, SurfaceBloodFlow } from './clothBloodFlow';
 
 /** Render order for gun cloth soak layers: after X-Ray faded shells (100/110) and stab stains (<= 220) */
 const GUN_CLOTH_ALPHA_INDEX = { soak: 232, flow: 234 } as const;
@@ -196,6 +195,9 @@ interface AnimatedPelletVisual {
   airTracerMesh: Mesh;
   channelMesh: Mesh;
   channelMesh2: Mesh | null;
+  /** Timeline wants the channel shown; actual visibility = wanted && X-Ray (internal = X-Ray only) */
+  channelShown: boolean;
+  channel2Shown: boolean;
   postExitTailMesh: Mesh | null;
   entryMarker: TransformNode;
   exitMarker: TransformNode | null;
@@ -298,86 +300,6 @@ function alignUpAxis(node: TransformNode, targetDir: Vector3): void {
   node.rotate(axis, angle);
 }
 
-/** Builds a procedural forensic Entry Wound texture (4 tiers: distant clean, intermediate stippling, close soot+stippling, contact gas-torn stellate) */
-function createEntryWoundTexture(
-  name: string,
-  mode: 'clean' | 'intermediate' | 'close' | 'contact',
-  scene: Scene
-): DynamicTexture {
-  const size = 256;
-  const tex = new DynamicTexture(name, { width: size, height: size }, scene, true);
-  tex.hasAlpha = true;
-  const ctx = tex.getContext() as CanvasRenderingContext2D;
-  const cx = size / 2;
-  const cy = size / 2;
-  ctx.clearRect(0, 0, size, size);
-
-  // Dense black soot halo for close (0.1–0.5m) and contact (<=0.1m) range ONLY
-  if (mode === 'close' || mode === 'contact') {
-    const sootGrad = ctx.createRadialGradient(cx, cy, 18, cx, cy, size * 0.48);
-    sootGrad.addColorStop(0, mode === 'contact' ? 'rgba(10, 8, 8, 0.95)' : 'rgba(16, 12, 12, 0.78)');
-    sootGrad.addColorStop(0.55, mode === 'contact' ? 'rgba(24, 16, 14, 0.58)' : 'rgba(28, 20, 18, 0.30)');
-    sootGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-    ctx.fillStyle = sootGrad;
-    ctx.beginPath();
-    ctx.arc(cx, cy, size * 0.48, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  // Gunpowder stippling/tattooing dots (intermediate 0.5–1.5m, close, and contact)
-  if (mode === 'intermediate' || mode === 'close' || mode === 'contact') {
-    const dotCount = mode === 'contact' ? 95 : mode === 'close' ? 75 : 52;
-    for (let i = 0; i < dotCount; i++) {
-      const ang = (i * 2.39996) % (Math.PI * 2);
-      const rad = (mode === 'intermediate' ? 34 : 26) + ((i * 37) % 86);
-      ctx.fillStyle = i % 3 === 0 ? 'rgba(14, 10, 10, 0.84)' : 'rgba(110, 24, 18, 0.62)';
-      ctx.beginPath();
-      ctx.arc(cx + Math.cos(ang) * rad, cy + Math.sin(ang) * rad, 1.1 + (i % 3) * 0.55, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-
-  // Contact-range gas-torn stellate tears radiating from entry
-  if (mode === 'contact') {
-    ctx.strokeStyle = 'rgba(120, 14, 20, 0.95)';
-    ctx.lineCap = 'round';
-    for (let k = 0; k < 6; k++) {
-      const a = (k / 6) * Math.PI * 2 + 0.25;
-      ctx.lineWidth = 7;
-      ctx.beginPath();
-      ctx.moveTo(cx, cy);
-      ctx.lineTo(cx + Math.cos(a) * 62, cy + Math.sin(a) * 62);
-      ctx.stroke();
-    }
-  }
-
-  // Abrasion Collar (dark crimson bruised margin snugly around the round hole)
-  const collarGrad = ctx.createRadialGradient(cx, cy, 24, cx, cy, 56);
-  collarGrad.addColorStop(0, 'rgba(130, 18, 26, 0.96)');
-  collarGrad.addColorStop(0.55, 'rgba(176, 36, 36, 0.82)');
-  collarGrad.addColorStop(0.85, 'rgba(210, 82, 46, 0.32)');
-  collarGrad.addColorStop(1, 'rgba(210, 82, 46, 0)');
-  ctx.fillStyle = collarGrad;
-  ctx.beginPath();
-  ctx.arc(cx, cy, 56, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Smooth circular dark entrance defect + faint bullet wipe rim
-  ctx.fillStyle = '#0c0506';
-  ctx.beginPath();
-  ctx.arc(cx, cy, 27, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.strokeStyle = 'rgba(255, 118, 56, 0.85)';
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.arc(cx, cy, 31, 0, Math.PI * 2);
-  ctx.stroke();
-
-  tex.update();
-  return tex;
-}
-
 export interface BallisticsEngineHooks {
   onPenetrationAutoXRay?: (progress01: number) => void;
   onScrubberStateChanged?: (state: ReplayScrubberState) => void;
@@ -414,10 +336,6 @@ export class BallisticsEngine {
   private readonly matChannel: StandardMaterial;
   private readonly matPostExitTail: StandardMaterial;
   private readonly matBloodSpray: StandardMaterial;
-  private readonly matEntryClean: StandardMaterial;
-  private readonly matEntryIntermediate: StandardMaterial;
-  private readonly matEntryClose: StandardMaterial;
-  private readonly matEntryContact: StandardMaterial;
   private readonly matRetained: StandardMaterial;
   private readonly matRetainedBeacon: StandardMaterial;
   private readonly matTempCavity: StandardMaterial;
@@ -496,9 +414,11 @@ export class BallisticsEngine {
     this.matChannel.backFaceCulling = false;
 
     this.matPostExitTail = new StandardMaterial('mat_ballistics_post_exit', scene);
-    this.matPostExitTail.emissiveColor = new Color3(0.98, 0.26, 0.32);
-    this.matPostExitTail.diffuseColor = new Color3(0.98, 0.26, 0.32);
-    this.matPostExitTail.alpha = 0.62;
+    // Post-exit trajectory: pale translucent tracer (same family as the air tracer), never a solid red cone
+    this.matPostExitTail.emissiveColor = new Color3(1.0, 0.8, 0.5);
+    this.matPostExitTail.diffuseColor = new Color3(1.0, 0.8, 0.5);
+    this.matPostExitTail.alpha = 0.32;
+    this.matPostExitTail.disableDepthWrite = true;
     this.matPostExitTail.disableLighting = true;
 
     this.matBloodSpray = new StandardMaterial('mat_ballistics_spray', scene);
@@ -506,24 +426,6 @@ export class BallisticsEngine {
     this.matBloodSpray.emissiveColor = new Color3(0.45, 0.02, 0.06);
     this.matBloodSpray.alpha = 0.85;
 
-    // Forensic procedural decal materials
-    const makeDecalMat = (name: string, tex: DynamicTexture): StandardMaterial => {
-      const m = new StandardMaterial(name, scene);
-      m.diffuseTexture = tex;
-      m.emissiveTexture = tex;
-      m.useAlphaFromDiffuseTexture = true;
-      m.backFaceCulling = false;
-      m.disableLighting = true;
-      return m;
-    };
-
-    this.matEntryClean = makeDecalMat('mat_decal_entry_clean', createEntryWoundTexture('tex_entry_clean', 'clean', scene));
-    this.matEntryIntermediate = makeDecalMat(
-      'mat_decal_entry_intermediate',
-      createEntryWoundTexture('tex_entry_intermediate', 'intermediate', scene)
-    );
-    this.matEntryClose = makeDecalMat('mat_decal_entry_close', createEntryWoundTexture('tex_entry_close', 'close', scene));
-    this.matEntryContact = makeDecalMat('mat_decal_entry_contact', createEntryWoundTexture('tex_entry_contact', 'contact', scene));
     this.woundVisuals = new FirearmWoundVisuals(scene);
 
     this.matRetained = new StandardMaterial('mat_ballistics_retained', scene);
@@ -577,9 +479,9 @@ export class BallisticsEngine {
     this.matSkinRipple.disableDepthWrite = true;
 
     this.matSkinTent = new StandardMaterial('mat_ballistics_skin_tent', scene);
-    this.matSkinTent.diffuseColor = new Color3(0.86, 0.52, 0.46);
-    this.matSkinTent.emissiveColor = new Color3(0.32, 0.08, 0.08);
-    this.matSkinTent.alpha = 0.56;
+    this.matSkinTent.diffuseColor = new Color3(0.88, 0.66, 0.58);
+    this.matSkinTent.emissiveColor = new Color3(0.1, 0.04, 0.03);
+    this.matSkinTent.alpha = 0.42;
     this.matSkinTent.backFaceCulling = false;
 
     this.matTipSmear = new StandardMaterial('mat_gun_tip_smear', scene);
@@ -599,8 +501,8 @@ export class BallisticsEngine {
 
     this.matExitMistCone = new StandardMaterial('mat_gun_exit_mist_cone', scene);
     this.matExitMistCone.diffuseColor = new Color3(0.6, 0.05, 0.07);
-    this.matExitMistCone.emissiveColor = new Color3(0.36, 0.02, 0.04);
-    this.matExitMistCone.alpha = 0.16;
+    this.matExitMistCone.emissiveColor = new Color3(0.12, 0.01, 0.02);
+    this.matExitMistCone.alpha = 0.07;
     this.matExitMistCone.backFaceCulling = false;
     this.matExitMistCone.disableLighting = true;
     this.matExitMistCone.disableDepthWrite = true;
@@ -701,8 +603,14 @@ export class BallisticsEngine {
   setXRayMode(enabled: boolean, opacity?: number): void {
     this.xrayEnabled = enabled;
     this.woundVisuals.setXRayVisible(enabled);
-    // Cloth soak / drips fade with the X-Ray garment shell opacity (same rule as stab cloth stains)
-    this.clothShellAlpha = computeOuterShellAlpha(enabled, opacity ?? (enabled ? 0.28 : 1)).cloth;
+    // Cloth soak / drips fade with the X-Ray garment shell opacity (same rule as stab cloth stains);
+    // skin wound decals with the skin shell; internal channel / cavity get MORE visible as the shell fades
+    const shell = computeOuterShellAlpha(enabled, opacity ?? (enabled ? 0.28 : 1));
+    this.clothShellAlpha = shell.cloth;
+    this.woundVisuals.setShellAlpha(shell.skin);
+    const interior = 0.55 + 0.45 * (1 - shell.skin);
+    this.matChannel.alpha = 0.52 * interior;
+    this.matTempCavity.alpha = 0.2 * interior;
     for (let i = 0; i < this.shotVisuals.length; i++) {
       const sv = this.shotVisuals[i];
       for (const p of sv.pellets) {
@@ -712,6 +620,8 @@ export class BallisticsEngine {
       const showTempCavity = enabled && sv.progress >= 0.35 && sv.progress < 0.98;
       for (let j = 0; j < sv.pellets.length; j++) {
         const p = sv.pellets[j];
+        if (!p.channelMesh.isDisposed()) p.channelMesh.isVisible = enabled && p.channelShown;
+        if (p.channelMesh2 && !p.channelMesh2.isDisposed()) p.channelMesh2.isVisible = enabled && p.channel2Shown;
         if (p.tempCavityMesh && !p.tempCavityMesh.isDisposed()) {
           p.tempCavityMesh.isVisible = showTempCavity;
         }
@@ -1686,11 +1596,14 @@ export class BallisticsEngine {
       // Decal canvas extent; the visible soak covers ~(0.32 + 0.22 sev) of it -> no oversized blotch
       const extent = Math.min(0.2, (0.1 + 0.07 * sev) * exitScale * (0.9 + 0.2 * r));
       const tag = `gun_cloth_${shotNumber}_${pelletIndex}_${sIdx}`;
-      const stain = new FabricWickStain(this.scene, tag, smooth ? 96 : 144, -6, {
+      // Torn fabric hole ~ bullet calibre (+ everted flaps on exit), in canvas half-extent units
+      const tearRadius = Math.min(0.16, (0.006 + 0.006 * (isHeavy ? 1 : 0)) / (extent * 0.5)) * (site.isExit ? 1.3 : 1);
+      // Layer 1 (soak, translucent) with the crisp torn hole painted as its opaque core; streams (Layer 2) start
+      // strictly below the hole so the opening always stays readable
+      const stain = new FabricWickStain(this.scene, tag, smooth ? 96 : 144, -3, {
         seed: shotNumber * 31.7 + pelletIndex * 5.3 + sIdx * 1.9,
         severity: sev,
-        // Torn fabric hole ~ bullet calibre (+ everted flaps on exit), in canvas half-extent units
-        tearRadius: Math.min(0.16, (0.006 + 0.006 * (isHeavy ? 1 : 0)) / (extent * 0.5)) * (site.isExit ? 1.3 : 1),
+        tearRadius,
         isExit: site.isExit,
       });
       stain.setShellAlpha(this.clothShellAlpha);
@@ -1705,24 +1618,25 @@ export class BallisticsEngine {
 
       // Gravity streams only from the outermost garment layer, for the leading pellets (raycast budget)
       if (!site.outermost || pelletOrder >= (smooth ? 1 : 2)) return;
-      const streamCount = smooth ? 3 : 3 + Math.round(2 * sev);
+      const preset = rivuletPreset(site.isExit ? 'exit' : 'entry', sev, smooth);
+      const tearWorld = tearRadius * extent * 0.5 * (site.isExit ? 1.35 : 1);
       flows.push(
         new SurfaceBloodFlow({
           scene: this.scene,
           name: `${tag}_flow`,
           origin: site.point,
           normal: site.normal,
-          rimRadius: extent * (0.32 + 0.22 * sev) * 0.42,
+          rimRadius: Math.max(tearWorld * 1.8, extent * (0.32 + 0.22 * sev) * 0.3),
           seed: shotNumber * 13.1 + pelletIndex * 2.7 + sIdx,
           severity: sev,
-          streamCount,
-          // Heavy (rifle / slug / severe organ) wounds streak far down the dress, across the skirt onto the legs
-          maxLength: (0.16 + 0.62 * sev) * (isHeavy ? 1.25 : 1) * (site.isExit ? 1.1 : 1),
-          baseWidth: 0.006 + 0.005 * sev,
+          streamCount: preset.streamCount,
+          // Heavy (rifle / slug / severe organ) wounds streak further down the dress, across the skirt onto the legs
+          maxLength: preset.maxLength * (isHeavy ? 1.25 : 1),
+          baseWidth: preset.baseWidth * 1.15,
           start: site.isExit ? 0.9 + 0.03 * r : 0.5 + 0.06 * r,
           end: 1.0,
           alphaIndex: GUN_CLOTH_ALPHA_INDEX.flow,
-          zOffset: -6,
+          zOffset: -4,
           lowDetail: smooth,
         })
       );
@@ -1820,7 +1734,7 @@ export class BallisticsEngine {
       if (breached) p.tipSmearMesh.visibility = Math.min(1, 0.35 + exitT * 4) * (0.55 + 0.35 * p.bleedSeverity);
     }
     for (const m of p.exitMist) {
-      if (!breached || exitT < 0.01) {
+      if (!breached || exitT < 0.01 || exitT >= 0.7) {
         m.mesh.isVisible = false;
         continue;
       }
@@ -1834,10 +1748,11 @@ export class BallisticsEngine {
         p.end.z + m.dir.z * travel
       );
       m.mesh.scaling.set(sc, sc * (2.6 - 1.2 * exitT), sc);
-      m.mesh.visibility = Math.max(0, 1 - exitT * 0.9) * (0.6 + 0.4 * p.bleedSeverity);
+      // Subtle, translucent and gone well before t = 1 (u ~= 0.955)
+      m.mesh.visibility = Math.max(0, 1 - exitT / 0.7) * (0.45 + 0.3 * p.bleedSeverity);
     }
     if (p.exitMistCone) {
-      const showCone = breached && exitT > 0.01;
+      const showCone = breached && exitT > 0.01 && exitT < 0.55;
       p.exitMistCone.isVisible = showCone;
       if (showCone) {
         const len = Math.max(0.01, 0.36 * exitT * 0.88);
@@ -1849,7 +1764,8 @@ export class BallisticsEngine {
           p.end.y + p.seg2Dir.y * len * 0.5,
           p.end.z + p.seg2Dir.z * len * 0.5
         );
-        p.exitMistCone.visibility = Math.sin(Math.min(1, exitT) * Math.PI) * (0.7 + 0.3 * p.bleedSeverity);
+        // Faint plume: peaks right after the breach and fades out by exitT 0.55 (u ~= 0.93)
+        p.exitMistCone.visibility = Math.sin((exitT / 0.55) * Math.PI) * (0.5 + 0.3 * p.bleedSeverity);
       }
     }
   }
@@ -1987,15 +1903,22 @@ export class BallisticsEngine {
     weapon: WeaponSpec,
     isThroughAndThrough: boolean,
     exitRatio: number,
-    parent: TransformNode
+    parent: TransformNode,
+    chordLength: number
   ): Mesh {
     const entryR = Math.max(0.0038, (weapon.permanentCavityMm / 1000) * 0.42);
     const rings = 14;
     const radial = 12;
     const pathArray: Vector3[][] = [];
+    // Strictly inside the interior chord [entry, exit]: the tube spans y in [inset, 1 - inset] (length < chord),
+    // both ends taper to a thin neck and the radius is capped by the chord length, so an oblique exit (e.g. a
+    // DE .50AE leaving at a grazing angle) can never push a wide red ring / cone out through the skin.
+    const chord = Math.max(0.002, chordLength);
+    const inset = Math.min(0.12, Math.max(0.03, 0.004 / chord));
+    const maxR = Math.max(0.0015, chord * 0.16);
 
     for (let i = 0; i <= rings; i++) {
-      const t = i / rings; // 0 = entry (local y=0), 1 = end (local y=1)
+      const t = i / rings; // 0 = entry end, 1 = far end of the tube (both strictly inside the chord)
       let radiusFactor = 1.0;
       if (isThroughAndThrough) {
         const belly = weapon.highVelocityYaw ? 0.75 * Math.sin(t * Math.PI) : 0.25 * Math.sin(t * Math.PI);
@@ -2008,11 +1931,14 @@ export class BallisticsEngine {
         radiusFactor = (1.0 + expand) * stopTaper;
       }
 
-      const r = entryR * radiusFactor;
+      const edge = Math.min(t, 1 - t) / 0.16;
+      const neck = 0.3 + 0.7 * (edge >= 1 ? 1 : edge * edge * (3 - 2 * edge));
+      const r = Math.min(maxR, entryR * radiusFactor) * neck;
+      const y = inset + t * (1 - 2 * inset);
       const ring: Vector3[] = [];
       for (let j = 0; j <= radial; j++) {
         const a = (j / radial) * Math.PI * 2;
-        ring.push(new Vector3(Math.cos(a) * r, t, Math.sin(a) * r));
+        ring.push(new Vector3(Math.cos(a) * r, y, Math.sin(a) * r));
       }
       pathArray.push(ring);
     }
@@ -2237,7 +2163,8 @@ export class BallisticsEngine {
         weapon,
         deflectionPoint ? false : proj.isThroughAndThrough,
         deflectionPoint ? 1.4 : proj.exitToEntryRatio,
-        bodyShotRoot
+        bodyShotRoot,
+        seg1Length
       );
       channelMesh.position.copyFrom(entry);
       alignUpAxis(channelMesh, tissueDir);
@@ -2251,7 +2178,8 @@ export class BallisticsEngine {
           weapon,
           proj.isThroughAndThrough,
           proj.exitToEntryRatio,
-          bodyShotRoot
+          bodyShotRoot,
+          seg2Length
         );
         channelMesh2.position.copyFrom(deflectionPoint);
         alignUpAxis(channelMesh2, seg2Dir);
@@ -2281,24 +2209,7 @@ export class BallisticsEngine {
               ? entryBaseDiam * 1.25
               : entryBaseDiam;
       const entryDecalSize = Math.min(0.036, rawEntryDecalSize);
-      if (isDetailed) {
-        const entryDisc = MeshBuilder.CreateDisc(
-          `entry_decal_${report.shotNumber}_${proj.pelletIndex}`,
-          { radius: entryDecalSize * 0.5, tessellation: 24 },
-          this.scene
-        );
-        entryDisc.rotation.x = Math.PI / 2;
-        entryDisc.material =
-          rangeTier === 'contact'
-            ? this.matEntryContact
-            : rangeTier === 'close'
-              ? this.matEntryClose
-              : rangeTier === 'intermediate'
-                ? this.matEntryIntermediate
-                : this.matEntryClean;
-        entryDisc.parent = entryMarker;
-        entryDisc.isPickable = false;
-      }
+      // Entry opening + abrasion collar + contusion halo: conformal skin decals in FirearmWoundVisuals (below)
       entryMarker.setEnabled(false);
 
       // 4b. Phase 4 Slow-Mo Skin Kinetic Ripple at Entry (High graphics mode only)
@@ -2341,6 +2252,14 @@ export class BallisticsEngine {
             retainedEnd: proj.isRetained ? end : null,
             trackLengthCm: proj.trackLengthCm,
             bodyParent: bodyShotRoot,
+            entryDiameter: entryDecalSize,
+            impactEnergy01: Math.max(
+              0,
+              Math.min(
+                1,
+                (0.5 * (weapon.projectileMassGrams / 1000) * report.ballistics.impactVelocityMs ** 2) / 2400
+              )
+            ),
           })
         : null;
 
@@ -2373,9 +2292,10 @@ export class BallisticsEngine {
           exitTentMesh = MeshBuilder.CreateCylinder(
             `exit_tent_${report.shotNumber}`,
             {
-              height: 0.022,
-              diameterTop: 0.005,
-              diameterBottom: Math.max(0.036, exitDiam * 0.92),
+              // Low skin mound (<= 6 mm), not a protruding cone
+              height: 0.006,
+              diameterTop: Math.max(0.008, exitDiam * 0.3),
+              diameterBottom: Math.max(0.026, exitDiam * 0.8),
               tessellation: 16,
             },
             this.scene
@@ -2540,7 +2460,12 @@ export class BallisticsEngine {
 
       // 6. Real-Time Rifle / Slug Temporary Cavity Shockwave Mesh (X-Ray only & transient!)
       let tempCavityMesh: Mesh | null = null;
-      const tempCavityTargetRadius = Math.min(0.055, report.ballistics.effectiveTempCavityCm / 100);
+      // Radius clamped to the interior chord too: the stretch cavity never bulges out through thin body parts
+      const tempCavityTargetRadius = Math.min(
+        0.055,
+        report.ballistics.effectiveTempCavityCm / 100,
+        Math.max(0.004, Vector3.Distance(entry, end) * 0.45)
+      );
       // Axially clipped to [entry, end]: the cavity ellipsoid never extends past exitPoint into open air
       const tempCavityHalfLen = Math.max(
         0.002,
@@ -2659,6 +2584,8 @@ export class BallisticsEngine {
         retainedBeacon,
         tempCavityMesh,
         tempCavityTargetRadius,
+        channelShown: false,
+        channel2Shown: false,
         tempCavityHalfLen,
         sprayDroplets,
         boneShards,
@@ -2913,7 +2840,7 @@ export class BallisticsEngine {
           const tentU = (u - 0.74) / 0.11;
           if (tentU > 0 && tentU <= 1) {
             p.exitTentMesh.isVisible = true;
-            p.exitTentMesh.scaling.set(0.7 + 0.4 * tentU, 0.25 + 1.25 * tentU, 0.7 + 0.4 * tentU);
+            p.exitTentMesh.scaling.set(0.7 + 0.3 * tentU, 0.2 + 0.8 * tentU, 0.7 + 0.3 * tentU);
           } else {
             p.exitTentMesh.isVisible = false;
           }
@@ -3061,8 +2988,8 @@ export class BallisticsEngine {
           }
 
           if (p.postExitTailMesh) {
-            p.postExitTailMesh.isVisible = !isSettled;
-            if (!isSettled) {
+            p.postExitTailMesh.isVisible = !isSettled && t < 0.6;
+            if (p.postExitTailMesh.isVisible) {
               const tailLen = Math.max(0.02, 0.32 * Math.min(1, 0.25 + t * 0.85));
               p.postExitTailMesh.scaling.set(1, tailLen, 1);
               p.postExitTailMesh.position.set(
@@ -3070,12 +2997,12 @@ export class BallisticsEngine {
                 p.end.y + p.seg2Dir.y * tailLen * 0.5,
                 p.end.z + p.seg2Dir.z * tailLen * 0.5
               );
-              p.postExitTailMesh.visibility = Math.max(0, 1 - t);
+              p.postExitTailMesh.visibility = Math.max(0, 1 - t / 0.6);
             }
           }
 
           for (const dr of p.sprayDroplets) {
-            const showDrop = t > 0.02 && !isSettled;
+            const showDrop = t > 0.02 && t < 0.65 && !isSettled;
             dr.mesh.isVisible = showDrop;
             if (showDrop) {
               const travel = dr.speed * Math.pow(t, 0.72);
@@ -3086,7 +3013,7 @@ export class BallisticsEngine {
               );
               const sc = Math.max(0.25, 1.15 - t * 0.75);
               dr.mesh.scaling.setAll(sc);
-              dr.mesh.visibility = Math.max(0, 1 - t);
+              dr.mesh.visibility = Math.max(0, 1 - t / 0.65);
             }
           }
         } else {
@@ -3107,6 +3034,14 @@ export class BallisticsEngine {
             p.tempCavityMesh.visibility = fade;
           }
         }
+      }
+
+      // Internal wound channel is X-Ray only (stays hidden, never peeks through skin, when X-Ray is off)
+      p.channelShown = p.channelMesh.isVisible;
+      p.channel2Shown = p.channelMesh2 !== null && p.channelMesh2.isVisible;
+      if (!this.xrayEnabled) {
+        p.channelMesh.isVisible = false;
+        if (p.channelMesh2) p.channelMesh2.isVisible = false;
       }
 
       // Deterministic spin / mushrooming / tumbling / fragments (pure f(u), after the engine placed the bullet)

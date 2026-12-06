@@ -28,6 +28,15 @@ import { isFiniteVector3, isOuterBodySkinMesh } from './stabEngine';
 import { getSharedBloodMaterials } from '../bloodMaterialFactory';
 import { StabHemodynamics, computeStabPhaseRevealFrac } from './stabHemodynamics';
 import { BLOOD_PRESETS, bloodColor4 } from './bloodPalette';
+import { rivuletPreset, SurfaceBloodFlow } from './clothBloodFlow';
+
+/**
+ * Layer-2 rivulet sort order on skin (strictly between the Layer-1 contusion halo and the Layer-3 wound opening).
+ * Firearm skin decals: halo 240 < rivulets 245 < wound 250. Stab: bruise 200 < rivulets 215 < slit 230.
+ */
+const SKIN_RIVULET_ALPHA_INDEX = { firearm: 245, stab: 215 } as const;
+const SKIN_RIVULET_Z_OFFSET = -4;
+const STAB_SLIT_RIM_RADIUS = 0.0085;
 
 const ARTERIAL_ORGANS = new Set<OrganId>(['heart', 'aorta']);
 const ARTERIAL_ZONES = new Set<AnatomicalZoneId>([
@@ -183,6 +192,10 @@ interface WoundBloodSite {
   liveDripProgress: number;
   /** Stab timeline phase gate (0..1 of final surface-blood extent); null = timeline finished */
   timelinePhaseFrac: number | null;
+  /** Constant reveal base used while a stab timeline is active (pure f(t), independent of real-time growth) */
+  readonly timelineBaseProgress: number;
+  /** Firearm + Stab skin rivulets: the shared surface-clamped builder (clothBloodFlow.ts), pure f(progress) */
+  readonly flows: SurfaceBloodFlow[];
 }
 
 interface ManagedParticleEntry {
@@ -350,39 +363,6 @@ function createClothWickingTexture(scene: Scene): DynamicTexture {
   return tex;
 }
 
-function createHematomaTexture(scene: Scene): DynamicTexture {
-  const tex = new DynamicTexture('tex_subcut_hematoma', { width: 256, height: 256 }, scene, true);
-  tex.hasAlpha = true;
-  const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
-  ctx.clearRect(0, 0, 256, 256);
-
-  const g = ctx.createRadialGradient(128, 128, 16, 128, 128, 118);
-  g.addColorStop(0.0, 'rgba(72, 16, 48, 0.68)');
-  g.addColorStop(0.45, 'rgba(92, 24, 62, 0.52)');
-  g.addColorStop(0.75, 'rgba(104, 34, 70, 0.24)');
-  g.addColorStop(1.0, 'rgba(96, 28, 64, 0.0)');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, 256, 256);
-
-  // Subtle mottled ecchymosis blotches
-  for (let i = 0; i < 14; i++) {
-    const ang = (i / 14) * Math.PI * 2 + (i % 3) * 0.25;
-    const r = 34 + (i % 4) * 16;
-    const bx = 128 + Math.cos(ang) * r;
-    const by = 128 + Math.sin(ang) * r;
-    const bg = ctx.createRadialGradient(bx, by, 2, bx, by, 26);
-    bg.addColorStop(0, 'rgba(78, 18, 56, 0.34)');
-    bg.addColorStop(1, 'rgba(78, 18, 56, 0)');
-    ctx.fillStyle = bg;
-    ctx.beginPath();
-    ctx.arc(bx, by, 26, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  tex.update();
-  return tex;
-}
-
 /**
  * Forensic 3D Blood Simulation System:
  * - Rich dark wet glossy dielectric crimson blood in all lighting (metallic = 0.0, emissive = Black, mirror-wet clearCoat)
@@ -408,14 +388,12 @@ export class BloodSimulationSystem {
   // Owned particle/cloth/bruise textures (created once, <= 256x256, NEVER disposed on shot clear)
   private readonly dropletTex: DynamicTexture;
   private readonly clothTex: DynamicTexture;
-  private readonly hematomaTex: DynamicTexture;
-  // Shared factory PBR blood materials (NEVER disposed here) + owned cloth/hematoma materials
+  // Shared factory PBR blood materials (NEVER disposed here) + owned slash cloth-wicking material
   private readonly matArterialDrop: PBRMaterial;
   private readonly matVenousDrop: PBRMaterial;
   private readonly matSkinStreak: PBRMaterial;
   private readonly matSkinStreakArterial: PBRMaterial;
   private readonly matClothStain: StandardMaterial;
-  private readonly matHematoma: StandardMaterial;
   private readonly matBloodPool: PBRMaterial;
   private readonly matCastOffSpatter: PBRMaterial;
 
@@ -424,6 +402,8 @@ export class BloodSimulationSystem {
   private poolCenterX = 0;
   private poolCenterZ = 0.02;
   private poolCurrentScale = 0;
+  /** X-Ray skin shell alpha applied to the skin rivulets */
+  private skinShellAlpha = 1;
   /** Stab replay timeline t driving the floor pool deterministically (null = live simulation) */
   private replayPoolT: number | null = null;
   private lastReplaySyncT = -1;
@@ -473,7 +453,6 @@ export class BloodSimulationSystem {
 
     this.dropletTex = createBloodDropletTexture(scene);
     this.clothTex = createClothWickingTexture(scene);
-    this.hematomaTex = createHematomaTexture(scene);
 
     const bloodMats = getSharedBloodMaterials(scene);
 
@@ -495,20 +474,9 @@ export class BloodSimulationSystem {
     this.matClothStain.specularColor = new Color3(0.18, 0.04, 0.05);
     this.matClothStain.specularPower = 48;
     this.matClothStain.backFaceCulling = false;
-    // Decal layer hierarchy: bruise (-2) < wound slit (-4) < blood stain/trail (-6)
+    // Slash-only cloth wicking disc (Firearm + Stab garments use the fabric-wick pipeline in clothBloodFlow.ts)
     this.matClothStain.zOffset = -6;
     this.matClothStain.disableDepthWrite = true;
-
-    // 5. Translucent subcutaneous hematoma (bruising) material
-    this.matHematoma = new StandardMaterial('mat_blood_hematoma', scene);
-    this.matHematoma.diffuseTexture = this.hematomaTex;
-    this.matHematoma.diffuseTexture.hasAlpha = true;
-    this.matHematoma.useAlphaFromDiffuseTexture = true;
-    this.matHematoma.emissiveColor = Color3.Black();
-    this.matHematoma.specularColor = new Color3(0.04, 0.02, 0.04);
-    this.matHematoma.backFaceCulling = false;
-    this.matHematoma.zOffset = -2;
-    this.matHematoma.disableDepthWrite = true;
 
     this.groundPoolMesh = MeshBuilder.CreateDisc(
       'ground_blood_pool_disc',
@@ -712,11 +680,25 @@ export class BloodSimulationSystem {
     const u = Math.max(0, Math.min(1, u01));
     let anyEnabled = false;
 
+    const timeLapseT01 = Math.pow(Math.min(1, this.timeLapseMinutes / 30), 0.62);
     for (const site of this.woundSites) {
       if (site.sourceMode !== 'firearm' || site.shotNumber < this.latestShotNumber) {
         site.root.setEnabled(true);
         anyEnabled = true;
+        if (site.sourceMode === 'firearm' && site.liveDripProgress !== 1) {
+          site.liveDripProgress = 1;
+          this.applyWoundSiteScale(site, timeLapseT01);
+        }
         continue;
+      }
+
+      // Firearm rivulet elongation is a pure f(u): meniscus at the rim right after the opening appears, heads
+      // reach full length at u = 1 (scrubbing backward / forward is exact; no real-time accumulation)
+      const revealStart = site.appearAtU + 0.03;
+      const reveal = Math.max(0, Math.min(1, (u - revealStart) / Math.max(0.05, 1 - revealStart)));
+      if (reveal !== site.liveDripProgress) {
+        site.liveDripProgress = reveal;
+        this.applyWoundSiteScale(site, timeLapseT01);
       }
 
       const shouldShow = u >= site.appearAtU;
@@ -788,6 +770,11 @@ export class BloodSimulationSystem {
     );
 
     const woundId = `firearm_${report.shotNumber}`;
+    // Opening radii matching FirearmWoundVisuals (entry core ~ calibre, exit = entry x exit/entry ratio)
+    const entryHoleRadius = Math.max(
+      0.0035,
+      Math.min(0.008, (report.weapon.permanentCavityMm / 1000) * 0.55)
+    ) * (report.weapon.pelletCount > 1 && !report.weapon.isSlug ? 0.7 : 1);
 
     for (let i = 0; i < selected.length; i++) {
       const proj = selected[i];
@@ -836,6 +823,7 @@ export class BloodSimulationSystem {
         isEmbedded: false,
         startEnabled: false,
         liftSlot: report.shotNumber % 15,
+        rimRadius: entryHoleRadius,
       });
 
       // 2. Exit wound blood site + Deferred Forward-spatter cone (hidden until u >= 0.85)
@@ -881,6 +869,7 @@ export class BloodSimulationSystem {
           isEmbedded: false,
           startEnabled: false,
           liftSlot: report.shotNumber % 15,
+          rimRadius: Math.min(0.02, entryHoleRadius * Math.max(1.4, Math.min(2.8, proj.exitToEntryRatio)) * 1.3),
         });
       }
     }
@@ -934,6 +923,8 @@ export class BloodSimulationSystem {
       isEmbedded: input.isEmbedded,
       startEnabled: true,
       liftSlot: input.zOffsetSlot,
+      // Slit gape/half-length below centre: rivulets start under the slit, which is drawn on top (Layer 3)
+      rimRadius: STAB_SLIT_RIM_RADIUS,
     });
 
     // Optional immediate exit wound if caller passed exitPoint synchronously
@@ -988,6 +979,8 @@ export class BloodSimulationSystem {
       isEmbedded: input.isEmbedded,
       startEnabled: true,
       liftSlot: input.zOffsetSlot,
+      // Slit gape/half-length below centre: rivulets start under the slit, which is drawn on top (Layer 3)
+      rimRadius: STAB_SLIT_RIM_RADIUS,
     });
 
     this.pruneExcessWoundSites();
@@ -1130,6 +1123,7 @@ export class BloodSimulationSystem {
     const fullTarget = Math.max(t01, site.liveDripProgress, floorMin);
     const clampedReveal = Math.max(0.05, Math.min(1, reveal01));
     const effective = fullTarget * clampedReveal;
+    for (const f of site.flows) f.apply(effective);
 
     for (let i = 0; i < site.meshes.length; i++) {
       const m = site.meshes[i];
@@ -1636,14 +1630,31 @@ export class BloodSimulationSystem {
     for (let i = this.woundSites.length - 1; i >= 0; i--) {
       const site = this.woundSites[i];
       if (site.woundId !== woundId) continue;
-      for (const m of site.meshes) m.dispose(false, false);
-      site.root.dispose(true, false);
+      this.disposeWoundSite(site);
       this.woundSites.splice(i, 1);
     }
     for (let i = this.activeParticleSystems.length - 1; i >= 0; i--) {
       if (this.activeParticleSystems[i].woundId !== woundId) continue;
       this.disposeParticleSystemSafely(this.activeParticleSystems[i].ps);
       this.activeParticleSystems.splice(i, 1);
+    }
+  }
+
+  /** Disposes every mesh, rivulet (own material + root) and the root of one blood site. */
+  private disposeWoundSite(site: WoundBloodSite): void {
+    for (const m of site.meshes) {
+      if (!m.isDisposed()) m.dispose(false, false);
+    }
+    for (const f of site.flows) f.dispose();
+    site.flows.length = 0;
+    if (!site.root.isDisposed()) site.root.dispose(true, false);
+  }
+
+  /** X-Ray outer-shell opacity: skin rivulets fade exactly like the skin they run on (never toggles X-Ray). */
+  setOuterShellAlpha(skinAlpha: number): void {
+    this.skinShellAlpha = Math.max(0, Math.min(1, skinAlpha));
+    for (const site of this.woundSites) {
+      for (const f of site.flows) f.setShellAlpha(this.skinShellAlpha);
     }
   }
 
@@ -1657,10 +1668,7 @@ export class BloodSimulationSystem {
     const maxWoundSites = this.graphicsMode === 'smooth' ? 24 : 36;
     while (this.woundSites.length > maxWoundSites) {
       const oldest = this.woundSites.shift();
-      if (oldest) {
-        for (const m of oldest.meshes) m.dispose(false, false);
-        oldest.root.dispose(true, false);
-      }
+      if (oldest) this.disposeWoundSite(oldest);
     }
   }
 
@@ -1994,6 +2002,8 @@ export class BloodSimulationSystem {
     startEnabled: boolean;
     liftSlot: number;
     addSkinSplatterDots?: boolean;
+    /** Radius (m) of the wound opening: rivulets start just below its lower rim */
+    rimRadius?: number;
   }): void {
     const siteId = `blood_site_${opts.woundId}_${Math.floor(Math.random() * 10000)}`;
     const root = new TransformNode(siteId, this.scene);
@@ -2026,10 +2036,92 @@ export class BloodSimulationSystem {
     let clothStainMesh: Mesh | null = null;
     let clothBaseScale = 0.032;
     let clothMaxScale = 0.135;
-    let hematomaMesh: Mesh | null = null;
-    let hematomaIsDecal = false;
-    let hematomaMaxScale = 0.085;
-    let hematomaIntensity = opts.heavyBruising ? 0.92 : 0.56;
+    const hematomaMesh: Mesh | null = null;
+    const hematomaIsDecal = false;
+    const hematomaMaxScale = 0.085;
+    const hematomaIntensity = opts.heavyBruising ? 0.92 : 0.56;
+    const flows: SurfaceBloodFlow[] = [];
+
+    // ---- Firearm + Stab: ONE shared rivulet path (clothBloodFlow.SurfaceBloodFlow) ----
+    // The wound opening + contusion halo are owned by the wound decal layers (FirearmWoundVisuals /
+    // stabDecalLayers) and garment soak + garment rivulets by the fabric pipeline (ballisticsEngine.buildClothSoak /
+    // StabDecalLayerSet), so this site builds NO flat cloth disc, NO flat hematoma plane and NO legacy ribbon:
+    // only slender skin rivulets from the wound's LOWER rim (Layer 2), and none at all for garment hits.
+    if (opts.sourceMode === 'firearm' || opts.sourceMode === 'stab') {
+      if (opts.surfaceType !== 'cloth') {
+        const sev = Math.max(
+          0,
+          Math.min(
+            1,
+            0.18 +
+              Math.max(0, opts.momentumFactor - 0.55) * 0.24 +
+              (opts.isArterial ? 0.3 : 0) +
+              (opts.isExit ? 0.12 : 0)
+          )
+        );
+        const lowDetail = this.graphicsMode === 'smooth';
+        const preset = rivuletPreset(opts.isExit ? 'exit' : 'entry', sev, lowDetail);
+        const holeRadius = Math.max(0.004, Math.min(0.022, opts.rimRadius ?? (opts.isExit ? 0.009 : 0.005)));
+        const flowSeed = hashSeed(
+          `${opts.woundId}_${opts.isExit ? 'exit' : 'entry'}_flow`,
+          Math.round((opts.worldPos.x + opts.worldPos.y * 3 + opts.worldPos.z * 7) * 1000)
+        );
+        const flow = new SurfaceBloodFlow({
+          scene: this.scene,
+          name: `${siteId}_rivulet`,
+          origin: opts.worldPos,
+          normal: nWorld,
+          // Streams emerge strictly BELOW the lower rim of the opening (never over the wound centre)
+          rimRadius: holeRadius * 1.35,
+          seed: flowSeed * 0.001 + (opts.isExit ? 17 : 0),
+          severity: sev,
+          streamCount: preset.streamCount,
+          maxLength: preset.maxLength,
+          baseWidth: preset.baseWidth,
+          start: 0,
+          end: 1,
+          alphaIndex: SKIN_RIVULET_ALPHA_INDEX[opts.sourceMode],
+          zOffset: SKIN_RIVULET_Z_OFFSET,
+          lowDetail,
+        });
+        flow.setParent(root);
+        flow.setShellAlpha(this.skinShellAlpha);
+        flows.push(flow);
+      }
+      root.setEnabled(opts.startEnabled);
+      const initialLive = opts.sourceMode === 'firearm' ? 0 : opts.isEmbedded ? 0.48 : 0.62;
+      this.woundSites.push({
+        woundId: opts.woundId,
+        sourceMode: opts.sourceMode,
+        shotNumber: opts.shotNumber,
+        appearAtU: opts.appearAtU,
+        root,
+        meshes,
+        worldOriginLocal: posLocal,
+        normalLocal: nLocal,
+        isArterial: opts.isArterial,
+        isExit: opts.isExit,
+        surfaceType: opts.surfaceType,
+        streakRibbons,
+        overhangDropOffs,
+        clothStainMesh: null,
+        clothBaseScale,
+        clothMaxScale,
+        hematomaMesh: null,
+        hematomaIsDecal: false,
+        hematomaMaxScale,
+        hematomaIntensity,
+        pendingSpatter: opts.pendingSpatter,
+        spurtTimer: 0,
+        isEmbedded: opts.isEmbedded,
+        withdrawalSurgeRemainingSec: 0,
+        liveDripProgress: initialLive,
+        timelinePhaseFrac: opts.sourceMode === 'stab' ? 0 : null,
+        timelineBaseProgress: initialLive,
+        flows,
+      });
+      return;
+    }
 
     if (opts.surfaceType === 'cloth') {
       // Cloth Wicking Stain: realistic anatomical fabric soak disc (strictly clamped <= 7.2 cm diameter
@@ -2056,8 +2148,8 @@ export class BloodSimulationSystem {
       `${opts.woundId}_${opts.isExit ? 'exit' : 'entry'}`,
       Math.round((opts.worldPos.x + opts.worldPos.y + opts.worldPos.z) * 1000)
     );
-    const isHeavyFlow =
-      opts.isArterial || opts.isExit || opts.sourceMode === 'stab' || opts.sourceMode === 'slash';
+    // Legacy ribbon path below is Slash-only (Firearm + Stab returned above via SurfaceBloodFlow)
+    const isHeavyFlow = true;
     const primaryMaxSteps =
       this.graphicsMode === 'smooth'
         ? isHeavyFlow
@@ -2297,35 +2389,7 @@ export class BloodSimulationSystem {
       }
     }
 
-    // Subcutaneous Hematoma (bluish-purple contusion halo around skin wound).
-    // Stab bruises are owned by the skin-only, t-driven decal layer (stabDecalLayers.ts), never built here.
-    if (opts.surfaceType !== 'cloth' && opts.sourceMode !== 'slash' && opts.sourceMode !== 'stab') {
-      const rawHemScale =
-        (opts.isExit ? 0.115 : 0.078) *
-        Math.min(1.65, 0.85 + opts.momentumFactor * 0.42);
-      hematomaMaxScale = opts.sourceMode === 'firearm' ? Math.min(0.068, rawHemScale) : rawHemScale;
-      hematomaIntensity = Math.min(
-        1,
-        (opts.heavyBruising ? 0.94 : 0.62) * (0.85 + opts.momentumFactor * 0.2)
-      );
-
-      {
-        const plane = MeshBuilder.CreatePlane(`${siteId}_hematoma`, { size: 1 }, this.scene);
-        plane.material = this.matHematoma;
-        plane.isPickable = false;
-        plane.metadata = { isBloodVisual: true };
-        plane.parent = root;
-        const bruWorld = opts.worldPos.add(nWorld.scale(0.0016 + liftExtra));
-        plane.position.copyFrom(Vector3.TransformCoordinates(bruWorld, invBodyWorldMat));
-        plane.rotationQuaternion = makeAlignedQuat();
-        const initScale = hematomaMaxScale * 0.38;
-        plane.scaling.set(initScale, initScale, 1);
-        plane.visibility = 0.24 * hematomaIntensity;
-        hematomaIsDecal = false;
-        hematomaMesh = plane;
-        meshes.push(plane);
-      }
-    }
+    // Contusion halos: firearm -> FirearmWoundVisuals (conformal decal), stab -> stabDecalLayers (skin bruise).
 
     root.setEnabled(opts.startEnabled);
 
@@ -2354,10 +2418,10 @@ export class BloodSimulationSystem {
       spurtTimer: 0,
       isEmbedded: opts.isEmbedded,
       withdrawalSurgeRemainingSec: 0,
-      liveDripProgress:
-        opts.sourceMode === 'firearm' ? 0.10 : opts.isEmbedded ? 0.48 : 0.62,
-      // Stab sites start at the Phase 1 seep gate and are driven by the stab timeline t
-      timelinePhaseFrac: opts.sourceMode === 'stab' ? 0 : null,
+      liveDripProgress: opts.isEmbedded ? 0.48 : 0.62,
+      timelinePhaseFrac: null,
+      timelineBaseProgress: opts.isEmbedded ? 0.48 : 0.62,
+      flows,
     });
   }
 
@@ -2417,8 +2481,10 @@ export class BloodSimulationSystem {
 
   private applyWoundSiteScale(site: WoundBloodSite, timeLapseT01: number): void {
     const floorMin = site.sourceMode === 'stab' || site.sourceMode === 'slash' ? 0.48 : 0;
-    const effectiveT01 =
-      Math.max(timeLapseT01, site.liveDripProgress, floorMin) * (site.timelinePhaseFrac ?? 1);
+    // While a stab timeline is active the base is a constant -> surface blood is a pure f(t) when scrubbing
+    const base = site.timelinePhaseFrac !== null ? site.timelineBaseProgress : site.liveDripProgress;
+    const effectiveT01 = Math.max(timeLapseT01, base, floorMin) * (site.timelinePhaseFrac ?? 1);
+    for (const f of site.flows) f.apply(effectiveT01);
 
     // Progressive zero-raycast downward blood trickle animation via subMeshes[0].indexCount
     for (const streak of site.streakRibbons) {
@@ -2550,7 +2616,8 @@ export class BloodSimulationSystem {
           this.onSurgeBloodLossMl?.(surgeMlPerSec * dt);
         }
         const maxLive = site.sourceMode === 'stab' && site.isEmbedded ? 0.68 : 1.0;
-        if (site.liveDripProgress < maxLive) {
+        const deterministic = site.sourceMode === 'firearm' || site.timelinePhaseFrac !== null;
+        if (!deterministic && site.liveDripProgress < maxLive) {
           const baseGrowth = site.sourceMode === 'firearm' ? 0.075 : 0.115;
           site.liveDripProgress = Math.min(
             maxLive,
@@ -2753,13 +2820,7 @@ export class BloodSimulationSystem {
     }
     this.castOffSpatterMeshes.length = 0;
 
-    for (const site of this.woundSites) {
-      for (const m of site.meshes) {
-        m.material = null;
-        m.dispose(false, false);
-      }
-      site.root.dispose(true, false);
-    }
+    for (const site of this.woundSites) this.disposeWoundSite(site);
     this.woundSites.length = 0;
 
     this.restoreOriginalSkinColors();
@@ -2783,10 +2844,8 @@ export class BloodSimulationSystem {
       this.groundPoolMesh.dispose(false, false);
     }
     this.matClothStain.dispose(false, false);
-    this.matHematoma.dispose(false, false);
     this.dropletTex.dispose();
     this.clothTex.dispose();
-    this.hematomaTex.dispose();
     if (!this.bodyBloodRoot.isDisposed()) this.bodyBloodRoot.dispose(false, false);
     if (!this.worldBloodRoot.isDisposed()) this.worldBloodRoot.dispose(false, false);
   }

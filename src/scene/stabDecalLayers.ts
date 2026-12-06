@@ -15,12 +15,13 @@ import {
 } from '@babylonjs/core';
 import type { MeshClass, SurfaceType } from '../types';
 import { computeStabSlitDecalFrame, shallowDecalDepth } from './bladeBuilder';
-import { computeStabClothSoakFrac } from './stabHemodynamics';
+import { computeStabClothSoakFrac, createSeededRng } from './stabHemodynamics';
 import {
   buildFabricWickMap,
   computeGravityDecalAngle,
   type FabricWickMap,
   paintFabricWick,
+  rivuletPreset,
   SurfaceBloodFlow,
 } from './clothBloodFlow';
 import { isFleshHit } from './meshClassifier';
@@ -29,14 +30,17 @@ import { STAB_DECAL_Z_OFFSET } from './woundMaterials';
 
 /**
  * Multi-layer stab decals (skin vs. clothing), driven purely by the replay timeline `t`:
- * - Bruise: soft radial subcutaneous contusion, projected ONLY onto the skin (flesh/mixed) mesh.
- * - Soaked blood stain: projected onto each clothing mesh the stab ray crosses on its way to the skin.
+ * - Bruise (Layer 1, skin): soft radial subcutaneous contusion, projected ONLY onto the skin (flesh/mixed) mesh.
+ * - Soaked blood stain (Layer 1, garment): translucent crimson wick on each clothing mesh the stab line crosses.
+ * - Rivulets (Layer 2): shared SurfaceBloodFlow streams from the soak's lower rim.
+ * - Fabric tear (Layer 3, garment): crisp dark fusiform blade cut aligned to the blade roll, ON TOP of the soak
+ *   (never a standalone round blotch). The skin slit (Layer 3, skin) is built by bladeBuilder.createWoundDecalMesh.
  * Geometry is built ONCE at max size; expansion/opacity come from texture UV transform + material alpha,
  * never from `mesh.scaling` (CreateDecal vertices live in source-mesh space and would float/clip).
  */
 
-/** Explicit alpha sort order so equal-distance decals always blend bruise -> slit -> stain. */
-export const STAB_DECAL_ALPHA_INDEX = { bruise: 200, woundSlit: 210, bloodStain: 220 } as const;
+/** Explicit alpha sort order (3-layer hierarchy): bruise / cloth soak -> rivulets -> wound slit / fabric tear. */
+export const STAB_DECAL_ALPHA_INDEX = { bruise: 200, bloodStain: 205, flow: 215, woundSlit: 230, clothTear: 232 } as const;
 
 interface OuterMeshMeta {
   readonly isCharacterMesh?: boolean;
@@ -160,7 +164,7 @@ const CLOTH_SOAK_STEPS = 240;
 // Layer meshes
 // ---------------------------------------------------------------------------
 
-type LayerKind = 'bruise' | 'clothStain';
+type LayerKind = 'bruise' | 'clothStain' | 'tear';
 
 interface DecalLayer {
   readonly kind: LayerKind;
@@ -296,6 +300,86 @@ function buildClothStainLayer(
   return { kind: 'clothStain', mesh, material: mat, texture, isExit, intensity: 1, wick, lastSoakStep: -1 };
 }
 
+const TEAR_TEX_SIZE = 128;
+
+/** Crisp dark linear fabric tear (fusiform, frayed fibre edges); +U = blade cutting axis. */
+function createFabricTearTexture(scene: Scene, name: string, seed: number, isExit: boolean): DynamicTexture {
+  const s = TEAR_TEX_SIZE;
+  const tex = new DynamicTexture(name, { width: s, height: s }, scene, true);
+  tex.hasAlpha = true;
+  tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+  tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+  const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+  ctx.clearRect(0, 0, s, s);
+  const rng = createSeededRng((Math.floor(seed * 977) ^ 0x7ea5) >>> 0);
+  const c = s * 0.5;
+  const hl = s * 0.4;
+  const hg = s * (isExit ? 0.06 : 0.045);
+  const fus = (l: number, g: number): void => {
+    ctx.beginPath();
+    ctx.moveTo(c - l, c);
+    ctx.bezierCurveTo(c - l * 0.5, c - g * 1.33, c + l * 0.5, c - g * 1.33, c + l, c);
+    ctx.bezierCurveTo(c + l * 0.5, c + g * 1.33, c - l * 0.5, c + g * 1.33, c - l, c);
+    ctx.closePath();
+  };
+  // Wet, slightly darker fabric margin hugging the cut
+  ctx.fillStyle = 'rgba(70, 8, 16, 0.55)';
+  fus(hl + 4, hg * 2.1 + 2);
+  ctx.fill();
+  // Frayed fibre ends across both lips
+  ctx.strokeStyle = 'rgba(38, 4, 9, 0.85)';
+  ctx.lineWidth = 0.9;
+  for (let i = 0; i < 26; i++) {
+    const x = c - hl * 0.9 + rng() * hl * 1.8;
+    const prof = 1 - ((x - c) / hl) ** 2;
+    const side = rng() < 0.5 ? -1 : 1;
+    const y0 = c + side * hg * Math.max(0.2, prof);
+    ctx.beginPath();
+    ctx.moveTo(x, y0);
+    ctx.lineTo(x + (rng() - 0.5) * 3, y0 + side * (1.5 + rng() * 3.5) * Math.max(0.3, prof));
+    ctx.stroke();
+  }
+  // Dark open cut (blood-soaked depth, deep ruby -> near black at the centre line)
+  ctx.fillStyle = 'rgba(30, 3, 8, 0.97)';
+  fus(hl, hg);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(12, 1, 3, 0.98)';
+  fus(hl * 0.85, hg * 0.45);
+  ctx.fill();
+  tex.update();
+  return tex;
+}
+
+function buildClothTearLayer(
+  scene: Scene,
+  name: string,
+  hit: ClothHit,
+  bladeAngle: number,
+  slitWidthCm: number,
+  seed: number,
+  isExit: boolean
+): DecalLayer | null {
+  // Square canvas; the painted cut spans 80% -> cut length ~ blade width
+  const extent = Math.max(0.012, Math.min(0.07, slitWidthCm * CM_TO_WORLD * (isExit ? 1.32 : 1.24)));
+  const mesh = projectDecal(name, hit.mesh, hit.point, hit.normal.clone().normalize(), bladeAngle, extent, extent);
+  if (!mesh) return null;
+  const texture = createFabricTearTexture(scene, `${name}_tex`, seed, isExit);
+  const mat = new StandardMaterial(`${name}_mat`, scene);
+  mat.diffuseTexture = texture;
+  mat.useAlphaFromDiffuseTexture = true;
+  mat.diffuseColor = Color3.White();
+  mat.specularColor = new Color3(0.22, 0.08, 0.09);
+  mat.specularPower = 64;
+  mat.emissiveColor = Color3.Black();
+  mat.backFaceCulling = false;
+  mat.disableDepthWrite = true;
+  mat.zOffset = STAB_DECAL_Z_OFFSET.woundSlit;
+  mat.alpha = 0;
+  mesh.material = mat;
+  mesh.alphaIndex = STAB_DECAL_ALPHA_INDEX.clothTear;
+  return { kind: 'tear', mesh, material: mat, texture, isExit, intensity: 1 };
+}
+
 export interface StabDecalSideInput {
   readonly skinMesh: AbstractMesh | null;
   readonly point: Vector3;
@@ -377,10 +461,23 @@ export class StabDecalLayerSet {
           side.isExit
         );
         if (stain) this.layers.push(stain);
-        // Outermost garment (last hit): 3-5 streams run down dress -> skirt -> legs as the soak advances
+        // Layer 3 on every crossed garment: crisp blade-aligned fabric cut on top of the soak
+        const tear = buildClothTearLayer(
+          opts.scene,
+          `${opts.namePrefix}_clothtear_${tag}_${i}`,
+          hit,
+          frame.angle,
+          side.slitWidthCm,
+          opts.seed + i * 5.7 + (side.isExit ? 31 : 0),
+          side.isExit
+        );
+        if (tear) this.layers.push(tear);
+        // Outermost garment (last hit): slender streams run down dress -> skirt -> legs as the soak advances
         if (stain && i === clothHits.length - 1) {
           const sev = this.severity;
+          const preset = rivuletPreset(side.isExit ? 'exit' : 'entry', sev);
           const extent = Math.max(0.12, Math.min(0.24, side.slitWidthCm * CM_TO_WORLD * (7 + 4 * sev)));
+          const slitHalf = side.slitWidthCm * CM_TO_WORLD * 0.5;
           this.flows.push({
             isExit: side.isExit,
             flow: new SurfaceBloodFlow({
@@ -388,16 +485,17 @@ export class StabDecalLayerSet {
               name: `${opts.namePrefix}_clothflow_${tag}`,
               origin: hit.point,
               normal: hit.normal,
-              rimRadius: extent * (0.32 + 0.22 * sev) * 0.42,
+              // Streams emerge below the cut (never over it)
+              rimRadius: Math.max(slitHalf * 0.95, extent * (0.32 + 0.22 * sev) * 0.3),
               seed: opts.seed * 3.7 + (side.isExit ? 29 : 0),
               severity: sev,
-              streamCount: 3 + Math.round(2 * sev),
-              maxLength: 0.14 + 0.66 * sev,
-              baseWidth: 0.005 + 0.005 * sev,
+              streamCount: preset.streamCount,
+              maxLength: preset.maxLength,
+              baseWidth: preset.baseWidth * 1.15,
               start: 0.36,
               end: 1.0,
-              alphaIndex: STAB_DECAL_ALPHA_INDEX.bloodStain + 2,
-              zOffset: STAB_DECAL_Z_OFFSET.bloodStain,
+              alphaIndex: STAB_DECAL_ALPHA_INDEX.flow,
+              zOffset: STAB_DECAL_Z_OFFSET.flow,
             }),
           });
         }
@@ -463,6 +561,13 @@ export class StabDecalLayerSet {
     }
     for (const l of this.layers) {
       if (l.mesh.isDisposed()) continue;
+      if (l.kind === 'tear') {
+        // Same reveal as the skin slit (crisp cut appears at blade contact / exit breach)
+        const a = (l.isExit ? this.exitReveal : this.entryReveal) * this.clothAlpha;
+        l.material.alpha = a;
+        l.mesh.isVisible = a > 0.002;
+        continue;
+      }
       const g =
         l.kind === 'bruise'
           ? l.isExit

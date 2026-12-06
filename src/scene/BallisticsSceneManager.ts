@@ -2177,6 +2177,7 @@ export class BallisticsSceneManager {
     this.stabController?.setXRayState(st.enabled, st.opacity);
     const shell = computeOuterShellAlpha(st.enabled, st.opacity);
     this.orificeBleeding?.setOuterShellAlpha(shell.skin, shell.cloth);
+    this.bloodSystem?.setOuterShellAlpha(shell.skin);
     this.slashController?.setXRayMode(st.enabled);
     this.traumaRegistry.setXRayVisible(st.enabled);
     this.organManager.reapplyUserHiddenState();
