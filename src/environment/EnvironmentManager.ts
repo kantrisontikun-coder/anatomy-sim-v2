@@ -20,6 +20,8 @@ import { buildBambooPreset } from './presets/BambooPreset';
 import { buildBeachPreset } from './presets/BeachPreset';
 import { buildNeonCityPreset } from './presets/NeonCityPreset';
 import { buildStudioPreset } from './presets/StudioPreset';
+import { buildAncientSanctuaryPreset } from './presets/AncientSanctuaryPreset';
+import { buildFrozenAuroraPreset } from './presets/FrozenAuroraPreset';
 import { computeTimeOfDayLighting, SkyAndIblSystem } from './SkyAndIblSystem';
 import { EnvGlowController } from './shared/envGlow';
 import type {
@@ -357,6 +359,12 @@ export class EnvironmentManager {
         break;
       case 'neon_city':
         this.activePreset = buildNeonCityPreset(ctx);
+        break;
+      case 'ancient_sanctuary':
+        this.activePreset = buildAncientSanctuaryPreset(ctx);
+        break;
+      case 'frozen_aurora':
+        this.activePreset = buildFrozenAuroraPreset(ctx);
         break;
       case 'studio':
       default:
