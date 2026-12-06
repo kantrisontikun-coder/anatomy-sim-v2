@@ -375,12 +375,13 @@ export function computeTimeOfDayLighting(
     iblIntensity *= 1.02;
   } else if (preset === 'bamboo') {
     // Lush misty bamboo canopy: cooler emerald ambient bounce + richer atmospheric fog
-    fogDensity = lerp(0.026, 0.036, nightFactor * 0.5 + goldenFactor * 0.5);
-    fogColor = Color3.Lerp(
-      fogColor,
-      Color3.Lerp(new Color3(0.32, 0.48, 0.38), new Color3(0.04, 0.09, 0.08), nightFactor),
-      0.42
-    );
+    fogDensity = lerp(0.048, 0.056, nightFactor * 0.5 + goldenFactor * 0.5);
+    // Pure-green exponential haze: the 30m bamboo ring dissolves into jade mist (no warm/yellow cast)
+    const forestHaze = Color3.Lerp(new Color3(0.3, 0.47, 0.34), new Color3(0.025, 0.065, 0.04), nightFactor);
+    fogColor = Color3.Lerp(fogColor, forestHaze, 0.82);
+    skyHorizon = forestHaze.clone();
+    skyMid = Color3.Lerp(skyMid, forestHaze.scale(0.95), 0.85);
+    skyZenith = Color3.Lerp(skyZenith, forestHaze.scale(0.8), 0.5);
     hemiGroundColor = Color3.Lerp(hemiGroundColor, new Color3(0.14, 0.24, 0.12), 0.58);
     hemiSkyColor = Color3.Lerp(hemiSkyColor, new Color3(0.68, 0.88, 0.72), dayFactor * 0.26);
     keyIntensity *= 0.92;
@@ -403,6 +404,15 @@ export function computeTimeOfDayLighting(
     iblIntensity = lerp(iblIntensity * 0.92, 0.72, nightFactor);
     bloomWeight = lerp(bloomWeight, 0.52, nightFactor * 0.85);
     exposure = lerp(exposure, 1.06, nightFactor);
+    // Overcast daylight: flat grey-blue sky, softer key, stronger diffuse sky bounce
+    const overcast = dayFactor * (1 - goldenFactor * 0.6);
+    const cloudDeck = new Color3(0.5, 0.53, 0.57);
+    skyZenith = Color3.Lerp(skyZenith, cloudDeck.scale(0.82), overcast * 0.8);
+    skyMid = Color3.Lerp(skyMid, cloudDeck, overcast * 0.8);
+    skyHorizon = Color3.Lerp(skyHorizon, cloudDeck.scale(1.1), overcast * 0.75);
+    fogColor = Color3.Lerp(fogColor, new Color3(0.42, 0.45, 0.49), overcast * 0.7);
+    keyIntensity *= 1 - overcast * 0.32;
+    hemiIntensity *= 1 + overcast * 0.22;
   } else if (preset === 'studio') {
     // Clean neutral 3-point forensic studio lighting calibrated to dark / neutral / light theme
     // Still responds subtly in color temperature when user scrubs time-of-day
@@ -444,11 +454,30 @@ export function computeTimeOfDayLighting(
     iblIntensity = themeLight ? 0.86 : themeNeutral ? 0.82 : 0.78;
     bloomWeight = 0.14;
 
+    // Lab 0-24h: daylight through skylight/back window by day -> Darkroom Inspection Mode at night
+    // (dimmed ambient + crisp near-overhead key softbox; key stays color-neutral for organ/wound fidelity)
+    const darkroom = smoothstep(0.15, 0.85, nightFactor);
+    const overheadKey = new Vector3(-0.1, -0.97, -0.22).normalize();
+    const labKeyDir = Vector3.Lerp(studioKeyDir, overheadKey, darkroom * 0.8).normalize();
+    hemiIntensity *= lerp(1, 0.36, darkroom);
+    fillIntensity *= lerp(1, 0.45, darkroom);
+    rimIntensity *= lerp(1, 0.82, darkroom);
+    keyIntensity *= lerp(1, 1.06, darkroom);
+    iblIntensity *= lerp(1, 0.62, darkroom);
+    keyColor = Color3.Lerp(keyColor, new Color3(1.0, 0.99, 0.97), darkroom);
+    rimColor = Color3.Lerp(rimColor, new Color3(0.62, 0.8, 1.0), darkroom * 0.6);
+    const roomDim = lerp(1, 0.5, darkroom);
+    skyZenith = skyZenith.scale(roomDim);
+    skyMid = skyMid.scale(roomDim);
+    skyHorizon = skyHorizon.scale(roomDim);
+    skyNadir = skyNadir.scale(roomDim);
+    fogColor = fogColor.scale(roomDim);
+
     return {
       hour,
       sunDirection,
       moonDirection,
-      keyLightDirection: studioKeyDir,
+      keyLightDirection: labKeyDir,
       sunElevationRad,
       dayFactor,
       nightFactor,
@@ -475,6 +504,14 @@ export function computeTimeOfDayLighting(
       iblIntensity,
       bloomWeight,
     };
+  }
+
+  // Keep the key light on the central character close to color-neutral so skin/organ/wound colors stay readable
+  // in tinted scenes; mood comes from fog, rim light, sky and the environment GlowLayer instead.
+  const keyNeutralize = preset === 'bamboo' ? 0.6 : preset === 'neon_city' ? 0.55 : preset === 'beach' ? 0.25 : 0;
+  if (keyNeutralize > 0) {
+    const lum = keyColor.r * 0.2126 + keyColor.g * 0.7152 + keyColor.b * 0.0722;
+    keyColor = Color3.Lerp(keyColor, new Color3(lum, lum, lum), keyNeutralize);
   }
 
   return {

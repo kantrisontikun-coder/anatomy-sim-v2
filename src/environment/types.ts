@@ -1,5 +1,6 @@
 import type { Color3, Scene, TransformNode, Vector3 } from '@babylonjs/core';
 import type { BackgroundPreset } from '../types';
+import type { EnvGlowApi } from './shared/envGlow';
 
 export type EnvironmentPresetId = 'studio' | 'beach' | 'bamboo' | 'neon_city';
 export type EnvironmentQualityMode = 'high' | 'performance';
@@ -31,8 +32,8 @@ export interface EnvironmentPresetMeta {
 export const ENVIRONMENT_PRESETS: readonly EnvironmentPresetMeta[] = [
   {
     id: 'studio',
-    labelTh: 'สตูดิโอกายวิภาค',
-    labelEn: 'Anatomical Studio',
+    labelTh: 'ห้องแล็บกายวิภาค',
+    labelEn: 'Anatomical Inspection Lab',
     icon: '🧪',
     accent: '#2dd4bf',
   },
@@ -104,6 +105,8 @@ export interface EnvironmentPresetContext {
   readonly rootNode: TransformNode;
   readonly quality: EnvironmentQualityMode;
   readonly studioTheme: BackgroundPreset;
+  /** Single shared include-only environment GlowLayer (neon, lanterns, monitors, bioluminescent foam). */
+  readonly glow: EnvGlowApi;
 }
 
 export interface EnvironmentPresetInstance {

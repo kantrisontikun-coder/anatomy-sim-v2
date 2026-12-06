@@ -21,6 +21,7 @@ import { buildBeachPreset } from './presets/BeachPreset';
 import { buildNeonCityPreset } from './presets/NeonCityPreset';
 import { buildStudioPreset } from './presets/StudioPreset';
 import { computeTimeOfDayLighting, SkyAndIblSystem } from './SkyAndIblSystem';
+import { EnvGlowController } from './shared/envGlow';
 import type {
   EnvironmentPresetId,
   EnvironmentPresetInstance,
@@ -98,6 +99,8 @@ export class EnvironmentManager {
 
   // Filmic ACES + Selective Bloom + MSAA pipeline
   private readonly pipeline: DefaultRenderingPipeline;
+  // Single shared include-only environment GlowLayer (neon, lanterns, monitors, foam)
+  private readonly glow: EnvGlowController;
   private readonly attachedCameras = new Set<Camera>();
   private readonly newCamObserver: Observer<Camera> | null;
   private readonly removeCamObserver: Observer<Camera> | null;
@@ -179,6 +182,8 @@ export class EnvironmentManager {
     this.pipeline.bloomKernel = this.quality === 'high' ? 48 : 28;
     this.pipeline.bloomScale = 0.5;
     this.pipeline.samples = this.quality === 'high' ? 4 : 1;
+
+    this.glow = new EnvGlowController(scene, this.quality);
 
     // Dynamically attach any future cameras (e.g. PR 3 FPS camera) automatically
     this.newCamObserver = scene.onNewCameraAddedObservable.add((cam) => {
@@ -278,6 +283,7 @@ export class EnvironmentManager {
     if (this.shadowCasterSet.has(mesh)) return;
     this.shadowCasterSet.add(mesh);
     this.shadowGenerator?.addShadowCaster(mesh, false);
+    this.glow.addOccluder(mesh);
   }
 
   /**
@@ -299,7 +305,10 @@ export class EnvironmentManager {
         this.shadowCasterSet.add(m);
         this.shadowGenerator?.addShadowCaster(m, false);
       }
+      // Character / weapon outer meshes block env glow so neon never bleeds over the subject
+      this.glow.addOccluder(m);
     }
+    this.glow.pruneOccluders();
   }
 
   syncShadowCastersFromNodes(nodes: readonly (Node | null | undefined)[]): void {
@@ -318,6 +327,7 @@ export class EnvironmentManager {
     if (this.disposed) return;
 
     // Dispose previous environment cleanly without touching character, wounds, weapons, or replay
+    this.glow.reset();
     if (this.activePreset) {
       this.activePreset.dispose();
       this.activePreset = null;
@@ -335,6 +345,7 @@ export class EnvironmentManager {
       rootNode: this.envRootNode,
       quality: this.quality,
       studioTheme: this.studioTheme,
+      glow: this.glow,
     };
 
     switch (presetId) {
@@ -356,6 +367,7 @@ export class EnvironmentManager {
     // Hard safety lock: guarantee ALL environment meshes have isPickable = false
     for (const m of this.envRootNode.getChildMeshes(false)) {
       m.isPickable = false;
+      m.checkCollisions = false;
     }
 
     // Wire any unlit emissive/softbox backdrop meshes into the one-shot IBL probe
@@ -379,6 +391,7 @@ export class EnvironmentManager {
     this.quality = quality;
 
     this.rebuildShadowGenerator();
+    this.glow.setQuality(quality);
     this.pipeline.samples = quality === 'high' ? 4 : 1;
     this.pipeline.bloomKernel = quality === 'high' ? 48 : 28;
     this.activePreset?.setQuality(quality);
@@ -401,6 +414,7 @@ export class EnvironmentManager {
   setXRayDimming(enabled: boolean): void {
     if (this.disposed) return;
     this.xrayDimmingEnabled = enabled;
+    this.glow.setSuppressed(enabled);
     // Restore immediately when X-Ray turns OFF so backdrop feels responsive
     if (!enabled) {
       this.currentDimMultiplier = 1.0;
@@ -539,9 +553,11 @@ export class EnvironmentManager {
       this.scene.onNewMeshAddedObservable.remove(this.newMeshObserver);
     }
 
+    this.glow.reset();
     this.activePreset?.dispose();
     this.activePreset = null;
     this.envRootNode.dispose(false, true);
+    this.glow.dispose();
 
     this.shadowGenerator?.dispose();
     this.shadowGenerator = null;
