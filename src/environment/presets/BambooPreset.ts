@@ -1,21 +1,44 @@
 import {
   Color3,
   Color4,
+  Constants,
   Matrix,
   Mesh,
   MeshBuilder,
   ParticleSystem,
   PBRMaterial,
-  Quaternion,
+  StandardMaterial,
   Vector3,
-  VertexBuffer,
 } from '@babylonjs/core';
+import { createSoftParticleTexture } from '../ProceduralTextures';
 import {
-  createBambooCulmTextures,
-  createBambooLeafTexture,
-  createForestFloorTextures,
-  createSoftParticleTexture,
-} from '../ProceduralTextures';
+  composeInstance,
+  createEnvParticles,
+  EnvTracker,
+  hourWindow,
+  ringRadius,
+  scaledColor,
+  seededRand,
+  setThinInstances,
+  markFloorOverlay,
+  type ThinInstanceSpec,
+} from '../shared/envSceneKit';
+import {
+  applyPbrSet,
+  clamp01,
+  createCardTexture,
+  createCanvasTexture,
+  createProceduralPbr,
+  fillTexturePixels,
+  hash2,
+  lerp,
+  newCellSample,
+  pbrTextureSize,
+  smoothstep,
+  tileCellular,
+  tileFbm,
+  tileNoiseXY,
+} from '../shared/proceduralPbr';
 import type {
   EnvironmentPresetContext,
   EnvironmentPresetInstance,
@@ -23,256 +46,575 @@ import type {
   TimeOfDayLighting,
 } from '../types';
 
-function seededRand(seed: number): () => number {
-  let s = seed >>> 0;
-  return () => {
-    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
-    return s / 4294967296;
-  };
+/**
+ * Pure-green dense bamboo forest.
+ * Rings: clear arena 0-5.5m | sparse framing stalks 6-9m | dense segmented culms 9-30m dissolving into green EXP2 fog.
+ * Palette is strictly green (deep moss, jade, emerald, celadon) - no brown/yellow anywhere.
+ */
+
+const CULM_HEIGHT = 20; // master lathe height (instances scale to 15-26m)
+const CULM_BASE_R = 0.06; // master base radius (instances scale to ~0.04-0.085m)
+const CULM_SEGMENTS = 12;
+
+const GREEN_TINTS: readonly Color3[] = [
+  new Color3(0.74, 1.0, 0.78), // emerald
+  new Color3(0.6, 0.92, 0.7), // jade
+  new Color3(0.86, 1.0, 0.88), // celadon
+  new Color3(0.5, 0.8, 0.56), // deep moss
+  new Color3(0.68, 0.98, 0.66), // fresh green
+];
+
+function pickTint(rng: () => number, jitter = 0.06): Color3 {
+  const base = GREEN_TINTS[Math.floor(rng() * GREEN_TINTS.length) % GREEN_TINTS.length];
+  const j = 1 - jitter + rng() * jitter * 2;
+  // Keep green dominant: never let red/blue exceed green
+  const g = Math.min(1.1, base.g * j);
+  return new Color3(Math.min(base.r * j, g * 0.95), g, Math.min(base.b * j, g * 0.95));
 }
 
-function createSegmentedBambooBaseMesh(scene: EnvironmentPresetContext['scene']): Mesh {
-  // Base unit stalk: height = 10m (centered at y = 5 so bottom sits cleanly at Y = 0), diameter ~0.16m
-  const stalk = MeshBuilder.CreateCylinder(
-    'env_bamboo_stalk_master',
-    {
-      height: 10,
-      diameterTop: 0.105,
-      diameterBottom: 0.175,
-      tessellation: 10,
-      subdivisions: 24,
-    },
-    scene
-  );
-  // Shift geometry so local origin sits at ground level Y = 0
-  stalk.bakeTransformIntoVertices(Matrix.Translation(0, 5, 0));
-
-  // Add subtle physical bamboo nodal rings along the height
-  const pos = stalk.getVerticesData(VertexBuffer.PositionKind);
-  if (pos) {
-    const segments = 12;
-    for (let i = 0; i < pos.length; i += 3) {
-      const x = pos[i];
-      const y = pos[i + 1];
-      const z = pos[i + 2];
-      const phase = ((y / 10) * segments) % 1;
-      const distToNode = Math.min(phase, 1 - phase);
-      const bulge = 1.0 + Math.exp(-Math.pow(distToNode / 0.08, 2)) * 0.11;
-      pos[i] = x * bulge;
-      pos[i + 2] = z * bulge;
+/** Segmented culm via CreateLathe: node ridges + waxy internodes, gentle taper. Base at Y = 0. */
+function buildCulmMaster(scene: EnvironmentPresetContext['scene'], tessellation: number): Mesh {
+  const shape: Vector3[] = [new Vector3(CULM_BASE_R * 1.05, -0.08, 0)];
+  const segH = CULM_HEIGHT / CULM_SEGMENTS;
+  const profile: Array<[number, number]> = [
+    [0.0, 1.05],
+    [0.012, 1.11],
+    [0.03, 1.0],
+    [0.35, 0.975],
+    [0.75, 0.985],
+    [0.97, 1.01],
+  ];
+  for (let s = 0; s < CULM_SEGMENTS; s++) {
+    const taper = 1 - 0.36 * (s / CULM_SEGMENTS);
+    for (const [t, k] of profile) {
+      const y = (s + t) * segH;
+      shape.push(new Vector3(CULM_BASE_R * taper * k, y, 0));
     }
-    stalk.updateVerticesData(VertexBuffer.PositionKind, pos);
-    stalk.createNormals(false);
   }
-
-  stalk.isPickable = false;
-  return stalk;
+  shape.push(new Vector3(CULM_BASE_R * 0.6, CULM_HEIGHT, 0));
+  shape.push(new Vector3(0.0001, CULM_HEIGHT + 0.02, 0));
+  const culm = MeshBuilder.CreateLathe('env_bamboo_culm_master', { shape, tessellation }, scene);
+  return culm;
 }
 
-function createFoliageClusterMaster(scene: EnvironmentPresetContext['scene']): Mesh {
-  const p1 = MeshBuilder.CreatePlane('env_bamboo_leaf_p1', { width: 1.55, height: 1.55 }, scene);
-  const p2 = MeshBuilder.CreatePlane('env_bamboo_leaf_p2', { width: 1.55, height: 1.55 }, scene);
-  p2.rotation.y = Math.PI * 0.42;
-  p2.rotation.x = 0.22;
-  p1.rotation.z = 0.14;
-
-  const merged = Mesh.MergeMeshes([p1, p2], true, true, undefined, false, false);
-  const master = merged ?? p1;
-  master.name = 'env_bamboo_foliage_master';
-  master.isPickable = false;
-  return master;
+/** Crossed + horizontal leaf-spray cards (canopy clusters seen from below and from the side). */
+function buildCanopyCardMaster(scene: EnvironmentPresetContext['scene']): Mesh {
+  const a = MeshBuilder.CreatePlane('env_bamboo_canopy_a', { width: 1, height: 1 }, scene);
+  const b = MeshBuilder.CreatePlane('env_bamboo_canopy_b', { width: 1, height: 1 }, scene);
+  const c = MeshBuilder.CreatePlane('env_bamboo_canopy_c', { width: 1.2, height: 1.2 }, scene);
+  b.rotation.y = Math.PI / 2;
+  c.rotation.x = Math.PI / 2 - 0.25;
+  for (const m of [a, b, c]) m.bakeCurrentTransformIntoVertices();
+  return Mesh.MergeMeshes([a, b, c], true, true) ?? a;
 }
+
+/** Radial fronds pivoting at the base (fern / grass tuft). */
+function buildTuftMaster(
+  scene: EnvironmentPresetContext['scene'],
+  name: string,
+  fronds: number,
+  w: number,
+  h: number,
+  outwardTilt: number
+): Mesh {
+  const parts: Mesh[] = [];
+  for (let i = 0; i < fronds; i++) {
+    const p = MeshBuilder.CreatePlane(`${name}_${i}`, { width: w, height: h }, scene);
+    p.bakeTransformIntoVertices(Matrix.Translation(0, h * 0.5, 0));
+    const yaw = (i / fronds) * Math.PI * 2 + (i % 2) * 0.35;
+    p.bakeTransformIntoVertices(
+      Matrix.RotationX(outwardTilt * (0.75 + (i % 3) * 0.15)).multiply(Matrix.RotationY(yaw))
+    );
+    parts.push(p);
+  }
+  const merged = Mesh.MergeMeshes(parts, true, true) ?? parts[0];
+  merged.name = name;
+  return merged;
+}
+
+function drawLanceLeaf(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  angle: number,
+  len: number,
+  width: number,
+  fill: string
+): void {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(angle);
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.quadraticCurveTo(len * 0.35, -width, len, 0);
+  ctx.quadraticCurveTo(len * 0.35, width, 0, 0);
+  ctx.closePath();
+  ctx.fillStyle = fill;
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(190, 235, 190, 0.35)';
+  ctx.lineWidth = Math.max(1, width * 0.12);
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(len * 0.92, 0);
+  ctx.stroke();
+  ctx.restore();
+}
+
+const LEAF_FILLS = ['#1f6b3a', '#2f8a4c', '#3f9a5c', '#5fb07a', '#18502c', '#7cc296', '#2a7a44'];
 
 export function buildBambooPreset(ctx: EnvironmentPresetContext): EnvironmentPresetInstance {
-  const { scene, rootNode } = ctx;
-  const texSize = ctx.quality === 'high' ? 512 : 256;
+  const { scene } = ctx;
+  const kit = new EnvTracker(scene, ctx.rootNode);
+  const rng0 = seededRand(5501);
 
-  const floorTex = createForestFloorTextures(scene, texSize);
-  floorTex.albedo.uScale = 10;
-  floorTex.albedo.vScale = 10;
-  floorTex.normal.uScale = 10;
-  floorTex.normal.vScale = 10;
-  floorTex.metallicRoughness.uScale = 10;
-  floorTex.metallicRoughness.vScale = 10;
+  // ---------------------------------------------------------------------------
+  // 1. Procedural PBR maps
+  // ---------------------------------------------------------------------------
+  const heroSize = pbrTextureSize(ctx.quality, 'hero');
+  const cell = newCellSample();
 
-  const culmTex = createBambooCulmTextures(scene, 256);
-  culmTex.albedo.uScale = 1;
-  culmTex.albedo.vScale = 2.4;
-  culmTex.normal.uScale = 1;
-  culmTex.normal.vScale = 2.4;
-  culmTex.metallicRoughness.uScale = 1;
-  culmTex.metallicRoughness.vScale = 2.4;
+  // Moss bed + scattered fallen green bamboo leaves (glossy leaves vs matte moss)
+  const groundSet = kit.pbr(
+    createProceduralPbr(scene, {
+      name: 'env_bamboo_ground',
+      size: heroSize,
+      bumpStrength: 3.2,
+      sample(u, v, t): void {
+        const macro = tileFbm(u, v, 3, 3, 11);
+        const moss = tileFbm(u, v, 24, 4, 23);
+        const fine = tileFbm(u, v, 96, 2, 37);
+        const k = 0.35 + macro * 0.5 + moss * 0.25;
+        t.r = 0.045 + k * 0.09 + fine * 0.03;
+        t.g = 0.13 + k * 0.2 + fine * 0.05;
+        t.b = 0.06 + k * 0.08 + fine * 0.02;
+        t.height = moss * 0.55 + fine * 0.35 + macro * 0.1;
+        t.roughness = 0.9 + fine * 0.08;
+        t.ao = 0.62 + moss * 0.38;
 
-  const leafTex = createBambooLeafTexture(scene, 256);
-  const particleTex = createSoftParticleTexture(scene, 'env_bamboo_particle_tex', false);
-
-  // 1. Walkable moss & fallen-leaf forest floor locked strictly at Y = 0
-  const floor = MeshBuilder.CreateDisc(
-    'env_bamboo_floor',
-    { radius: 26, tessellation: 48 },
-    scene
+        // Two layers of fallen leaves; each pixel checks the 3x3 neighbouring cells so leaves are never clipped
+        for (let layer = 0; layer < 2; layer++) {
+          const period = layer === 0 ? 14 : 19;
+          const seed = layer === 0 ? 101 : 211;
+          const x = u * period;
+          const y = v * period;
+          const cx = Math.floor(x);
+          const cy = Math.floor(y);
+          for (let oy = -1; oy <= 1; oy++) {
+            for (let ox = -1; ox <= 1; ox++) {
+              const gx = (((cx + ox) % period) + period) % period;
+              const gy = (((cy + oy) % period) + period) % period;
+              const id = hash2(gx, gy, seed);
+              if (id > 0.62) continue;
+              const px = cx + ox + hash2(gx, gy, seed + 3);
+              const py = cy + oy + hash2(gx, gy, seed + 7);
+              const ang = hash2(gx, gy, seed + 11) * Math.PI * 2;
+              const ca = Math.cos(ang);
+              const sa = Math.sin(ang);
+              const dx = x - px;
+              const dy = y - py;
+              const lx = dx * ca + dy * sa;
+              const ly = -dx * sa + dy * ca;
+              const half = 0.48 + hash2(gx, gy, seed + 13) * 0.22;
+              const xn = lx / half;
+              if (xn <= -1 || xn >= 1) continue;
+              const halfW = 0.085 * (1 - xn * xn) * (1 - 0.25 * xn);
+              const ay = Math.abs(ly);
+              if (ay >= halfW) continue;
+              const edge = 1 - ay / halfW;
+              const tone = hash2(gx, gy, seed + 17);
+              // emerald / jade / celadon / deep green leaves (pale celadon = older leaves, never yellow)
+              const lr = tone < 0.3 ? 0.1 : tone < 0.6 ? 0.2 : tone < 0.85 ? 0.42 : 0.06;
+              const lg = tone < 0.3 ? 0.4 : tone < 0.6 ? 0.5 : tone < 0.85 ? 0.62 : 0.27;
+              const lb = tone < 0.3 ? 0.19 : tone < 0.6 ? 0.3 : tone < 0.85 ? 0.46 : 0.12;
+              const rib = ay < 0.008 ? 0.12 : 0;
+              const shade = 0.78 + edge * 0.22;
+              t.r = (lr + rib * 0.6) * shade;
+              t.g = (lg + rib) * shade;
+              t.b = (lb + rib * 0.5) * shade;
+              t.height = 0.72 + edge * 0.18 + layer * 0.05;
+              t.roughness = 0.34 + (1 - edge) * 0.12;
+              t.ao = 1;
+            }
+          }
+        }
+      },
+    })
   );
-  floor.parent = rootNode;
-  floor.rotation.x = Math.PI / 2;
-  floor.position.y = 0;
-  floor.isPickable = false;
-  floor.receiveShadows = true;
+  groundSet.setTiling(19, 19);
 
-  const floorMat = new PBRMaterial('env_bamboo_floor_mat', scene);
-  floorMat.albedoTexture = floorTex.albedo;
-  floorMat.bumpTexture = floorTex.normal;
-  floorMat.bumpTexture.level = 0.82;
-  floorMat.metallicTexture = floorTex.metallicRoughness;
-  floorMat.useAmbientOcclusionFromMetallicTextureRed = true;
-  floorMat.useRoughnessFromMetallicTextureGreen = true;
-  floorMat.useMetallnessFromMetallicTextureBlue = true;
-  floorMat.useRoughnessFromMetallicTextureAlpha = false;
-  floorMat.metallic = 1.0;
-  floorMat.roughness = 1.0;
-  floorMat.environmentIntensity = 0.62;
-  floor.material = floorMat;
+  // Culm: u = along one internode (tiled per segment), v = around. Waxy fibres + pale celadon node bloom
+  const culmSet = kit.pbr(
+    createProceduralPbr(scene, {
+      name: 'env_bamboo_culm',
+      size: pbrTextureSize(ctx.quality, 'prop'),
+      bumpStrength: 1.6,
+      sample(u, v, t): void {
+        const fibre = tileNoiseXY(u, v, 3, 96, 41) * 0.6 + tileNoiseXY(u, v, 6, 192, 43) * 0.4;
+        const mottle = tileFbm(u, v, 4, 3, 47);
+        const distNode = Math.min(u, 1 - u);
+        const bloom = smoothstep(0.16, 0.02, 1 - u) * 0.8; // white wax ring just below the next node
+        const nodeDark = smoothstep(0.03, 0.0, distNode);
+        const g = 0.34 + mottle * 0.16 + fibre * 0.06;
+        t.r = 0.09 + mottle * 0.05 + bloom * 0.35;
+        t.g = g + bloom * 0.28;
+        t.b = 0.14 + mottle * 0.06 + bloom * 0.3;
+        t.r *= 1 - nodeDark * 0.35;
+        t.g *= 1 - nodeDark * 0.3;
+        t.b *= 1 - nodeDark * 0.35;
+        t.height = fibre * 0.4 + nodeDark * 0.3;
+        t.roughness = 0.35 + fibre * 0.06 + bloom * 0.1 + mottle * 0.02;
+        t.ao = 1 - nodeDark * 0.35;
+      },
+    })
+  );
+  culmSet.setTiling(CULM_SEGMENTS, 1);
 
-  // 2. Segmented Bamboo Stalks via ThinInstance (165 stalks High / 115 Performance)
-  const stalkMaster = createSegmentedBambooBaseMesh(scene);
-  stalkMaster.parent = rootNode;
-  stalkMaster.receiveShadows = true;
+  // Alpha cards (canvas drawn): canopy leaf sprays, fern fronds, grass blades
+  const canopyTex = kit.texture(
+    createCardTexture(scene, 'env_bamboo_canopy_tex', 512, 512, (c, w, h) => {
+      const rng = seededRand(77);
+      for (let twig = 0; twig < 7; twig++) {
+        const tx = w * (0.2 + rng() * 0.6);
+        const ty = h * (0.2 + rng() * 0.6);
+        const leaves = 7 + Math.floor(rng() * 6);
+        for (let i = 0; i < leaves; i++) {
+          const ang = rng() * Math.PI * 2;
+          const len = w * (0.13 + rng() * 0.12);
+          drawLanceLeaf(c, tx, ty, ang, len, len * 0.13, LEAF_FILLS[Math.floor(rng() * LEAF_FILLS.length)]);
+        }
+      }
+    })
+  );
+  const fernTex = kit.texture(
+    createCardTexture(scene, 'env_bamboo_fern_tex', 256, 512, (c, w, h) => {
+      // Rachis from bottom-center upward with alternating pinnae shrinking toward the tip
+      const steps = 22;
+      for (let i = 0; i < steps; i++) {
+        const t = i / steps;
+        const y = h * (0.98 - t * 0.92);
+        const x = w * 0.5 + Math.sin(t * 2.2) * w * 0.06;
+        const len = w * 0.42 * (1 - t * 0.85) * (t < 0.08 ? t / 0.08 : 1);
+        const fill = LEAF_FILLS[i % LEAF_FILLS.length];
+        drawLanceLeaf(c, x, y, -Math.PI * 0.12 - 0.15, len, len * 0.18, fill);
+        drawLanceLeaf(c, x, y, Math.PI + Math.PI * 0.12 + 0.15, len, len * 0.18, fill);
+      }
+      c.strokeStyle = '#2b6e3c';
+      c.lineWidth = 3;
+      c.beginPath();
+      c.moveTo(w * 0.5, h);
+      c.quadraticCurveTo(w * 0.56, h * 0.5, w * 0.5 + Math.sin(2.2) * w * 0.06, h * 0.06);
+      c.stroke();
+    })
+  );
+  const grassTex = kit.texture(
+    createCardTexture(scene, 'env_bamboo_grass_tex', 256, 256, (c, w, h) => {
+      const rng = seededRand(91);
+      for (let i = 0; i < 26; i++) {
+        const x0 = w * (0.15 + rng() * 0.7);
+        const lean = (rng() - 0.5) * w * 0.5;
+        const top = h * (0.05 + rng() * 0.45);
+        c.beginPath();
+        c.moveTo(x0 - 3, h);
+        c.quadraticCurveTo(x0 + lean * 0.3, h * 0.55, x0 + lean, top);
+        c.quadraticCurveTo(x0 + lean * 0.3 + 2, h * 0.55, x0 + 3, h);
+        c.closePath();
+        c.fillStyle = LEAF_FILLS[Math.floor(rng() * LEAF_FILLS.length)];
+        c.fill();
+      }
+    })
+  );
 
-  const stalkMat = new PBRMaterial('env_bamboo_stalk_mat', scene);
-  stalkMat.albedoTexture = culmTex.albedo;
-  stalkMat.bumpTexture = culmTex.normal;
-  stalkMat.bumpTexture.level = 0.85;
-  stalkMat.metallicTexture = culmTex.metallicRoughness;
-  stalkMat.useAmbientOcclusionFromMetallicTextureRed = true;
-  stalkMat.useRoughnessFromMetallicTextureGreen = true;
-  stalkMat.useMetallnessFromMetallicTextureBlue = true;
-  stalkMat.useRoughnessFromMetallicTextureAlpha = false;
-  stalkMat.metallic = 1.0;
-  stalkMat.roughness = 1.0;
-  stalkMat.environmentIntensity = 0.72;
-  stalkMaster.material = stalkMat;
+  // Komorebi dapple (tileable soft light pools) + light-shaft gradient
+  const dappleTex = kit.texture(createCanvasTexture(scene, 'env_bamboo_dapple_tex', 256, 256, { alpha: true }));
+  fillTexturePixels(dappleTex, 256, 256, (u, v, out) => {
+    tileCellular(u, v, 11, 301, cell);
+    const big = smoothstep(0.34, 0.08, cell.f1) * (cell.id > 0.45 ? 1 : 0.3);
+    tileCellular(u, v, 23, 307, cell);
+    const small = smoothstep(0.26, 0.06, cell.f1) * (cell.id > 0.55 ? 0.6 : 0);
+    const a = clamp01(big + small);
+    out[0] = 0.82;
+    out[1] = 1.0;
+    out[2] = 0.8;
+    out[3] = a;
+  });
+  const shaftTex = kit.texture(createCanvasTexture(scene, 'env_bamboo_shaft_tex', 64, 256, { alpha: true, wrap: false }));
+  fillTexturePixels(shaftTex, 64, 256, (u, v, out) => {
+    const across = Math.sin(u * Math.PI);
+    const along = smoothstep(0.0, 0.25, v) * smoothstep(1.0, 0.55, v);
+    out[0] = 0.88;
+    out[1] = 1.0;
+    out[2] = 0.86;
+    out[3] = across * across * along;
+  });
+  const particleTex = kit.texture(createSoftParticleTexture(scene, 'env_bamboo_particle_tex', false));
 
-  // 3. Bamboo Foliage Canopy Clusters via ThinInstance
-  const leafMaster = createFoliageClusterMaster(scene);
-  leafMaster.parent = rootNode;
+  // ---------------------------------------------------------------------------
+  // 2. Y = 0 ground (moss + fallen leaves), receives the character shadow
+  // ---------------------------------------------------------------------------
+  const ground = kit.mesh(MeshBuilder.CreateGround('env_bamboo_ground', { width: 76, height: 76, subdivisions: 1 }, scene), {
+    static: true,
+    receiveShadows: true,
+  });
+  ground.position.y = 0;
+  const groundMat = kit.material(new PBRMaterial('env_bamboo_ground_mat', scene));
+  applyPbrSet(groundMat, groundSet, { bumpLevel: 0.9, environmentIntensity: 0.55 });
+  ground.material = groundMat;
 
-  const leafMat = new PBRMaterial('env_bamboo_leaf_mat', scene);
-  leafMat.albedoTexture = leafTex;
-  leafMat.useAlphaFromAlbedoTexture = true;
-  leafMat.transparencyMode = PBRMaterial.PBRMATERIAL_ALPHATEST;
-  leafMat.alphaCutOff = 0.36;
-  leafMat.backFaceCulling = false;
-  leafMat.metallic = 0.0;
-  leafMat.roughness = 0.62;
-  leafMat.environmentIntensity = 0.68;
-  leafMaster.material = leafMat;
+  // ---------------------------------------------------------------------------
+  // 3. Segmented bamboo culms (thin instances: per-instance green tint, radius, height, 1-4 deg lean)
+  // ---------------------------------------------------------------------------
+  const culm = kit.mesh(buildCulmMaster(scene, ctx.quality === 'high' ? 12 : 8), { static: true });
+  const culmMat = kit.material(new PBRMaterial('env_bamboo_culm_mat', scene));
+  applyPbrSet(culmMat, culmSet, { bumpLevel: 0.6, environmentIntensity: 0.7 });
+  culm.material = culmMat;
 
-  const populateThinInstances = (quality: EnvironmentQualityMode): void => {
-    const stalkCount = quality === 'high' ? 168 : 112;
-    const rng = seededRand(202604);
-    const stalkMatrices = new Float32Array(stalkCount * 16);
-    const foliageList: Matrix[] = [];
+  const canopy = kit.mesh(buildCanopyCardMaster(scene), { static: true });
+  canopy.name = 'env_bamboo_canopy_master';
+  const canopyMat = kit.material(new PBRMaterial('env_bamboo_canopy_mat', scene));
+  canopyMat.albedoTexture = canopyTex;
+  canopyMat.useAlphaFromAlbedoTexture = true;
+  canopyMat.transparencyMode = PBRMaterial.PBRMATERIAL_ALPHATEST;
+  canopyMat.alphaCutOff = 0.4;
+  canopyMat.backFaceCulling = false;
+  canopyMat.twoSidedLighting = true;
+  canopyMat.metallic = 0;
+  canopyMat.roughness = 0.42;
+  canopyMat.environmentIntensity = 0.6;
+  canopy.material = canopyMat;
 
-    // Generate organic clusters outside the central combat clearance radius (r >= 4.2m)
-    const clusterCenters: Array<{ x: number; z: number }> = [];
-    for (let c = 0; c < 22; c++) {
-      const ang = (c / 22) * Math.PI * 2 + (rng() - 0.5) * 0.28;
-      const dist = 4.6 + Math.pow(rng(), 0.72) * 14.5;
-      clusterCenters.push({ x: Math.cos(ang) * dist, z: Math.sin(ang) * dist });
+  const fern = kit.mesh(buildTuftMaster(scene, 'env_bamboo_fern_master', 6, 0.42, 0.95, 0.95), { static: true });
+  const fernMat = kit.material(new PBRMaterial('env_bamboo_fern_mat', scene));
+  fernMat.albedoTexture = fernTex;
+  fernMat.useAlphaFromAlbedoTexture = true;
+  fernMat.transparencyMode = PBRMaterial.PBRMATERIAL_ALPHATEST;
+  fernMat.alphaCutOff = 0.42;
+  fernMat.backFaceCulling = false;
+  fernMat.twoSidedLighting = true;
+  fernMat.metallic = 0;
+  fernMat.roughness = 0.5;
+  fern.material = fernMat;
+
+  const grass = kit.mesh(buildTuftMaster(scene, 'env_bamboo_grass_master', 3, 0.55, 0.42, 0.35), { static: true });
+  const grassMat = kit.material(new PBRMaterial('env_bamboo_grass_mat', scene));
+  grassMat.albedoTexture = grassTex;
+  grassMat.useAlphaFromAlbedoTexture = true;
+  grassMat.transparencyMode = PBRMaterial.PBRMATERIAL_ALPHATEST;
+  grassMat.alphaCutOff = 0.45;
+  grassMat.backFaceCulling = false;
+  grassMat.twoSidedLighting = true;
+  grassMat.metallic = 0;
+  grassMat.roughness = 0.6;
+  grass.material = grassMat;
+
+  const populate = (quality: EnvironmentQualityMode): void => {
+    const rng = seededRand(202612);
+    const high = quality === 'high';
+    const culms: ThinInstanceSpec[] = [];
+    const leaves: ThinInstanceSpec[] = [];
+    const ferns: ThinInstanceSpec[] = [];
+    const tufts: ThinInstanceSpec[] = [];
+
+    const addCulm = (x: number, z: number): void => {
+      const r = Math.hypot(x, z);
+      if (r < 6.0) {
+        const k = 6.0 / Math.max(0.01, r);
+        x *= k;
+        z *= k;
+      }
+      const height = 15 + rng() * 11; // 15-26m
+      const radius = 0.7 + rng() * 0.72;
+      const leanMag = ((1 + rng() * 3) * Math.PI) / 180; // 1-4 deg
+      const leanDir = rng() * Math.PI * 2;
+      culms.push({
+        matrix: composeInstance(
+          new Vector3(radius, height / CULM_HEIGHT, radius),
+          rng() * Math.PI * 2,
+          Math.cos(leanDir) * leanMag,
+          Math.sin(leanDir) * leanMag,
+          new Vector3(x, 0, z)
+        ),
+        color: pickTint(rng),
+      });
+      // Upper canopy 10-20m: leaf sprays clustered along the culm's upper third
+      const sprays = high ? 3 : 2;
+      for (let s = 0; s < sprays; s++) {
+        const y = Math.min(20, Math.max(10, height * (0.55 + rng() * 0.4)));
+        // Follow the lean so sprays stay attached to the culm
+        const off = y * Math.tan(leanMag);
+        const a = rng() * Math.PI * 2;
+        const d = 0.4 + rng() * 1.1;
+        leaves.push({
+          matrix: composeInstance(
+            2.0 + rng() * 2.4,
+            rng() * Math.PI * 2,
+            (rng() - 0.5) * 0.5,
+            (rng() - 0.5) * 0.5,
+            new Vector3(x + Math.sin(leanDir) * -off + Math.cos(a) * d, y, z + Math.cos(leanDir) * off + Math.sin(a) * d)
+          ),
+          color: pickTint(rng, 0.1),
+        });
+      }
+      // Ferns hug clump bases
+      if (rng() < 0.55) {
+        ferns.push({
+          matrix: composeInstance(0.8 + rng() * 0.7, rng() * Math.PI * 2, 0, 0, new Vector3(x + (rng() - 0.5) * 0.8, 0, z + (rng() - 0.5) * 0.8)),
+          color: pickTint(rng, 0.1),
+        });
+      }
+    };
+
+    // Ring 1 (6-9m): a few solitary framing culms
+    const framing = high ? 14 : 9;
+    for (let i = 0; i < framing; i++) {
+      const a = (i / framing) * Math.PI * 2 + (rng() - 0.5) * 0.35;
+      const r = 6.2 + rng() * 2.8;
+      addCulm(Math.cos(a) * r, Math.sin(a) * r);
+    }
+    // Ring 2 (9-30m): dense clumps
+    const clumps = high ? 38 : 26;
+    const perClump = high ? 7 : 5;
+    for (let c = 0; c < clumps; c++) {
+      const a = rng() * Math.PI * 2;
+      const r = ringRadius(rng, 9.5, 29);
+      const cx = Math.cos(a) * r;
+      const cz = Math.sin(a) * r;
+      const n = perClump - 1 + Math.floor(rng() * 3);
+      for (let i = 0; i < n; i++) {
+        const sa = rng() * Math.PI * 2;
+        const sr = 0.15 + Math.pow(rng(), 0.7) * 1.4;
+        addCulm(cx + Math.cos(sa) * sr, cz + Math.sin(sa) * sr);
+      }
     }
 
-    for (let i = 0; i < stalkCount; i++) {
-      const cluster = clusterCenters[i % clusterCenters.length];
-      let px = cluster.x + (rng() - 0.5) * 3.1;
-      let pz = cluster.z + (rng() - 0.5) * 3.1;
-      const r = Math.hypot(px, pz);
-      if (r < 4.25) {
-        const push = 4.35 / Math.max(0.01, r);
-        px *= push;
-        pz *= push;
-      }
-
-      const scaleXZ = 0.68 + rng() * 0.68;
-      const scaleY = 0.72 + rng() * 0.66; // 7.2m .. 13.8m tall
-      const leanX = (rng() - 0.5) * 0.14;
-      const leanZ = (rng() - 0.5) * 0.14;
-      const yaw = rng() * Math.PI * 2;
-
-      const mat = Matrix.Compose(
-        new Vector3(scaleXZ, scaleY, scaleXZ),
-        Quaternion.FromEulerAngles(leanX, yaw, leanZ),
-        new Vector3(px, -0.04, pz)
-      );
-      mat.copyToArray(stalkMatrices, i * 16);
-
-      // Attach 1-2 leafy foliage clusters along mid-to-upper canopy of each stalk
-      const clustersOnStalk = quality === 'high' ? 2 : 1;
-      for (let f = 0; f < clustersOnStalk; f++) {
-        const fy = (3.2 + f * 2.4 + rng() * 2.2) * scaleY;
-        const fOffset = 0.35 + rng() * 0.45;
-        const fAng = rng() * Math.PI * 2;
-        const fScale = 0.85 + rng() * 0.85;
-        foliageList.push(
-          Matrix.Compose(
-            new Vector3(fScale, fScale, fScale),
-            Quaternion.FromEulerAngles((rng() - 0.5) * 0.5, fAng, (rng() - 0.5) * 0.45),
-            new Vector3(px + Math.cos(fAng) * fOffset, fy, pz + Math.sin(fAng) * fOffset)
-          )
-        );
-      }
+    // Perimeter blend: ferns + grass tufts from 5.2m outward (density rises with radius), arena stays clean
+    const fernCount = high ? 320 : 170;
+    for (let i = 0; i < fernCount; i++) {
+      const a = rng() * Math.PI * 2;
+      const r = 5.4 + Math.pow(rng(), 0.75) * 14;
+      ferns.push({
+        matrix: composeInstance(0.55 + rng() * 0.75, rng() * Math.PI * 2, 0, 0, new Vector3(Math.cos(a) * r, 0, Math.sin(a) * r)),
+        color: pickTint(rng, 0.12),
+      });
+    }
+    const tuftCount = high ? 360 : 180;
+    for (let i = 0; i < tuftCount; i++) {
+      const a = rng() * Math.PI * 2;
+      const r = 5.0 + Math.pow(rng(), 0.9) * 9;
+      tufts.push({
+        matrix: composeInstance(0.6 + rng() * 0.8, rng() * Math.PI * 2, 0, 0, new Vector3(Math.cos(a) * r, 0, Math.sin(a) * r)),
+        color: pickTint(rng, 0.12),
+      });
     }
 
-    stalkMaster.thinInstanceSetBuffer('matrix', stalkMatrices, 16, true);
-    stalkMaster.alwaysSelectAsActiveMesh = true;
-
-    const foliageMatrices = new Float32Array(foliageList.length * 16);
-    foliageList.forEach((m, idx) => m.copyToArray(foliageMatrices, idx * 16));
-    leafMaster.thinInstanceSetBuffer('matrix', foliageMatrices, 16, true);
-    leafMaster.alwaysSelectAsActiveMesh = true;
+    setThinInstances(culm, culms, true);
+    setThinInstances(canopy, leaves, true);
+    setThinInstances(fern, ferns, true);
+    setThinInstances(grass, tufts, true);
   };
+  populate(ctx.quality);
 
-  populateThinInstances(ctx.quality);
+  // ---------------------------------------------------------------------------
+  // 4. Komorebi: dappled light pools on the floor + soft light shafts through canopy gaps
+  // ---------------------------------------------------------------------------
+  const dapple = kit.mesh(MeshBuilder.CreateGround('env_bamboo_komorebi', { width: 30, height: 30, subdivisions: 1 }, scene));
+  const dappleMat = kit.material(new StandardMaterial('env_bamboo_komorebi_mat', scene));
+  dappleTex.uScale = 3.2;
+  dappleTex.vScale = 3.2;
+  dappleMat.disableLighting = true;
+  dappleMat.diffuseColor = Color3.Black();
+  dappleMat.emissiveTexture = dappleTex;
+  dappleMat.opacityTexture = dappleTex;
+  dappleMat.alphaMode = Constants.ALPHA_ADD;
+  dappleMat.backFaceCulling = true;
+  dapple.material = dappleMat;
+  markFloorOverlay(dapple, 0.01, dappleMat);
 
-  // 4. Atmospheric Particle Systems: Daytime Dust Motes & Nighttime Bioluminescent Fireflies
-  const dustSystem = new ParticleSystem('env_bamboo_dust', 120, scene);
-  dustSystem.particleTexture = particleTex;
-  dustSystem.emitter = new Vector3(0, 2.2, 0);
-  dustSystem.minEmitBox = new Vector3(-7.5, -1.6, -7.5);
-  dustSystem.maxEmitBox = new Vector3(7.5, 2.6, 7.5);
-  dustSystem.color1 = new Color4(1.0, 0.96, 0.82, 0.36);
-  dustSystem.color2 = new Color4(0.86, 0.96, 0.78, 0.24);
-  dustSystem.colorDead = new Color4(1.0, 0.96, 0.82, 0.0);
-  dustSystem.minSize = 0.018;
-  dustSystem.maxSize = 0.045;
-  dustSystem.minLifeTime = 4.0;
-  dustSystem.maxLifeTime = 8.5;
-  dustSystem.emitRate = ctx.quality === 'high' ? 18 : 9;
-  dustSystem.direction1 = new Vector3(-0.18, -0.08, -0.15);
-  dustSystem.direction2 = new Vector3(0.22, 0.14, 0.18);
-  dustSystem.minEmitPower = 0.08;
-  dustSystem.maxEmitPower = 0.24;
-  dustSystem.blendMode = ParticleSystem.BLENDMODE_ADD;
-  dustSystem.start();
+  const shaft = kit.mesh(
+    (() => {
+      const a = MeshBuilder.CreatePlane('env_bamboo_shaft_a', { width: 1, height: 1 }, scene);
+      const b = MeshBuilder.CreatePlane('env_bamboo_shaft_b', { width: 1, height: 1 }, scene);
+      b.rotation.y = Math.PI / 2;
+      b.bakeCurrentTransformIntoVertices();
+      const m = Mesh.MergeMeshes([a, b], true, true) ?? a;
+      m.name = 'env_bamboo_light_shafts';
+      return m;
+    })(),
+    { static: true }
+  );
+  const shaftMat = kit.material(new StandardMaterial('env_bamboo_shaft_mat', scene));
+  shaftMat.disableLighting = true;
+  shaftMat.diffuseColor = Color3.Black();
+  shaftMat.emissiveTexture = shaftTex;
+  shaftMat.opacityTexture = shaftTex;
+  shaftMat.alphaMode = Constants.ALPHA_ADD;
+  shaftMat.backFaceCulling = false;
+  shaftMat.disableDepthWrite = true;
+  shaft.material = shaftMat;
+  const shaftSpecs: ThinInstanceSpec[] = [];
+  for (let i = 0; i < 7; i++) {
+    const a = rng0() * Math.PI * 2;
+    const r = 3.5 + rng0() * 9;
+    const len = 16 + rng0() * 6;
+    shaftSpecs.push({
+      matrix: composeInstance(
+        new Vector3(1.2 + rng0() * 1.6, len, 1.2 + rng0() * 1.6),
+        rng0() * Math.PI,
+        0.22,
+        -0.12,
+        new Vector3(Math.cos(a) * r, len * 0.5 - 0.6, Math.sin(a) * r)
+      ),
+    });
+  }
+  setThinInstances(shaft, shaftSpecs, false);
 
-  const fireflySystem = new ParticleSystem('env_bamboo_fireflies', 100, scene);
-  fireflySystem.particleTexture = particleTex;
-  fireflySystem.emitter = new Vector3(0, 1.5, 0);
-  fireflySystem.minEmitBox = new Vector3(-9.5, -1.1, -9.5);
-  fireflySystem.maxEmitBox = new Vector3(9.5, 2.8, 9.5);
-  // Bright emissive chartreuse-gold so fireflies trigger selective bloom at night
-  fireflySystem.color1 = new Color4(0.88, 1.0, 0.30, 0.95);
-  fireflySystem.color2 = new Color4(0.55, 1.0, 0.42, 0.85);
-  fireflySystem.colorDead = new Color4(0.4, 0.9, 0.2, 0.0);
-  fireflySystem.minSize = 0.032;
-  fireflySystem.maxSize = 0.072;
-  fireflySystem.minLifeTime = 3.2;
-  fireflySystem.maxLifeTime = 6.5;
-  fireflySystem.emitRate = 0;
-  fireflySystem.direction1 = new Vector3(-0.35, -0.18, -0.35);
-  fireflySystem.direction2 = new Vector3(0.35, 0.28, 0.35);
-  fireflySystem.minEmitPower = 0.14;
-  fireflySystem.maxEmitPower = 0.38;
-  fireflySystem.blendMode = ParticleSystem.BLENDMODE_ADD;
-  fireflySystem.start();
+  // ---------------------------------------------------------------------------
+  // 5. Particles: daytime pale-green pollen motes, night pale-green fireflies
+  // ---------------------------------------------------------------------------
+  const pollen = kit.particles(createEnvParticles('env_bamboo_pollen', 140, scene, ctx.quality));
+  pollen.particleTexture = particleTex;
+  pollen.emitter = new Vector3(0, 2.2, 0);
+  pollen.minEmitBox = new Vector3(-8, -1.6, -8);
+  pollen.maxEmitBox = new Vector3(8, 3.2, 8);
+  pollen.color1 = new Color4(0.86, 1.0, 0.84, 0.32);
+  pollen.color2 = new Color4(0.74, 0.96, 0.78, 0.22);
+  pollen.colorDead = new Color4(0.8, 1.0, 0.8, 0);
+  pollen.minSize = 0.016;
+  pollen.maxSize = 0.04;
+  pollen.minLifeTime = 4;
+  pollen.maxLifeTime = 8;
+  pollen.direction1 = new Vector3(-0.16, -0.06, -0.14);
+  pollen.direction2 = new Vector3(0.2, 0.14, 0.18);
+  pollen.minEmitPower = 0.08;
+  pollen.maxEmitPower = 0.22;
+  pollen.blendMode = ParticleSystem.BLENDMODE_ADD;
+  pollen.emitRate = 0;
+  pollen.start();
+
+  const fireflies = kit.particles(createEnvParticles('env_bamboo_fireflies', 120, scene, ctx.quality));
+  fireflies.particleTexture = particleTex;
+  fireflies.emitter = new Vector3(0, 1.4, 0);
+  fireflies.minEmitBox = new Vector3(-12, -1.0, -12);
+  fireflies.maxEmitBox = new Vector3(12, 2.6, 12);
+  fireflies.color1 = new Color4(0.72, 1.0, 0.74, 0.9);
+  fireflies.color2 = new Color4(0.6, 0.95, 0.7, 0.75);
+  fireflies.colorDead = new Color4(0.5, 0.9, 0.6, 0);
+  fireflies.minSize = 0.03;
+  fireflies.maxSize = 0.06;
+  fireflies.minLifeTime = 3.5;
+  fireflies.maxLifeTime = 7;
+  fireflies.direction1 = new Vector3(-0.3, -0.15, -0.3);
+  fireflies.direction2 = new Vector3(0.3, 0.25, 0.3);
+  fireflies.minEmitPower = 0.1;
+  fireflies.maxEmitPower = 0.32;
+  fireflies.blendMode = ParticleSystem.BLENDMODE_ADD;
+  fireflies.emitRate = 0;
+  fireflies.start();
+
+  ctx.glow.setIntensity(0); // the forest has no emissive props: keep the shared GlowLayer disabled
+
+  kit.freezeStatics();
+
+  const white = new Color3(1, 1, 1);
 
   return {
     id: 'bamboo',
@@ -281,47 +623,42 @@ export function buildBambooPreset(ctx: EnvironmentPresetContext): EnvironmentPre
       elapsedSec: number,
       lighting: TimeOfDayLighting,
       quality: EnvironmentQualityMode,
-      dimMultiplier: number
+      dim: number
     ): void {
-      const qScale = quality === 'high' ? 1.0 : 0.55;
-      const xraySuppress = dimMultiplier < 0.7 ? 0.22 : 1.0;
+      const q = quality === 'high' ? 1 : 0.55;
+      const xray = dim < 0.7 ? 0.2 : 1;
+      const sunUp = smoothstep(0.05, 0.45, lighting.sunDirection.y) * lighting.dayFactor;
 
-      // Daytime sunlit pollen / dust motes
-      dustSystem.emitRate = Math.round(20 * lighting.dayFactor * qScale * xraySuppress);
-      const dustAlpha = (0.28 + lighting.goldenFactor * 0.16) * dimMultiplier;
-      dustSystem.color1 = new Color4(1.0, 0.94 - lighting.goldenFactor * 0.16, 0.78 - lighting.goldenFactor * 0.24, dustAlpha);
+      // Dappled light follows the sun; gentle sway of the canopy
+      // Additive overlays: the (pale-green) texture is the light color, mesh.visibility is the strength
+      const dappleGain = 0.2 * sunUp * dim;
+      dapple.visibility = dappleGain;
+      dappleTex.uOffset = Math.sin(elapsedSec * 0.21) * 0.012;
+      dappleTex.vOffset = Math.cos(elapsedSec * 0.17) * 0.01;
+      const shaftGain = 0.16 * sunUp * (1 - lighting.goldenFactor * 0.4) * dim;
+      shaft.visibility = shaftGain;
+      shaft.setEnabled(shaftGain > 0.004);
+      dapple.setEnabled(dappleGain > 0.004);
 
-      // Nighttime drifting fireflies
-      const nightPop = Math.max(0, (lighting.nightFactor - 0.18) / 0.82);
-      const pulse = 0.82 + 0.18 * Math.sin(elapsedSec * 2.4);
-      fireflySystem.emitRate = Math.round(16 * nightPop * qScale * xraySuppress);
-      fireflySystem.color1 = new Color4(0.92 * pulse, 1.0 * pulse, 0.32, 0.95 * dimMultiplier);
-      fireflySystem.color2 = new Color4(0.62 * pulse, 1.0 * pulse, 0.45, 0.82 * dimMultiplier);
+      pollen.emitRate = Math.round(18 * sunUp * q * xray);
+      const nightPop = hourWindow(lighting.hour, 19.5, 5, 1.5) * lighting.nightFactor;
+      const pulse = 0.8 + 0.2 * Math.sin(elapsedSec * 2.3);
+      fireflies.emitRate = Math.round(16 * nightPop * q * xray);
+      fireflies.color1 = new Color4(0.72 * pulse, 1.0 * pulse, 0.74 * pulse, 0.9 * dim);
 
-      // Dim backdrop materials cleanly when X-Ray is enabled
-      const c = new Color3(dimMultiplier, dimMultiplier, dimMultiplier);
-      floorMat.albedoColor = c;
-      stalkMat.albedoColor = c;
-      leafMat.albedoColor = c;
+      const c = scaledColor(white, dim);
+      groundMat.albedoColor = c;
+      culmMat.albedoColor = c;
+      canopyMat.albedoColor = c;
+      fernMat.albedoColor = c;
+      grassMat.albedoColor = c;
+      groundMat.environmentIntensity = lerp(0.55, 0.3, lighting.nightFactor);
     },
     setQuality(quality: EnvironmentQualityMode): void {
-      populateThinInstances(quality);
+      populate(quality);
     },
     dispose(): void {
-      dustSystem.stop();
-      dustSystem.dispose(false);
-      fireflySystem.stop();
-      fireflySystem.dispose(false);
-      stalkMaster.dispose(false, false);
-      leafMaster.dispose(false, false);
-      floor.dispose(false, false);
-      floorMat.dispose(true, true);
-      stalkMat.dispose(true, true);
-      leafMat.dispose(true, true);
-      floorTex.dispose();
-      culmTex.dispose();
-      leafTex.dispose();
-      particleTex.dispose();
+      kit.disposeAll();
     },
   };
 }
