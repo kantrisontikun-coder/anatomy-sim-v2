@@ -107,6 +107,8 @@ export interface SlashReplaySnapshot {
   readonly latestSlashCutMeshes: readonly Mesh[];
   latestBloodMeshes: readonly Mesh[];
   readonly severed: boolean;
+  /** Dismemberment sever event id (rewound as a pure function of t around the cut threshold), null if not severed */
+  readonly severId: number | null;
   readonly phases: MeleeReplayPhaseLabels;
 }
 

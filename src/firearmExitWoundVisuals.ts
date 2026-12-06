@@ -40,6 +40,7 @@ import {
 import type { WeaponSpec } from './types';
 import { applyWetSurfaceOptics } from './bloodMaterialFactory';
 import { BLOOD_HEX, BLOOD_PRESETS, bloodRgb } from './scene/bloodPalette';
+import { isValidBodyHitMesh, measureDecalFootprintRadius, normalizeDecalScaleFactor } from './scene/decalWorldSize';
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Public types
@@ -957,10 +958,8 @@ export class FirearmWoundVisuals {
 
   // Pre-allocated scratch (hot paths)
   private readonly scratchPos = new Vector3();
-  private readonly skinPredicate = (m: AbstractMesh): boolean => {
-    const meta = m.metadata as { isCharacterBody?: boolean } | null;
-    return Boolean(meta?.isCharacterBody) && m.isVisible;
-  };
+  /** Valid body surfaces only (enabled/visible flesh, never hair, accessories, blood or decal visuals) */
+  private readonly skinPredicate = (m: AbstractMesh): boolean => isValidBodyHitMesh(m);
 
   constructor(scene: Scene) {
     this.scene = scene;
@@ -1099,12 +1098,26 @@ export class FirearmWoundVisuals {
   // Geometry helpers
   // -------------------------------------------------------------------------------------------------------------------
 
-  /** Resolves the character skin mesh under `point` (probing inward from outside along -normal). */
+  /**
+   * Resolves the character skin mesh under `point` (probing inward from outside along -normal). Picks the valid
+   * body surface whose hit lies ON the wound point (not a layer floating above / below it), so decals never land
+   * on a loose layer near hair or accessories; rejects the probe when no surface is within 1.5 cm of the point (the decal box could not reach it anyway).
+   */
   private resolveSkinMesh(point: Vector3, outwardNormal: Vector3): AbstractMesh | null {
-    const origin = point.add(outwardNormal.scale(0.03));
+    const PROBE_LIFT = 0.03;
+    const origin = point.add(outwardNormal.scale(PROBE_LIFT));
     const ray = new Ray(origin, outwardNormal.scale(-1), 0.09);
-    const hit = this.scene.pickWithRay(ray, this.skinPredicate);
-    return hit && hit.hit && hit.pickedMesh ? hit.pickedMesh : null;
+    let best: AbstractMesh | null = null;
+    let bestErr = 0.015;
+    for (const hit of this.scene.multiPickWithRay(ray, this.skinPredicate) ?? []) {
+      if (!hit.hit || !hit.pickedMesh || !Number.isFinite(hit.distance)) continue;
+      const err = Math.abs(hit.distance - PROBE_LIFT);
+      if (err <= bestErr) {
+        bestErr = err;
+        best = hit.pickedMesh;
+      }
+    }
+    return best;
   }
 
   /** Decal roll so decal +U (long wound axis) aligns with tangent `t` (same math as Babylon's decal builder). */
@@ -1160,24 +1173,38 @@ export class FirearmWoundVisuals {
     tangent.normalize();
     const roll = this.computeDecalAngle(n, tangent) + rollJitter + (Math.random() < 0.5 ? Math.PI : 0);
 
-    let decal: Mesh | null = null;
-    try {
-      hitMesh.computeWorldMatrix(true);
-      decal = MeshBuilder.CreateDecal(name, hitMesh, {
-        position: point.clone(),
-        normal: n,
-        size: new Vector3(w, h, depth),
-        angle: roll,
-        cullBackFaces: true,
-        localMode: true,
-      });
-    } catch {
-      decal = null;
-    }
+    const build = (bw: number, bh: number): Mesh | null => {
+      let built: Mesh | null = null;
+      try {
+        hitMesh.computeWorldMatrix(true);
+        built = MeshBuilder.CreateDecal(name, hitMesh, {
+          position: point.clone(),
+          normal: n,
+          size: new Vector3(bw, bh, depth),
+          angle: roll,
+          cullBackFaces: true,
+          localMode: true,
+        });
+      } catch {
+        built = null;
+      }
+      if (built && built.getTotalVertices() === 0) {
+        built.dispose(false, false);
+        built = null;
+      }
+      return built;
+    };
+    let decal = build(w, h);
     if (!decal) return null;
-    if (decal.getTotalVertices() === 0) {
-      decal.dispose(false, false);
-      return null;
+    // World-space size normalization: skin and garment sub-meshes (different world scale / skinning) must
+    // produce the same physical footprint for the same requested extent -> re-project once if off.
+    const sizeFix = normalizeDecalScaleFactor(measureDecalFootprintRadius(decal, point, n), w, h);
+    if (sizeFix !== 1) {
+      const fixed = build(w * sizeFix, h * sizeFix);
+      if (fixed) {
+        decal.dispose(false, false);
+        decal = fixed;
+      }
     }
     decal.computeWorldMatrix(true);
     decal.refreshBoundingInfo(true, true);

@@ -1,6 +1,15 @@
 # Agent Worklog
 > Newest entries at the top. Each entry mirrors its corresponding Pull Request.
 
+## 2026-12-06 | fix: pre-FPS stabilization — bullet decals, slice cap & bleed, deterministic sever rewind
+- Decals: new `src/scene/decalWorldSize.ts`; bullet entry/skin raycasts use `isValidBodyHitMesh` (no hair/accessory/
+  hidden/decal meshes), skin mesh resolved at the wound point, skin + cloth-soak decals normalized to world footprint.
+- Slice: real wet cut caps on stump + severed piece (deep crimson PBR, low roughness + clear coat, zero emissive/
+  ambient; translucent core on torso/neck so organs stay visible); detached piece gets its own decaying bleed emitter.
+- Rewind: sever state + falling piece pose are a pure function of replay `t` around `cutThreshold = 0.475`
+  (recorded physics track, Lerp/Slerp); intact meshes kept via `setEnabled`/visibility, never disposed on cut.
+- Verified: `npx tsc --noEmit` and `npm run build` pass. Not browser-verified.
+
 ## 2026-12-06 | feat: high-speed ballistics overhaul — PBR projectiles, X-Ray-off see-through, velocity physics & cavity fix
 - New `src/scene/projectileVisuals.ts` (`BULLET_XRAY_OFF_GROUP = 2`, `ProjectileVisualAssets`): procedural copper/lead rifled PBR materials (albedo + tangent-space normal bump + hot-base amber-orange emissive, zero `GlowLayer`/`HighlightLayer` and zero organ edits), caliber-accurate lathe silhouettes (pistol FMJ, JHP w/ cavity cup + 6 petals, boat-tail spitzer rifles w/ AP/SP tip caps, 12G Foster slug & pellets), tight camera-attenuated hot halo, tapering additive tracer, velocity-scaled Fresnel Mach cone (none for subsonic `.45 ACP`, wide transonic shimmer for 9mm, narrow supersonic cone for rifles), C1 fusiform temp-cavity spindle, and velocity-stretched teardrop exit spray / open-ended exit mist plume.
 - `src/scene/bulletDeformation.ts`: non-linear deceleration `penetrationEase(k, tau)` (fast air flight, viscous tissue drag, sharper JHP arrest, crisp bone impact velocity step-drop) synchronized 1:1 with `sampleBulletKinematics` for Kill-Cam; analytical piecewise rifling spin; double-strand helical vapor wake behind spinning tail; X-Ray-gated fragments; `disposeTransientFlight()`.

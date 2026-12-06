@@ -38,6 +38,13 @@ import type { BuiltOrgansRig } from './organBuilder';
 import type { CommittedOrganDamage, TraumaRegistry } from './traumaRegistry';
 import { multiPickFlesh } from './meshClassifier';
 import {
+  LOOSE_ACCESSORY_NAME_RE,
+  isLooseAccessoryMesh,
+  isValidBodyHitMesh,
+  measureDecalFootprintRadius,
+  normalizeDecalScaleFactor,
+} from './decalWorldSize';
+import {
   buildGunKillCamTargets,
   type GunShotTimeline,
   type KillCamAmmoCategory,
@@ -91,8 +98,7 @@ function isOuterShellMesh(m: AbstractMesh): boolean {
 }
 
 /** Loose accessories / VFX that must never count as an exit surface (belts, straps, ribbons, pendants, ...) */
-const LOOSE_ACCESSORY_RE =
-  /hair|eye|lash|brow|belt|strap|ribbon|pendant|tassel|chain|necklace|earring|jewel|ornament|accessor|tie_|sash|vfx|_fx|fx_|particle|decal|blood/i;
+const LOOSE_ACCESSORY_RE = LOOSE_ACCESSORY_NAME_RE;
 
 /**
  * Exit-solver shell: solid outer body meshes (`isCharacterBody`) AND clothing-only garment shells
@@ -791,8 +797,9 @@ export class BallisticsEngine {
     const dir = ray.direction.clone().normalize();
     const fwdRay = new Ray(ray.origin.clone(), dir, maxLen);
 
-    const bodyPredicate = (m: AbstractMesh): boolean =>
-      Boolean(m.metadata?.isCharacterBody) && m.isVisible;
+    // Valid body surfaces only: hair / accessories / hidden / decal / cut-cap meshes never produce an entry
+    // (prevents hit markers floating on hair strands, ribbons or straps in front of the body)
+    const bodyPredicate = isValidBodyHitMesh;
     const organPredicate = (m: AbstractMesh): boolean => Boolean(m.metadata?.isOrgan);
 
     const bodyFwdHits = multiPickFlesh(this.scene, fwdRay, bodyPredicate)
@@ -1456,7 +1463,8 @@ export class BallisticsEngine {
     if (firstFlesh && firstFlesh.distance <= firstAnatomyDist) return null;
 
     let best: PickingInfo | null = null;
-    for (const h of this.scene.multiPickWithRay(pickRay, isOuterShellMesh) ?? []) {
+    const isBodyShell = (m: AbstractMesh): boolean => isOuterShellMesh(m) && !isLooseAccessoryMesh(m);
+    for (const h of this.scene.multiPickWithRay(pickRay, isBodyShell) ?? []) {
       if (!h.hit || !h.pickedMesh || !h.pickedPoint || !(h.distance > 0)) continue;
       if (h.distance >= firstAnatomyDist) continue;
       // Shell must hug the body (<= 6 cm outside the anatomy): skips floating sleeves/ribbons/accessories
@@ -1497,23 +1505,39 @@ export class BallisticsEngine {
     mat: StandardMaterial | FabricWickStain['material'],
     fallbackParent: TransformNode
   ): Mesh | null {
-    let decal: Mesh | null = null;
-    try {
-      mesh.computeWorldMatrix(true);
-      decal = MeshBuilder.CreateDecal(name, mesh, {
-        position: point.clone(),
-        normal: normal.clone(),
-        size: new Vector3(size, size, Math.max(0.02, size * 0.5)),
-        angle,
-        cullBackFaces: true,
-        localMode: true,
-      });
-    } catch {
-      decal = null;
-    }
-    if (decal && decal.getTotalVertices() === 0) {
-      decal.dispose(false, false);
-      decal = null;
+    const build = (s: number): Mesh | null => {
+      let built: Mesh | null = null;
+      try {
+        mesh.computeWorldMatrix(true);
+        built = MeshBuilder.CreateDecal(name, mesh, {
+          position: point.clone(),
+          normal: normal.clone(),
+          size: new Vector3(s, s, Math.max(0.02, size * 0.5)),
+          angle,
+          cullBackFaces: true,
+          localMode: true,
+        });
+      } catch {
+        built = null;
+      }
+      if (built && built.getTotalVertices() === 0) {
+        built.dispose(false, false);
+        built = null;
+      }
+      return built;
+    };
+    let decal: Mesh | null = build(size);
+    if (decal && normal.lengthSquared() > 1e-8) {
+      // World-space size normalization so garment soaks match skin decals whatever the sub-mesh's scale
+      const n = normal.clone().normalize();
+      const sizeFix = normalizeDecalScaleFactor(measureDecalFootprintRadius(decal, point, n), size, size);
+      if (sizeFix !== 1) {
+        const fixed = build(size * sizeFix);
+        if (fixed) {
+          decal.dispose(false, false);
+          decal = fixed;
+        }
+      }
     }
     if (!decal) {
       // Fallback surface patch: flush square lifted 1.6 mm along the outward garment normal (texture is soft-edged)
