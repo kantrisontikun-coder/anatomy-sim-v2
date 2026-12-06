@@ -1,6 +1,29 @@
 # Agent Worklog
 > Newest entries at the top. Each entry mirrors its corresponding Pull Request.
 
+## 2026-12-06 | feat: cinematic 4-environment, 0-24h lighting, IBL, shadows & filmic pipeline (PR #25)
+- Isolated `src/environment/` (`EnvironmentManager.ts`, `SkyAndIblSystem.ts`, `ProceduralTextures.ts`, `EnvironmentHud.ts`,
+  `types.ts`, `index.ts`, `presets/StudioPreset.ts`, `BeachPreset.ts`, `BambooPreset.ts`, `NeonCityPreset.ts`): 4 procedural
+  Canvas2D PBR environments with walkable ground locked at `Y = 0` and `isPickable = false` enforced under `envRootNode`.
+- Continuous 0–24h Time-of-Day lighting & procedural GLSL sky dome (sun/Mie, moon/stars, urban neon smog), throttled
+  `REFRESHRATE_RENDER_ONCE` `ReflectionProbe` IBL with analytic `SphericalPolynomial` irradiance, PCF soft `ShadowGenerator`
+  (`2048`/`1024`), camera-aware ACES `DefaultRenderingPipeline` (selective bloom + 4x MSAA, auto-attaching future cameras),
+  smooth 65% X-Ray backdrop dimming, and self-mounted glassmorphic Thai `EnvironmentHud` drawer synced with `setGraphicsQuality`.
+- Minimal hooks in `src/scene/BallisticsSceneManager.ts` and `src/main.ts` (`cd39a08` / `0150c41`, merge `63b570c`). Verified `tsc` + `vite build`.
+
+## 2026-12-06 | feat: modular FPS combat mode — portrait, landscape, desktop (PR #26)
+- Isolated `src/fps/` (`CameraModeController.ts`, `FpsInputManager.ts`, `FpsMovement.ts`, `FpsViewmodels.ts`,
+  `FpsWeaponAdapter.ts`, `FpsHud.ts`, `fps.css`, `fpsConfig.ts`, `index.ts`): exclusive INSPECT/FPS camera state machine,
+  pointerId-isolated mobile touch stick/look/attack + desktop WASD/PointerLock (with drag fallback), `Y = 0` walk plane with
+  arena clamp & dummy standoff cylinder, depth-cleared pistol/kabar/katana viewmodels, and weapon adapter routing to existing pipelines.
+- Minimal hooks: `BallisticsSceneManager.fireAlongRay(ray, muzzleOrigin)`, `SlashController.anchorQuickArcFromRay`, and single
+  `initFpsMode()` call in `src/main.ts` (`78d9ddc` / `76bf72a`). Verified `tsc` + `vite build`.
+
+## 2026-12-06 | feat: isolated GPU viscoelastic skin deformation shader plugin (PR #24)
+- New `src/shaders/ViscoelasticCutPlugin.ts`: isolated Babylon GPU vertex-shader skin indentation/viscoelastic deformation
+  plugin subscribing to `SliceFrameState` without modifying core anatomy or decal pipelines.
+- Minimal 11-line hook in `src/scene/BallisticsSceneManager.ts` (`150c6e1` / `975e166`). Verified `tsc` + `vite build`.
+
 ## 2026-12-06 | fix: cloth-vs-skin bullet wounds, deterministic biomechanical SlicePlan, 3D anatomical cross-section
 - Cloth-vs-skin wounds (`meshClassifier.ts`, `characterLoader.ts`, `ballisticsEngine.ts`, `firearmExitWoundVisuals.ts`):
   added 256² alpha-texel caching for clothing/mixed meshes (`prepareClothingAlphaTexels`, `isOpaqueGarmentHit`), pass-through

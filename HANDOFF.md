@@ -1,40 +1,31 @@
 # Handoff State
 - **Last Updated:** 2026-12-06
-- **Base Commit:** `cfc875e` (origin/main)
-- **Branch:** `fix/wound-layer-and-biomech-slice`
-- **Build Status:** Passing (`npx tsc --noEmit` + `npm run build`; Vite warns about >3 MB babylon chunk)
+- **Base Commit:** `cd39a08` (`origin/main` — post PR #24, #26, #25 merges)
+- **Branch:** `docs/sync-worklog-handoff`
+- **Build Status:** Passing on `main` (`npx tsc --noEmit` + `npm run build` verified on PR #25 merge commit `63b570c`)
 - **Live URL:** `https://kantrisontikun-coder.github.io/anatomy-sim-v2/` (inferred from Pages workflow)
 
-## Latest Work: Cloth-vs-Skin Wounds, Deterministic Biomechanical `SlicePlan`, 3D Cross-Section
-### Files Added / Changed
-- `src/scene/meshClassifier.ts` & `src/scene/characterLoader.ts`: RGBA mixed-mesh texels + `prepareClothingAlphaTexels`
-  (256² alpha map) + `sampleMeshHitAlpha` / `isOpaqueGarmentHit` so transparent/sheer clothing pixels pass through.
-- `src/scene/ballisticsEngine.ts` & `src/firearmExitWoundVisuals.ts`: Pass-through multi-pick (`skinEntryHits` +
-  `resolveSkinSurface`) always projects crisp skin wounds onto the underlying body mesh (`Object_557`/`Object_559`),
-  skips sheer cloth pixels (`alpha < 0.5`), and tightens opaque clothing overlays over bare skin to localized `3.4–5.2 cm` stains.
-- `src/scene/slicePlan.ts` (new): Immutable `SlicePlan` (expanded-AABB outside wind-up, entry/exit depths, `t_aorta` &
-  `t_spine`, 96-sample tissue resistance LUT with ~52% cortical bone slowdown, `v_slide = g - dot(g,n)*n`, 64-sample
-  Phase 4 lubricated-slide + gravity-tip pose LUT) + pure zero-alloc `evaluateSliceAt` + read-only `SliceFrameState` PR 2 hook.
-- `src/scene/slashController.ts`, `src/scene/meleeReplayTypes.ts`, `src/scene/BallisticsSceneManager.ts`:
-  Pure `applySliceAt(t, slicePlan)` drives BOTH live playback and slow-mo/pause/backward scrubbing across all 4 phases:
-  `0.00–0.22` outside wind-up (zero clipping), `0.22–0.38` draw-cut + progressive crimson slit + cast-off spray (body intact),
-  `0.38–0.74` layered cleave (`t_spine` slowdown + micro-vibration, strict `t_aorta` jet, upper torso locked intact until
-  `t_exit = 0.74`), `0.74–1.00` inertial lag (`0.74–0.78`) + blood-lubricated cut-plane slide + deterministic gravity tip/rest.
-- `src/dismembermentEngine.ts` & `src/scene/bloodSystem.ts`: Replaced flat cut disc with 3D recessed bump-mapped wet
-  dark-crimson muscular/fat cavity wall (recessed 4–26 mm behind cut plane so `clipPlane`-sliced organs sit cleanly exposed)
-  + merged glossy blood-coated major vessel stumps (aorta/IVC, carotids, limb arteries) on BOTH halves + `recordSliceAortaJet`
-  & `syncSliceBleedAt` gating `t_aorta` jet and dual-side post-exit emitters. `bindDeterministicSlicePlan` locks Phase 4 pose.
+## Current State (Post Parallel Feature Merges)
+Three isolated feature modules were merged cleanly into `main` on top of PR #23 (`SlicePlan` + cloth-vs-skin wounds):
+1. **GPU Viscoelastic Skin Shader (`src/shaders/`, PR #24 — `150c6e1`):**
+   - `src/shaders/ViscoelasticCutPlugin.ts`: isolated GPU vertex-shader skin indentation plugin wired in `BallisticsSceneManager.ts` via `SliceFrameState`.
+2. **Modular FPS Combat Mode (`src/fps/`, PR #26 — `78d9ddc`):**
+   - `CameraModeController.ts`, `FpsInputManager.ts`, `FpsMovement.ts`, `FpsViewmodels.ts`, `FpsWeaponAdapter.ts`, `FpsHud.ts`, `fps.css`, `fpsConfig.ts`, `index.ts`.
+   - Exclusive INSPECT/FPS camera state machine, portrait/landscape touch + desktop WASD/PointerLock, depth-cleared viewmodels, `BallisticsSceneManager.fireAlongRay`, `SlashController.anchorQuickArcFromRay`, wired via `initFpsMode()` in `src/main.ts`.
+3. **Cinematic 4-Environment & 0–24h Lighting (`src/environment/`, PR #25 — `cd39a08`):**
+   - `EnvironmentManager.ts`, `SkyAndIblSystem.ts`, `ProceduralTextures.ts`, `EnvironmentHud.ts`, `types.ts`, `index.ts`, plus `presets/` (`StudioPreset`, `BeachPreset`, `BambooPreset`, `NeonCityPreset`).
+   - Procedural Canvas2D PBR surfaces, 0–24h GLSL sky dome, throttled `REFRESHRATE_RENDER_ONCE` IBL probe + analytic `SphericalPolynomial` irradiance, PCF `ShadowGenerator` (`2048`/`1024`), ACES `DefaultRenderingPipeline` + selective bloom, 65% X-Ray backdrop dimming, and self-mounted Thai `EnvironmentHud` drawer.
 
-## PR 2 Ready Hook
-- `SlashController.getSliceFrameState(): Readonly<SliceFrameState>` and `SlashControllerCallbacks.onSliceFrameState`
-  emit zero-allocation `isActive`, `t`, `s`, `phase`, `bladeEdgeWorld`, `bladeTravelDir`, `bladeTangentDir`,
-  `cutPlanePoint`, `cutPlaneNormal`, `hasClearedExit`, `isCrossingSpine`, `hasCrossedAorta`, `microVibrationOffset`.
+## Key Integration Invariants
+- **`Y = 0` Ground Lock:** All 4 environment floors (`src/environment/presets/*`) and `FpsMovement` walk plane share `Y = 0`.
+- **Camera / Post-Processing Sync:** `EnvironmentManager`'s `DefaultRenderingPipeline` listens to `scene.onNewCameraAddedObservable` and `onActiveCameraChanged`, so `fpsCamera` receives ACES tone mapping + bloom automatically.
+- **Raycast Safety:** Every mesh under `envRootNode` enforces `isPickable = false` so firearm (`fireAlongRay`), stab, and slash raycasts never hit scenery.
+- **Quality & X-Ray Sync:** `EnvironmentHud` quality toggle syncs bidirectionally with `setGraphicsQuality('high' | 'smooth')`; `setXRayMode` drives 65% backdrop dimming and suppresses bloom so internal organs stay crisp.
 
 ## Protected & Do-Not-Break Rules
-- Preserve mobile layout/touch controls, Kill-Cam, Stab/Slash modes, `public/models/*.glb`, `vite.config.ts`,
-  `tsconfig.json`, `.github/workflows/deploy.yml`, `index.html`.
-- FPS controls, Havok Ragdoll, and GPU vertex-shader skin indentation are untouched (deferred to PR 2).
+- Preserve mobile layout/touch controls (Inspect + FPS), Kill-Cam, Stab/Slash modes, `public/models/*.glb`, `vite.config.ts`, `tsconfig.json`, `.github/workflows/deploy.yml`, `index.html`.
+- Keep new subsystems cleanly modularized (`src/shaders/`, `src/fps/`, `src/environment/`).
 
-## Known Risks / Immediate Next Step
-- Not browser-verified (`tsc` + `vite build` only).
-- Next PR (PR 2): subscribe GPU vertex-shader skin indentation plugin to `SliceFrameState`.
+## Known Risks / Next Milestone
+- Recent parallel PRs (#23–#26) were verified via `tsc` + `vite build`; live mobile/desktop browser QA pass recommended across Inspect + FPS + all 4 environments + X-Ray + slash/stab/firearm.
+- **Next Planned Milestone:** Havok Ragdoll physics prototype in an isolated sandbox module (keeping existing standing/sever/replay pipelines untouched until validated).
