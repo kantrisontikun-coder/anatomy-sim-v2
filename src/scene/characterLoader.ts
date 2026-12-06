@@ -364,6 +364,19 @@ export async function loadCharacterModel(
     },
   });
 
+  // KHR_materials_unlit (Qingxiao GLBs) makes Babylon render PBR materials flat/self-lit, ignoring
+  // scene + time-of-day lighting. Convert them to lit PBR; albedo, alpha, cutoff, culling stay untouched.
+  for (const m of container.materials) {
+    if (!(m instanceof PBRMaterial) || !m.unlit) continue;
+    m.unlit = false;
+    m.disableLighting = false;
+    m.emissiveColor = Color3.Black();
+    m.emissiveTexture = null;
+    // glTF defaults (metallic 1) would render black once lit; use matte dielectric like the other characters
+    m.metallic = 0;
+    m.roughness = 0.85;
+  }
+
   onProgress?.(90);
   onStage?.('กำลังจัดวางและปรับขนาดโมเดล...');
   onBeforeAddToScene?.();
