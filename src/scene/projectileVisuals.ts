@@ -507,7 +507,7 @@ export class ProjectileVisualAssets {
     // Tight additive hot-metal rim halo (projectile-owned only; never blinds Bullet-Chase POV)
     let haloMesh: Mesh | null = null;
     if (isDetailed && weapon.ammoId !== 'shotgun_birdshot') {
-      const haloSize = Math.max(len * 1.48, r * 3.8);
+      const haloSize = Math.max(len * 1.18, r * 3.1);
       haloMesh = MeshBuilder.CreatePlane(`${namePrefix}_hot_halo`, { size: haloSize }, this.scene);
       haloMesh.billboardMode = Mesh.BILLBOARDMODE_ALL;
       haloMesh.material = this.matHotHalo;
@@ -636,14 +636,14 @@ export class ProjectileVisualAssets {
   /** Builds a unit-scaled aerodynamic velocity-stretched teardrop droplet (`+Y` nose, `-Y` tapered tail) */
   buildExitTeardropMesh(name: string, parent: TransformNode): Mesh {
     const shape: Vector3[] = [
-      new Vector3(0.0001, -0.65, 0),
-      new Vector3(0.025, -0.45, 0),
-      new Vector3(0.058, -0.18, 0),
-      new Vector3(0.088, 0.06, 0),
-      new Vector3(0.09, 0.2, 0),
-      new Vector3(0.065, 0.3, 0),
-      new Vector3(0.028, 0.345, 0),
-      new Vector3(0.0001, 0.35, 0),
+      new Vector3(0.001, -0.65, 0),
+      new Vector3(0.28, -0.45, 0),
+      new Vector3(0.64, -0.18, 0),
+      new Vector3(0.98, 0.06, 0),
+      new Vector3(1.0, 0.2, 0),
+      new Vector3(0.72, 0.3, 0),
+      new Vector3(0.31, 0.345, 0),
+      new Vector3(0.001, 0.35, 0),
     ];
     const mesh = MeshBuilder.CreateLathe(
       name,

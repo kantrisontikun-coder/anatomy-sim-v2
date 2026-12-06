@@ -576,7 +576,6 @@ export class BallisticsEngine {
     const showInterior = this.xrayEnabled && this.xrayInteriorFactor > 0.01;
     const showGhost = this.xrayGhostFactor > 0.01;
     const u = sv.progress;
-    const showTempCavity = showInterior && u >= BULLET_IMPACT_T && u < 0.96;
 
     this.applyShotSeeThroughMaterials(sv, u, showGhost);
 
@@ -587,11 +586,9 @@ export class BallisticsEngine {
 
       if (!p.channelMesh.isDisposed()) p.channelMesh.isVisible = showInterior && p.channelShown;
       if (p.channelMesh2 && !p.channelMesh2.isDisposed()) p.channelMesh2.isVisible = showInterior && p.channel2Shown;
-      if (p.tempCavityMesh && !p.tempCavityMesh.isDisposed()) {
-        p.tempCavityMesh.isVisible = showTempCavity;
-      }
 
       const sample = sampleBulletKinematics(p.kinematics, u);
+      this.applyPelletTempCavity(p, u, sample.penetration, sample.pos, showInterior);
       const inTissue = u >= BULLET_IMPACT_T;
       const hideBodyMeshes = p.isRetained && p.hasSubcutaneousBullet && showInterior && u >= BULLET_EXIT_T;
 
@@ -624,6 +621,7 @@ export class BallisticsEngine {
         p.bulletCore.isVisible = !hideBodyMeshes;
       }
 
+      this.applyBulletAdaptiveScale(p, u);
       this.applyPelletSeeThrough(p, u, sample.penetration, sample.pos, showGhost);
     }
   }
@@ -2643,8 +2641,11 @@ export class BallisticsEngine {
         phaseScale = 0.72;
       }
       const vis = closeAtten * phaseScale;
+      const showInterior = this.xrayEnabled && this.xrayInteriorFactor > 0.01;
+      const insideOpaqueBody =
+        !showInterior && u >= BULLET_IMPACT_T + 0.015 && (u < BULLET_EXIT_T || p.isRetained);
       const hideForSub = p.isRetained && p.hasSubcutaneousBullet && this.xrayEnabled && u >= BULLET_EXIT_T;
-      p.haloMesh.isVisible = vis > 0.02 && !hideForSub;
+      p.haloMesh.isVisible = vis > 0.02 && !hideForSub && !insideOpaqueBody;
       p.haloMesh.visibility = vis;
     }
   }
@@ -2680,6 +2681,55 @@ export class BallisticsEngine {
     }
   }
 
+  /** Positions, aligns, and clamps the X-Ray-only fusiform temporary cavity spindle along the active tissue span */
+  private applyPelletTempCavity(
+    p: AnimatedPelletVisual,
+    u: number,
+    pen: number,
+    curPos: Vector3,
+    showInterior: boolean
+  ): void {
+    if (!p.tempCavityMesh || p.tempCavityMesh.isDisposed()) return;
+    if (!showInterior || u < BULLET_IMPACT_T || u >= 0.96) {
+      p.tempCavityMesh.isVisible = false;
+      return;
+    }
+
+    const targetEnd = u < BULLET_EXIT_T ? curPos : p.end;
+    const spanVec = targetEnd.subtract(p.entry);
+    const curSpan = spanVec.length();
+    if (curSpan < 0.003 || spanVec.lengthSquared() < 1e-6) {
+      p.tempCavityMesh.isVisible = false;
+      return;
+    }
+
+    alignUpAxis(p.tempCavityMesh, spanVec);
+
+    let halfLen: number;
+    let r: number;
+    let vis: number;
+    if (u < BULLET_EXIT_T) {
+      halfLen = Math.max(0.002, curSpan * 0.44);
+      const wavePulse = Math.sin(pen * Math.PI) * 0.55 + pen * 0.65;
+      const radialEnv = smooth01(pen / 0.18) * smooth01((1 - pen * 0.85) / 0.22);
+      r = Math.min(p.tempCavityTargetRadius * wavePulse * radialEnv, halfLen * 0.72);
+      vis = 1.0;
+    } else {
+      const fade = Math.max(0, 1 - (u - BULLET_EXIT_T) / 0.11);
+      halfLen = Math.min(p.tempCavityHalfLen, curSpan * 0.44);
+      r = Math.min(p.tempCavityTargetRadius * fade, halfLen * 0.72);
+      vis = fade;
+    }
+
+    const visible = r > 0.0004 && vis > 0.01;
+    p.tempCavityMesh.isVisible = visible;
+    if (!visible) return;
+    Vector3.LerpToRef(p.entry, targetEnd, 0.5, this.scratchLerpPos);
+    p.tempCavityMesh.position.copyFrom(this.scratchLerpPos);
+    p.tempCavityMesh.scaling.set(r, halfLen, r);
+    p.tempCavityMesh.visibility = vis;
+  }
+
   /** Positions & gates one projectile's occluded heat proxy + directional path core strictly inside [tEntry, tExit/tStop] */
   private applyPelletSeeThrough(
     p: AnimatedPelletVisual,
@@ -2704,6 +2754,8 @@ export class BallisticsEngine {
         bulletProxy.isVisible = u >= BULLET_IMPACT_T + 0.005;
       }
       if (path1 && !path1.isDisposed()) {
+        path1.visibility = 1;
+        if (path2 && !path2.isDisposed()) path2.visibility = 1;
         const insetIn = Math.min(0.004, p.seg1Length * 0.2);
         const start1 = p.entry.add(p.tissueDir.scale(insetIn));
         if (p.deflectionPoint && path2 && !path2.isDisposed()) {
@@ -2756,13 +2808,16 @@ export class BallisticsEngine {
     // Phase 3 (u >= BULLET_EXIT_T): exit hides bullet proxy immediately; retained keeps cooling ember silhouette
     if (p.isThroughAndThrough) {
       if (bulletProxy && !bulletProxy.isDisposed()) bulletProxy.isVisible = false;
-      const showPath = u < 0.96;
+      const exitFade = 1 - smooth01((u - BULLET_EXIT_T) / 0.11);
+      const showPath = u < 0.96 && exitFade > 0.01;
       if (!showPath) {
         if (path1 && !path1.isDisposed()) path1.isVisible = false;
         if (path2 && !path2.isDisposed()) path2.isVisible = false;
         return;
       }
       if (path1 && !path1.isDisposed()) {
+        path1.visibility = exitFade;
+        if (path2 && !path2.isDisposed()) path2.visibility = exitFade;
         const insetIn = Math.min(0.004, p.seg1Length * 0.2);
         const start1 = p.entry.add(p.tissueDir.scale(insetIn));
         if (p.deflectionPoint && path2 && !path2.isDisposed()) {
@@ -2804,6 +2859,8 @@ export class BallisticsEngine {
     // Retained ("ฝังใน"): keep glowing proxy + faint path visible as it cools to dim ember red
     if (bulletProxy && !bulletProxy.isDisposed()) bulletProxy.isVisible = true;
     if (path1 && !path1.isDisposed()) {
+      path1.visibility = 1;
+      if (path2 && !path2.isDisposed()) path2.visibility = 1;
       const insetIn = Math.min(0.004, p.seg1Length * 0.2);
       const start1 = p.entry.add(p.tissueDir.scale(insetIn));
       if (p.deflectionPoint && path2 && !path2.isDisposed()) {
@@ -2862,6 +2919,18 @@ export class BallisticsEngine {
       p.exitMist.length = 0;
       if (p.exitMistCone && !p.exitMistCone.isDisposed()) p.exitMistCone.dispose(false, false);
       p.exitMistCone = null;
+      if (p.isThroughAndThrough) {
+        if (p.haloMesh && !p.haloMesh.isDisposed()) p.haloMesh.dispose(false, false);
+        p.haloMesh = null;
+        if (p.tipSmearMesh && !p.tipSmearMesh.isDisposed()) p.tipSmearMesh.dispose(false, false);
+        p.tipSmearMesh = null;
+        if (p.seeThroughBulletMesh && !p.seeThroughBulletMesh.isDisposed()) p.seeThroughBulletMesh.dispose(false, false);
+        p.seeThroughBulletMesh = null;
+        if (p.seeThroughPathMesh && !p.seeThroughPathMesh.isDisposed()) p.seeThroughPathMesh.dispose(false, false);
+        p.seeThroughPathMesh = null;
+        if (p.seeThroughPathMesh2 && !p.seeThroughPathMesh2.isDisposed()) p.seeThroughPathMesh2.dispose(false, false);
+        p.seeThroughPathMesh2 = null;
+      }
       p.deformRig?.disposeTransientFlight();
     }
   }
@@ -3119,21 +3188,6 @@ export class BallisticsEngine {
           }
         }
 
-        if (p.tempCavityMesh && !p.tempCavityMesh.isDisposed()) {
-          p.tempCavityMesh.isVisible = showInterior;
-          if (showInterior) {
-            const curSpan = Vector3.Distance(p.entry, curPos);
-            const halfLen = Math.max(0.002, curSpan * 0.44);
-            const wavePulse = Math.sin(pen * Math.PI) * 0.55 + pen * 0.65;
-            const radialEnv = smooth01(pen / 0.18) * smooth01((1 - pen * 0.85) / 0.22);
-            const r = Math.min(p.tempCavityTargetRadius * wavePulse * radialEnv, halfLen * 0.72);
-            Vector3.LerpToRef(p.entry, curPos, 0.5, this.scratchLerpPos);
-            p.tempCavityMesh.position.copyFrom(this.scratchLerpPos);
-            p.tempCavityMesh.scaling.set(r, halfLen, r);
-            p.tempCavityMesh.visibility = 1.0;
-          }
-        }
-
         p.exitMarker?.setEnabled(false);
         if (p.postExitTailMesh && !p.postExitTailMesh.isDisposed()) p.postExitTailMesh.isVisible = false;
         for (const dr of p.sprayDroplets) {
@@ -3246,22 +3300,9 @@ export class BallisticsEngine {
           p.bulletRoot.position.copyFrom(p.end);
           alignUpAxis(p.bulletRoot, p.seg2Dir);
         }
-
-        // Temporary stretch cavity is strictly transient & X-Ray-only: fades out and hides cleanly at u >= 0.96
-        if (p.tempCavityMesh && !p.tempCavityMesh.isDisposed()) {
-          const showCavity = showInterior && u < 0.96;
-          p.tempCavityMesh.isVisible = showCavity;
-          if (showCavity) {
-            const fade = Math.max(0, 1 - (u - BULLET_EXIT_T) / 0.11);
-            const halfLen = Math.min(p.tempCavityHalfLen, Vector3.Distance(p.entry, p.end) * 0.44);
-            const r = Math.min(p.tempCavityTargetRadius * fade, halfLen * 0.72);
-            Vector3.LerpToRef(p.entry, p.end, 0.5, this.scratchLerpPos);
-            p.tempCavityMesh.position.copyFrom(this.scratchLerpPos);
-            p.tempCavityMesh.scaling.set(r, halfLen, r);
-            p.tempCavityMesh.visibility = fade;
-          }
-        }
       }
+
+      this.applyPelletTempCavity(p, u, pen, curPos, showInterior);
 
       // Internal wound channel is X-Ray only (stays hidden, never peeks through skin, when X-Ray is off)
       p.channelShown = p.channelMesh.isVisible;
