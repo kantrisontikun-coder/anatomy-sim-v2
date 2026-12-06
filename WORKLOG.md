@@ -1,6 +1,19 @@
 # Agent Worklog
 > Newest entries at the top. Each entry mirrors its corresponding Pull Request.
 
+## 2026-12-06 | feat: prefix auto-classifier + `tight_bodysuit` archetype; onboard Cantarella
+- `src/scene/meshClassifier.ts`: `classifyByStandardPrefix` (`SKIN_` / `SUIT_TIGHT_` / `CLOTH_LOOSE_` / `OUTLINE_` / `HAIR_` /
+  `EYE_` / `FACE_DETAIL_` / `ACC_` / `ORG_` / `BONE_`, case-sensitive), `usesStandardPrefixScheme`, `prefixLayerClass`.
+- `src/scene/characterLoader.ts`: prefix mode runs before legacy tables — mesh-name layer ids, `SUIT_TIGHT_*` = flesh/skin
+  (crisp wounds, slicing, viscoelastic), `CLOTH_LOOSE_*` = pass-through clothing, new `cosmetic` class (non-pickable, never
+  decaled) for outline/hair/eye/face-detail/accessory; height + grounding from `SKIN_*` + `SUIT_TIGHT_*` only.
+- `src/types/index.ts`: `MeshClass` += `cosmetic`, `PrefixRole`, `CharacterArchetype`, `profile.archetype`, `CharacterId` += `cantarella`.
+- Registry: Cantarella (`cantarella_anatomyV1.glb`, archetype `tight_bodysuit`, 1.68 m, `Y = 0`) in `modelsConfig.ts` +
+  `characters.ts` → Inspect HUD + FPS switcher. New `ASSETS_SPEC.md` documents the prefix standard.
+- Verified `tsc` + `vite build`; headless Chromium: legacy characters' mesh metadata identical to `main`; Cantarella
+  root scale 0.429, feet Y = 0.000, faces +Z, X-Ray organs aligned, shots through `CLOTH_LOOSE_04` wound `SKIN_BODY_03`,
+  `SUIT_TIGHT_02` wounded directly, zero decals on hair/outline/eyes; iPhone 13 menu 2×2 grid, no overflow.
+
 ## 2026-12-06 | feat: tactical medical FPS — data-driven arsenal, 2-tier ADS/scope, slash vs stab, laser, hitmarker
 - `src/fps/fpsWeaponTable.ts`: FPS arsenal derived from `weaponsConfig.ts` (`FIREARM_MENU` + `MELEE`, 10 weapons) with
   category fallbacks + per-id overrides (grip/rotation/scale, ADS offset/FOV, scope, laser, fire mode, RPM, cycle, reaches).

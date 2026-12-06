@@ -10,9 +10,14 @@ const qingxiaoCalibration = JSON.parse(JSON.stringify(defaultChar1Calib)) as Cal
 qingxiaoCalibration.brainScale = { x: 1, y: 1, z: 1 };
 qingxiaoCalibration.hiddenMeshesByDefault = [];
 
+const cantarellaCalibration = JSON.parse(JSON.stringify(defaultChar1Calib)) as CalibrationConfig;
+cantarellaCalibration.brainScale = { x: 1, y: 1, z: 1 };
+cantarellaCalibration.hiddenMeshesByDefault = [];
+
 const chisaMeta = getModelMetadata('chisa');
 const qingxiaoMeta = getModelMetadata('qingxiao');
 const zhezhiMeta = getModelMetadata('zhezhi');
+const cantarellaMeta = getModelMetadata('cantarella');
 
 function fileNameFromPath(modelPath: string): string {
   const idx = modelPath.lastIndexOf('/');
@@ -21,6 +26,40 @@ function fileNameFromPath(modelPath: string): string {
 
 export const CHARACTER_PROFILES: Record<CharacterId, CharacterProfileConfig> = {
   zhezhi: undefined as unknown as CharacterProfileConfig,
+  /**
+   * Cantarella: first character onboarded purely by the standard Blender prefix scheme (archetype
+   * `tight_bodysuit`). No per-mesh tables: SKIN_* / SUIT_TIGHT_* are the wound surfaces, CLOTH_LOOSE_* is
+   * passed through, OUTLINE_* / HAIR_* / EYE_* / FACE_DETAIL_* are cosmetic, ORG_* / BONE_* are the anatomy.
+   * Exported ~3.9 m tall with organs in the same root: the loader scales the whole root uniformly to 1.68 m
+   * (measured on SKIN_* + SUIT_TIGHT_* only) and grounds the feet at Y = 0, so organs stay aligned.
+   */
+  cantarella: {
+    id: 'cantarella',
+    nameTh: cantarellaMeta.name,
+    nameEn: 'Cantarella (Tight Bodysuit V1)',
+    modelFile: fileNameFromPath(cantarellaMeta.path),
+    modelPath: cantarellaMeta.path,
+    modelScale: cantarellaMeta.scale,
+    modelYOffset: cantarellaMeta.yOffset,
+    storageKey: 'ballistics_cal_cantarella',
+    hasEmbeddedOrgans: true,
+    archetype: 'tight_bodysuit',
+    normalize: {
+      targetHeight: 1.68,
+      rotateYRad: 0,
+      bakeStaticSkeleton: false,
+      boundsExcludePatterns: [],
+    },
+    // Outline hulls are classified by prefix (cosmetic, non-pickable) instead of being hidden
+    ignoreMeshes: ['rigidbody', 'collider'],
+    toggleableLayers: [
+      { id: 'CLOTH_LOOSE_04', labelTh: 'กระโปรงชั้นนอก (Cloth Loose 04)', defaultVisible: true },
+      { id: 'CLOTH_LOOSE_05', labelTh: 'โบว์/ผ้าเอว (Cloth Loose 05)', defaultVisible: true },
+      { id: 'HAIR_02', labelTh: 'ผมด้านหลัง (Hair 02)', defaultVisible: true },
+    ],
+    surfaceTypes: { skinMeshes: [], clothMeshes: [] },
+    calibration: cantarellaCalibration,
+  },
   chisa: {
     id: 'chisa',
     nameTh: chisaMeta.name,
