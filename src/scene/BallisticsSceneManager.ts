@@ -79,6 +79,7 @@ import { TraumaRegistry } from './traumaRegistry';
 import { WeaponModelController } from './weaponModelController';
 import type { BladePresetId } from './bladePresets';
 import type { SlashWeaponId } from './slashWeapons';
+import { ViscoelasticCutController } from '../shaders/ViscoelasticCutPlugin';
 
 export function getDefaultCalibration(charId: CharacterId = DEFAULT_MODEL_ID): CalibrationConfig {
   return JSON.parse(JSON.stringify(CHARACTER_PROFILES[charId].calibration)) as CalibrationConfig;
@@ -193,6 +194,7 @@ export class BallisticsSceneManager {
   private dismembermentController: DismembermentController | null = null;
   private visceralPhysics: VisceralPhysicsEngine | null = null;
   private orificeBleeding: OrificeBleedingEngine | null = null;
+  private readonly viscoelasticCut = new ViscoelasticCutController();
 
   private floorMat: PBRMaterial;
   private ringMat: PBRMaterial;
@@ -568,6 +570,7 @@ export class BallisticsSceneManager {
       this.callbacks.onLoadProgress
     );
     this.character.rootNode.parent = this.subjectRig;
+    this.viscoelasticCut.attachToCharacter(this.character);
 
     this.organsRig = this.character.embeddedOrgansRig ?? buildFullBodyOrgansRig(this.scene);
     if (!this.organsRig.isEmbeddedAnatomy) {
@@ -890,6 +893,7 @@ export class BallisticsSceneManager {
       () => this.character?.worldBounds ?? null,
       {
         onStateChanged: (state) => this.callbacks.onSlashStateChanged?.(state),
+        onSliceFrameState: (state) => this.viscoelasticCut.updateFromSliceFrame(state),
         onSlashContact: (ev) => {
           // Dismemberment Guard: skip root motion if already dismembered; clamp to pre-severance if this slash will sever
           if (this.dismembermentController?.hasActiveDismemberment()) return;
@@ -1297,6 +1301,7 @@ export class BallisticsSceneManager {
       this.calibration = nextCalibration;
       this.character = nextCharacter;
       this.character.rootNode.parent = this.subjectRig;
+      this.viscoelasticCut.attachToCharacter(this.character);
 
       this.organsRig = this.character.embeddedOrgansRig ?? buildFullBodyOrgansRig(this.scene);
       if (!this.organsRig.isEmbeddedAnatomy) {
@@ -1590,6 +1595,7 @@ export class BallisticsSceneManager {
     this.impactRecoil.commitLatestToFinal();
     const prevMode = this.simulatorMode;
     this.simulatorMode = mode;
+    if (mode !== 'slash') this.viscoelasticCut.clear();
 
     if (prevMode === 'firearm') {
       this.savedFirearmInteractionMode = this.interactionMode;
@@ -2099,6 +2105,7 @@ export class BallisticsSceneManager {
     this.organVitality?.reset();
     this.organPhysics?.reset();
     this.character?.setSkinPallor(0);
+    this.viscoelasticCut.clear();
     this.impactRecoil.reset();
     this.prevRigPos.copyFrom(this.subjectRig.position);
     this.prevRigRot.copyFrom(this.subjectRig.rotation);
@@ -2347,6 +2354,9 @@ export class BallisticsSceneManager {
     });
   }
 
+  get enableViscoelasticShader(): boolean { return this.viscoelasticCut.enableViscoelasticShader; }
+  set enableViscoelasticShader(enabled: boolean) { this.viscoelasticCut.enableViscoelasticShader = enabled; }
+
   /** Clean teardown of organ physics, weapon controllers, character, scene, and engine */
   dispose(): void {
     this.engine.stopRenderLoop();
@@ -2374,6 +2384,7 @@ export class BallisticsSceneManager {
     this.bloodSystem?.dispose();
     this.bloodSystem = null;
     this.impactRecoil.dispose();
+    this.viscoelasticCut.dispose();
     this.character?.dispose();
     this.character = null;
     this.stabImpulseMap.clear();
