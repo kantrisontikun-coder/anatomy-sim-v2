@@ -1,6 +1,12 @@
 # Agent Worklog
 > Newest entries at the top. Each entry mirrors its corresponding Pull Request.
 
+## 2026-12-06 | feat: high-speed ballistics overhaul — PBR projectiles, X-Ray-off see-through, velocity physics & cavity fix
+- New `src/scene/projectileVisuals.ts` (`BULLET_XRAY_OFF_GROUP = 2`, `ProjectileVisualAssets`): procedural copper/lead rifled PBR materials (albedo + tangent-space normal bump + hot-base amber-orange emissive, zero `GlowLayer`/`HighlightLayer` and zero organ edits), caliber-accurate lathe silhouettes (pistol FMJ, JHP w/ cavity cup + 6 petals, boat-tail spitzer rifles w/ AP/SP tip caps, 12G Foster slug & pellets), tight camera-attenuated hot halo, tapering additive tracer, velocity-scaled Fresnel Mach cone (none for subsonic `.45 ACP`, wide transonic shimmer for 9mm, narrow supersonic cone for rifles), C1 fusiform temp-cavity spindle, and velocity-stretched teardrop exit spray / open-ended exit mist plume.
+- `src/scene/bulletDeformation.ts`: non-linear deceleration `penetrationEase(k, tau)` (fast air flight, viscous tissue drag, sharper JHP arrest, crisp bone impact velocity step-drop) synchronized 1:1 with `sampleBulletKinematics` for Kill-Cam; analytical piecewise rifling spin; double-strand helical vapor wake behind spinning tail; X-Ray-gated fragments; `disposeTransientFlight()`.
+- `src/scene/ballisticsEngine.ts` + `src/scene/BallisticsSceneManager.ts` (`setWeapon`, `dispose` lifecycle hooks only): fixed mid-flight back-clipping cavity/ring bug (zero-pinched channel/spindle + strict `showInterior` X-Ray gating + strict `u >= BULLET_EXIT_T` exit gating), added Group 2 `Constants.GREATER` occluded heat-silhouette + path core for X-Ray-OFF visibility across Chisa/Zhezhi/Qingxiao (`UNKNOWN_Up`) with cooling ember state for lodged rounds and smooth X-Ray crossfade, camera-distance adaptive bullet scaling, and full disposal.
+- Verified: `npx tsc --noEmit` and `npm run build` pass with 0 errors. No headless browser/screenshots per request.
+
 ## 2026-12-06 | fix: false bone hit on abdominal stabs (machete / all blades, all characters)
 - stabEngine.ts: bone arrest now needs a core-width ray (|offset| <= 0.75 cm) true mesh-triangle hit; bone depth is
   anchored to core rays (merged skeleton mesh no longer places a bone at a lateral stray hit's depth); bone beyond

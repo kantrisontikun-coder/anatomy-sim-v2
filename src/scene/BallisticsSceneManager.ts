@@ -1648,6 +1648,7 @@ export class BallisticsSceneManager {
   // --- Weapon, Ammo & Distance ---
   setWeapon(weaponId: WeaponId): void {
     this.killCam.deactivate();
+    this.ballistics?.commitLatestShotToFinal();
     this.activeWeaponId = weaponId;
     this.activeAmmoId = getDefaultAmmoForWeapon(weaponId);
     // Load the new 3D firearm (MuzzlePoint) and dispose the previous GLB
@@ -2376,6 +2377,8 @@ export class BallisticsSceneManager {
     this.character?.dispose();
     this.character = null;
     this.stabImpulseMap.clear();
+    this.ballistics?.dispose();
+    this.ballistics = null;
     this.scene.dispose();
     this.engine.dispose();
   }
