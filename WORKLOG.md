@@ -1,6 +1,18 @@
 # Agent Worklog
 > Newest entries at the top. Each entry mirrors its corresponding Pull Request.
 
+## 2026-12-06 | feat: tactical medical FPS — data-driven arsenal, 2-tier ADS/scope, slash vs stab, laser, hitmarker
+- `src/fps/fpsWeaponTable.ts`: FPS arsenal derived from `weaponsConfig.ts` (`FIREARM_MENU` + `MELEE`, 10 weapons) with
+  category fallbacks + per-id overrides (grip/rotation/scale, ADS offset/FOV, scope, laser, fire mode, RPM, cycle, reaches).
+- `FpsAimController.ts` (ADS ~45–48° / M24 Mil-Dot 17°, zoom-scaled sensitivity, breathing sway + 4 s Hold Breath, crouch
+  1.6⇄1.0 m, recoil climb), `FpsLaserSight.ts` (beam + glowing hit dot), `fpsHitClassifier.ts` (white/amber/crimson + Thai label).
+- Rewrote `FpsViewmodels.ts` (lazy per-weapon GLB rigs, auto sight alignment, bolt/pump cycle, stance poses),
+  `FpsWeaponAdapter.ts` (semi/auto/bolt/pump cadence, explicit slash/stab, CPU-cost backoff), `FpsInputManager.ts`
+  (LMB/RMB, hold buttons, C/L/T/X, 1–0, capture-phase keys), `FpsHud.ts` + `fps.css` (dynamic reticle, scope overlay,
+  weapon drawer, tools rail, character switcher, ฟัน/แทง/เล็ง/กลั้น buttons), `CameraModeController.ts` orchestration.
+- Minimal hook: `BallisticsSceneManager.setPlaybackTimeScale` (Kill-Cam path) for 0.25x tactical slow-mo.
+- Verified `tsc` + `vite build` + headless Chromium smoke test (desktop / portrait / landscape, zero page errors).
+
 ## 2026-12-06 | feat: cinematic 4-environment, 0-24h lighting, IBL, shadows & filmic pipeline (PR #25)
 - Isolated `src/environment/` (`EnvironmentManager.ts`, `SkyAndIblSystem.ts`, `ProceduralTextures.ts`, `EnvironmentHud.ts`,
   `types.ts`, `index.ts`, `presets/StudioPreset.ts`, `BeachPreset.ts`, `BambooPreset.ts`, `NeonCityPreset.ts`): 4 procedural
