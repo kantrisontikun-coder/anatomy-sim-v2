@@ -4,7 +4,7 @@ import type { CalibrationConfig, CharacterId, CharacterProfileConfig } from '../
 
 const chisaCalibration = JSON.parse(JSON.stringify(defaultChar1Calib)) as CalibrationConfig;
 chisaCalibration.brainScale = { x: 1, y: 1, z: 1 };
-chisaCalibration.hiddenMeshesByDefault = ['Object_556', 'Object_561'];
+chisaCalibration.hiddenMeshesByDefault = [];
 
 const qingxiaoCalibration = JSON.parse(JSON.stringify(defaultChar1Calib)) as CalibrationConfig;
 qingxiaoCalibration.brainScale = { x: 1, y: 1, z: 1 };
@@ -40,8 +40,8 @@ export const CHARACTER_PROFILES: Record<CharacterId, CharacterProfileConfig> = {
     },
     ignoreMeshes: ['描边', 'outline', 'edge', 'rigidbody', 'shadow', 'collider'],
     toggleableLayers: [
-      { id: 'Object_556', labelTh: 'ผมด้านหลัง (Hair_Back)', defaultVisible: false },
-      { id: 'Object_561', labelTh: 'สายรัด (Cloth_LegRing)', defaultVisible: false },
+      { id: 'Object_556', labelTh: 'ผมด้านหลัง (Hair_Back)', defaultVisible: true },
+      { id: 'Object_561', labelTh: 'สายรัด (Cloth_LegRing)', defaultVisible: true },
     ],
     surfaceTypes: {
       skinMeshes: ['up_nail', 'down_skin', 'face_nevus', 'face', 'facial'],
