@@ -2,7 +2,15 @@ import type { Color3, Scene, TransformNode, Vector3 } from '@babylonjs/core';
 import type { BackgroundPreset } from '../types';
 import type { EnvGlowApi } from './shared/envGlow';
 
-export type EnvironmentPresetId = 'studio' | 'beach' | 'bamboo' | 'neon_city' | 'gothic_cathedral' | 'sakura_shrine';
+export type EnvironmentPresetId =
+  | 'studio'
+  | 'beach'
+  | 'bamboo'
+  | 'neon_city'
+  | 'ancient_sanctuary'
+  | 'frozen_aurora'
+  | 'gothic_cathedral'
+  | 'sakura_shrine';
 export type EnvironmentQualityMode = 'high' | 'performance';
 export type TimePresetId = 'dawn' | 'noon' | 'golden' | 'night';
 
@@ -57,6 +65,20 @@ export const ENVIRONMENT_PRESETS: readonly EnvironmentPresetMeta[] = [
     labelEn: 'Neon City',
     icon: '🌃',
     accent: '#f472b6',
+  },
+  {
+    id: 'ancient_sanctuary',
+    labelTh: 'วิหารหินอ่อน',
+    labelEn: 'Ancient Sanctuary',
+    icon: '🏛️',
+    accent: '#d97706',
+  },
+  {
+    id: 'frozen_aurora',
+    labelTh: 'ทะเลสาบออโรรา',
+    labelEn: 'Frozen Aurora',
+    icon: '🌌',
+    accent: '#14b8a6',
   },
   {
     id: 'gothic_cathedral',

@@ -15,6 +15,7 @@ import {
 } from '@babylonjs/core';
 import type { BackgroundPreset } from '../types';
 import type { EnvironmentPresetId, TimeOfDayLighting } from './types';
+import { hourWindow } from './shared/envSceneKit';
 
 // ---------------------------------------------------------------------------
 // Keyframed 0-24h Atmospheric Model
@@ -413,6 +414,36 @@ export function computeTimeOfDayLighting(
     fogColor = Color3.Lerp(fogColor, new Color3(0.42, 0.45, 0.49), overcast * 0.7);
     keyIntensity *= 1 - overcast * 0.32;
     hemiIntensity *= 1 + overcast * 0.22;
+  } else if (preset === 'ancient_sanctuary') {
+    // Dry classical sanctuary air: crisp sunlit travertine bounce by day, dramatic amber dusk, silver moonlight at night
+    fogDensity = lerp(0.0085, 0.0135, goldenFactor * 0.5 + nightFactor * 0.5);
+    hemiGroundColor = Color3.Lerp(hemiGroundColor, new Color3(0.42, 0.38, 0.32), dayFactor * 0.45);
+    keyIntensity *= lerp(1.06, 1.12, nightFactor);
+    keyColor = Color3.Lerp(keyColor, new Color3(0.76, 0.85, 1.0), nightFactor * 0.55);
+    rimColor = Color3.Lerp(rimColor, new Color3(0.78, 0.88, 1.0), nightFactor * 0.5);
+    bloomWeight = lerp(bloomWeight, 0.44, nightFactor * 0.7);
+  } else if (preset === 'frozen_aurora') {
+    // Sub-arctic frozen lake: crisp sunlit ice glare by day, pink/violet alpenglow at dawn/dusk, soft teal aurora tint 20:00-04:00
+    const aurora = hourWindow(hour, 20.0, 4.0, 1.35);
+    fogDensity = lerp(0.010, 0.0155, goldenFactor * 0.4 + nightFactor * 0.5);
+    hemiGroundColor = Color3.Lerp(hemiGroundColor, new Color3(0.56, 0.65, 0.76), dayFactor * 0.55);
+    skyHorizon = Color3.Lerp(skyHorizon, new Color3(0.84, 0.92, 0.99), dayFactor * (1 - goldenFactor) * 0.35);
+    iblIntensity *= lerp(1.12, 1.04, nightFactor);
+    // Pink / violet alpenglow at dawn & dusk
+    skyHorizon = Color3.Lerp(skyHorizon, new Color3(0.98, 0.48, 0.68), goldenFactor * 0.72);
+    skyMid = Color3.Lerp(skyMid, new Color3(0.50, 0.30, 0.62), goldenFactor * 0.72);
+    skyZenith = Color3.Lerp(skyZenith, new Color3(0.14, 0.14, 0.36), goldenFactor * 0.55);
+    fogColor = Color3.Lerp(fogColor, new Color3(0.56, 0.36, 0.54), goldenFactor * 0.65);
+    rimColor = Color3.Lerp(rimColor, new Color3(1.0, 0.66, 0.84), goldenFactor * 0.65);
+    // Soft teal-emerald ambient aurora tint during 20:00-04:00
+    skyMid = Color3.Lerp(skyMid, new Color3(0.04, 0.14, 0.18), aurora * 0.75);
+    skyHorizon = Color3.Lerp(skyHorizon, new Color3(0.05, 0.18, 0.21), aurora * 0.72);
+    fogColor = Color3.Lerp(fogColor, new Color3(0.035, 0.125, 0.15), aurora * 0.78);
+    hemiSkyColor = Color3.Lerp(hemiSkyColor, new Color3(0.16, 0.46, 0.44), aurora * 0.62);
+    hemiGroundColor = Color3.Lerp(hemiGroundColor, new Color3(0.08, 0.22, 0.24), aurora * 0.68);
+    rimColor = Color3.Lerp(rimColor, new Color3(0.24, 0.92, 0.82), aurora * 0.7);
+    rimIntensity = lerp(rimIntensity, 0.82, aurora);
+    bloomWeight = lerp(bloomWeight, 0.48, aurora * 0.8);
   } else if (preset === 'gothic_cathedral') {
     // Moody dim indoor ambient/IBL so stained-glass volumetric shafts & candle flames pop,
     // while keeping a clean neutral key light on the central anatomical subject
@@ -546,11 +577,15 @@ export function computeTimeOfDayLighting(
         ? 0.6
         : preset === 'neon_city'
           ? 0.55
-          : preset === 'sakura_shrine'
-            ? 0.35
-            : preset === 'beach'
-              ? 0.25
-              : 0;
+          : preset === 'frozen_aurora'
+            ? 0.45
+            : preset === 'sakura_shrine'
+              ? 0.35
+              : preset === 'ancient_sanctuary'
+                ? 0.32
+                : preset === 'beach'
+                  ? 0.25
+                  : 0;
   if (keyNeutralize > 0) {
     const lum = keyColor.r * 0.2126 + keyColor.g * 0.7152 + keyColor.b * 0.0722;
     keyColor = Color3.Lerp(keyColor, new Color3(lum, lum, lum), keyNeutralize);
@@ -776,6 +811,25 @@ function buildCalibratedSphericalPolynomial(
         col.g += 0.82 * horMask;
         col.b += 0.98 * horMask;
       }
+    }
+
+    // Soft emerald-cyan aurora sky IBL bounce during 20:00-04:00 in Frozen Aurora
+    if (preset === 'frozen_aurora') {
+      const aurora = hourWindow(lighting.hour, 20.0, 4.0, 1.35);
+      if (aurora > 0.05 && d.y > 0.05) {
+        const band = smoothstep(0.05, 0.55, d.y) * aurora * 0.24;
+        col.r += 0.08 * band;
+        col.g += 0.88 * band;
+        col.b += 0.72 * band;
+      }
+    }
+
+    // Subtle warm perimeter brazier glow in Ancient Sanctuary night
+    if (preset === 'ancient_sanctuary' && lighting.nightFactor > 0.1) {
+      const horMask = Math.exp(-Math.abs(d.y) * 4.0) * lighting.nightFactor * 0.14;
+      col.r += 0.96 * horMask;
+      col.g += 0.44 * horMask;
+      col.b += 0.12 * horMask;
     }
 
     // Gentle studio softbox balance for clean metallic/skin fidelity
