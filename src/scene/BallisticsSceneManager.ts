@@ -2,6 +2,7 @@ import {
   ArcRotateCamera,
   Engine,
   GlowLayer,
+  Ray,
   Scene,
   Tools,
   TransformNode,
@@ -1685,6 +1686,16 @@ export class BallisticsSceneManager {
     const muzzleOrigin = this.weaponModels?.isPistolReady()
       ? (this.weaponModels.snapPistolAimAndGetMuzzle(this.camera, aimPoint) ?? undefined)
       : undefined;
+
+    return this.fireAlongRay(ray, muzzleOrigin);
+  }
+
+  /**
+   * Camera-agnostic shot entry point (used by `fireAtScreenPoint` and the FPS adapter): runs the full
+   * ballistics → blood → vitals → recoil → audio pipeline for an arbitrary world-space ray.
+   */
+  fireAlongRay(ray: Ray, muzzleOrigin?: Vector3): ShotReport | null {
+    if (!this.ballistics) return null;
 
     const weapon = this.getEffectiveWeaponSpec();
 

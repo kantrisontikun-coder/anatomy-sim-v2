@@ -1,0 +1,272 @@
+/* FPS mode overlay. Every selector is scoped under .fps-root / #fps-toggle-btn (no global rules). */
+
+#fps-toggle-btn.fps-toggle {
+  position: fixed;
+  left: calc(10px + env(safe-area-inset-left));
+  top: var(--fps-toggle-top, calc(env(safe-area-inset-top) + 162px));
+  z-index: 30;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(148, 179, 198, 0.35);
+  background: rgba(9, 14, 20, 0.82);
+  color: #e6f1f7;
+  font: 600 13px/1 system-ui, -apple-system, 'Segoe UI', sans-serif;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+#fps-toggle-btn.fps-toggle:hover { border-color: rgba(244, 63, 94, 0.7); }
+#fps-toggle-btn.fps-toggle[hidden] { display: none; }
+
+.fps-root {
+  position: fixed;
+  inset: 0;
+  height: 100dvh;
+  z-index: 40;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  color: #f1f5f9;
+}
+.fps-root[hidden] { display: none; }
+.fps-root * { box-sizing: border-box; }
+
+.fps-root .fps-look-layer {
+  position: absolute;
+  inset: 0;
+  touch-action: none;
+  cursor: crosshair;
+}
+.fps-root.fps-locked .fps-look-layer { cursor: none; }
+
+/* Crosshair */
+.fps-root .fps-crosshair {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 26px;
+  height: 26px;
+  margin: -13px 0 0 -13px;
+  pointer-events: none;
+}
+.fps-root .fps-crosshair::before,
+.fps-root .fps-crosshair::after {
+  content: '';
+  position: absolute;
+  background: rgba(241, 245, 249, 0.9);
+  box-shadow: 0 0 2px rgba(0, 0, 0, 0.9);
+}
+.fps-root .fps-crosshair::before { left: 12px; top: 3px; width: 2px; height: 20px; }
+.fps-root .fps-crosshair::after { left: 3px; top: 12px; width: 20px; height: 2px; }
+.fps-root .fps-crosshair.fps-in-range::before,
+.fps-root .fps-crosshair.fps-in-range::after { background: #fb7185; }
+.fps-root .fps-crosshair.fps-out-range { opacity: 0.45; }
+.fps-root .fps-hitmarker {
+  position: absolute;
+  inset: -6px;
+  border: 2px solid #f43f5e;
+  border-radius: 50%;
+  opacity: 0;
+  transform: scale(0.6);
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+.fps-root .fps-hitmarker.fps-show { opacity: 1; transform: scale(1); transition: none; }
+
+/* Top row: exit (left) + status (center). Nothing is placed top-right. */
+.fps-root .fps-top {
+  position: absolute;
+  top: max(8px, env(safe-area-inset-top));
+  left: max(10px, env(safe-area-inset-left));
+  right: max(10px, env(safe-area-inset-right));
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+.fps-root .fps-btn {
+  pointer-events: auto;
+  touch-action: none;
+  appearance: none;
+  border: 1px solid rgba(148, 179, 198, 0.35);
+  background: rgba(9, 14, 20, 0.72);
+  color: #e6f1f7;
+  border-radius: 12px;
+  font-family: inherit;
+  font-weight: 600;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.fps-root .fps-btn:active { background: rgba(244, 63, 94, 0.35); }
+.fps-root .fps-exit-btn { min-height: 40px; padding: 0 12px; flex: none; }
+.fps-root .fps-status {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: center;
+  font-size: 12px;
+  opacity: 0.85;
+  text-shadow: 0 1px 2px #000;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding-right: 52px; /* visually balance the exit button */
+}
+
+/* Weapon bar */
+.fps-root .fps-weapon-bar {
+  position: absolute;
+  display: flex;
+  gap: 6px;
+  pointer-events: none;
+}
+.fps-root .fps-weapon-btn {
+  width: 52px;
+  height: 44px;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  font-size: 18px;
+}
+.fps-root .fps-weapon-btn small { font-size: 9px; opacity: 0.7; letter-spacing: 0.04em; }
+.fps-root .fps-weapon-btn.fps-active {
+  border-color: #f43f5e;
+  background: rgba(244, 63, 94, 0.28);
+}
+
+/* Touch controls */
+.fps-root .fps-stick-zone {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 50%;
+  height: 46%;
+  touch-action: none;
+}
+.fps-root .fps-stick-base {
+  position: absolute;
+  width: 120px;
+  height: 120px;
+  margin: -60px 0 0 -60px;
+  border-radius: 50%;
+  border: 2px solid rgba(226, 232, 240, 0.35);
+  background: rgba(15, 23, 42, 0.32);
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+  opacity: 0.6;
+  /* resting position (floating stick re-centres under the thumb while held) */
+  left: calc(86px + env(safe-area-inset-left));
+  top: calc(100% - 96px - env(safe-area-inset-bottom));
+}
+.fps-root .fps-stick-base.fps-active { opacity: 1; transition: none; }
+.fps-root .fps-stick-knob {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 52px;
+  height: 52px;
+  margin: -26px 0 0 -26px;
+  border-radius: 50%;
+  background: rgba(226, 232, 240, 0.6);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
+}
+.fps-root .fps-attack-btn {
+  position: absolute;
+  width: 84px;
+  height: 84px;
+  border-radius: 50%;
+  font-size: 30px;
+  border-width: 2px;
+  border-color: rgba(244, 63, 94, 0.75);
+  background: rgba(244, 63, 94, 0.22);
+}
+.fps-root .fps-attack-btn.fps-pressed { background: rgba(244, 63, 94, 0.5); }
+
+.fps-root .fps-toast {
+  position: absolute;
+  left: 50%;
+  top: calc(50% + 44px);
+  transform: translateX(-50%);
+  max-width: min(86vw, 420px);
+  padding: 6px 12px;
+  border-radius: 10px;
+  background: rgba(9, 14, 20, 0.72);
+  font-size: 12px;
+  text-align: center;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.25s ease;
+}
+.fps-root .fps-toast.fps-show { opacity: 1; transition: none; }
+
+.fps-root .fps-desktop-hint {
+  position: absolute;
+  left: 50%;
+  bottom: calc(76px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  padding: 8px 14px;
+  border-radius: 10px;
+  background: rgba(9, 14, 20, 0.72);
+  font-size: 12px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* ---------- Device mode: desktop (keyboard + mouse) ---------- */
+.fps-root.fps-desktop .fps-stick-zone,
+.fps-root.fps-desktop .fps-attack-btn { display: none; }
+.fps-root.fps-desktop .fps-weapon-bar {
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: max(14px, env(safe-area-inset-bottom));
+}
+.fps-root.fps-desktop.fps-locked .fps-desktop-hint { display: none; }
+.fps-root.fps-touch .fps-desktop-hint { display: none; }
+.fps-root.fps-touch .fps-weapon-btn small { display: none; }
+
+/* ---------- Touch: portrait (aspect < 1) ---------- */
+.fps-root.fps-touch.fps-portrait .fps-attack-btn {
+  right: calc(18px + env(safe-area-inset-right));
+  bottom: calc(34px + env(safe-area-inset-bottom));
+}
+.fps-root.fps-touch.fps-portrait .fps-weapon-bar {
+  /* vertical stack above the attack button: right-thumb reachable, keeps the center clear */
+  flex-direction: column;
+  right: calc(34px + env(safe-area-inset-right));
+  bottom: calc(136px + env(safe-area-inset-bottom));
+}
+.fps-root.fps-touch.fps-portrait .fps-stick-zone { height: 42%; width: 58%; }
+
+/* ---------- Touch: landscape (aspect >= 1) ---------- */
+.fps-root.fps-touch.fps-landscape .fps-attack-btn {
+  right: calc(28px + env(safe-area-inset-right));
+  bottom: calc(26px + env(safe-area-inset-bottom));
+}
+.fps-root.fps-touch.fps-landscape .fps-weapon-bar {
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: max(10px, env(safe-area-inset-bottom));
+}
+.fps-root.fps-touch.fps-landscape .fps-stick-zone {
+  left: env(safe-area-inset-left);
+  width: 42%;
+  height: 62%;
+}
+@media (max-height: 380px) {
+  .fps-root.fps-touch.fps-landscape .fps-attack-btn { width: 72px; height: 72px; font-size: 26px; }
+  .fps-root.fps-touch.fps-landscape .fps-weapon-btn { width: 46px; height: 38px; }
+}
