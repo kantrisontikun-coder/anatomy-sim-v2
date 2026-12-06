@@ -1,15 +1,7 @@
 import {
   ArcRotateCamera,
-  Color3,
-  Color4,
-  DirectionalLight,
   Engine,
   GlowLayer,
-  HemisphericLight,
-  ImageProcessingConfiguration,
-  MeshBuilder,
-  PBRMaterial,
-  PointLight,
   Ray,
   Scene,
   Tools,
@@ -26,6 +18,7 @@ import {
 import { getDefaultAmmoForWeapon, resolveWeaponSpec } from '../data/ammoTypes';
 import { WEAPONS } from '../data/weapons';
 import { DismembermentController } from '../dismembermentEngine';
+import { initEnvironmentManager, type EnvironmentManager } from '../environment';
 import { ImpactRecoilController } from '../impactRecoilController';
 import { CumulativeVitalsSimulator } from '../medical/vitalsSimulator';
 import { type MeleeAudioEngine, meleeAudioEngine } from '../meleeAudioEngine';
@@ -75,7 +68,6 @@ import { computeOuterShellAlpha } from './stabDecalLayers';
 import type { StabTraumaReport } from './stabEngine';
 import { SlashController, type SlashUiState } from './slashController';
 import type { SlashTraumaReport } from './slashEngine';
-import { createProceduralStudioEnvironment } from './studioEnvironment';
 import { TraumaRegistry } from './traumaRegistry';
 import { WeaponModelController } from './weaponModelController';
 import type { BladePresetId } from './bladePresets';
@@ -197,8 +189,7 @@ export class BallisticsSceneManager {
   private orificeBleeding: OrificeBleedingEngine | null = null;
   private readonly viscoelasticCut = new ViscoelasticCutController();
 
-  private floorMat: PBRMaterial;
-  private ringMat: PBRMaterial;
+  public readonly environmentManager: EnvironmentManager;
   private calibration: CalibrationConfig;
 
   private backgroundPreset: BackgroundPreset = 'dark';
@@ -298,16 +289,8 @@ export class BallisticsSceneManager {
     });
 
     this.scene = new Scene(this.engine);
-    this.scene.environmentTexture = createProceduralStudioEnvironment(this.scene);
-    this.scene.environmentIntensity = 1.05;
     this.subjectRig = new TransformNode('subject_unified_rig', this.scene);
     this.impactRecoil = new ImpactRecoilController(this.subjectRig);
-    this.scene.clearColor = new Color4(0.043, 0.067, 0.086, 1.0);
-    this.scene.imageProcessingConfiguration.toneMappingEnabled = true;
-    this.scene.imageProcessingConfiguration.toneMappingType =
-      ImageProcessingConfiguration.TONEMAPPING_ACES;
-    this.scene.imageProcessingConfiguration.exposure = 1.12;
-    this.scene.imageProcessingConfiguration.contrast = 1.18;
 
     // Frame full character head-to-toe comfortably on both mobile portrait and desktop
     const isPortrait = window.innerHeight > window.innerWidth;
@@ -329,56 +312,19 @@ export class BallisticsSceneManager {
     this.camera.panningSensibility = 1100;
     this.camera.inertia = 0.78;
 
-    // Forensic Studio Lighting
-    const hemi = new HemisphericLight('light_hemi', new Vector3(0, 1, 0.25), this.scene);
-    hemi.intensity = 0.52;
-    hemi.diffuse = new Color3(0.98, 0.98, 1.0);
-    hemi.groundColor = new Color3(0.14, 0.16, 0.2);
-
-    const keyLight = new DirectionalLight('light_key', new Vector3(-0.38, -0.48, -0.78), this.scene);
-    keyLight.position = new Vector3(1.8, 2.5, 2.2);
-    keyLight.intensity = 1.18;
-    keyLight.diffuse = new Color3(1.0, 0.97, 0.94);
-
-    const rimLight = new DirectionalLight('light_rim', new Vector3(0.52, -0.22, 0.82), this.scene);
-    rimLight.position = new Vector3(-1.8, 1.8, -2.0);
-    rimLight.intensity = 0.74;
-    rimLight.diffuse = new Color3(0.86, 0.94, 1.0);
-
-    const fillLight = new DirectionalLight('light_fill', new Vector3(0.68, -0.22, -0.52), this.scene);
-    fillLight.position = new Vector3(-2.0, 1.4, 1.6);
-    fillLight.intensity = 0.5;
-    fillLight.diffuse = new Color3(0.95, 0.96, 1.0);
-
-    const organFrontLight = new PointLight('light_organ_front', new Vector3(0.14, 1.18, 0.48), this.scene);
-    organFrontLight.intensity = 0.34;
-    organFrontLight.range = 1.8;
-    organFrontLight.diffuse = new Color3(1.0, 0.95, 0.9);
-
-    // Clinical studio floor disc
-    const floor = MeshBuilder.CreateDisc('studio_floor', { radius: 1.15, tessellation: 64 }, this.scene);
-    floor.rotation.x = Math.PI / 2;
-    floor.position.y = -0.001;
-    floor.isPickable = false;
-    this.floorMat = new PBRMaterial('mat_studio_floor', this.scene);
-    this.floorMat.albedoColor = new Color3(0.08, 0.12, 0.16);
-    this.floorMat.metallic = 0.15;
-    this.floorMat.roughness = 0.62;
-    this.floorMat.alpha = 0.85;
-    floor.material = this.floorMat;
-
-    const floorRing = MeshBuilder.CreateTorus(
-      'studio_floor_ring',
-      { diameter: 1.05, thickness: 0.005, tessellation: 64 },
-      this.scene
-    );
-    floorRing.position.y = 0.002;
-    floorRing.isPickable = false;
-    this.ringMat = new PBRMaterial('mat_floor_ring', this.scene);
-    this.ringMat.albedoColor = new Color3(0.95, 0.25, 0.37);
-    this.ringMat.emissiveColor = new Color3(0.45, 0.08, 0.15);
-    this.ringMat.roughness = 0.3;
-    floorRing.material = this.ringMat;
+    // Cinematic Dynamic Environments, 0-24h Time-of-Day, Calibrated IBL, Shadows & ACES Pipeline
+    this.environmentManager = initEnvironmentManager(this.scene, {
+      initialPreset: 'studio',
+      initialTimeOfDay: 12.5,
+      initialQuality: this.graphicsQuality === 'high' ? 'high' : 'performance',
+      initialStudioTheme: this.backgroundPreset,
+      onQualityChanged: (q) => {
+        const mapped: GraphicsQualityMode = q === 'high' ? 'high' : 'smooth';
+        if (this.graphicsQuality !== mapped) {
+          this.setGraphicsQuality(mapped);
+        }
+      },
+    });
 
     this.glowLayer = new GlowLayer('ballistics_glow_layer', this.scene, {
       blurKernelSize: 28,
@@ -1191,6 +1137,8 @@ export class BallisticsSceneManager {
     this.syncGunVisibility();
     this.weaponModels.ensureIsolation();
     this.weaponModels.update(this.camera, 0, this.camera.target);
+    this.environmentManager.syncShadowCasters(this.character.meshes);
+    this.environmentManager.syncShadowCastersFromNodes([this.subjectRig]);
   }
 
   private resolveSurfaceType(meshName: string): SurfaceType {
@@ -1361,6 +1309,8 @@ export class BallisticsSceneManager {
       this.weaponModels?.setCharacterHeight(this.character.worldBounds.size.y);
       this.weaponModels?.ensureIsolation();
       this.syncGunVisibility();
+      this.environmentManager.syncShadowCasters(this.character.meshes);
+      this.environmentManager.syncShadowCastersFromNodes([this.subjectRig]);
       this.callbacks.onXRayChanged?.(prevXRay.enabled, prevXRay.opacity);
       this.debugState.lastHitSummary = `เปลี่ยนตัวละครสำเร็จ: ${profile.nameTh}`;
       this.callbacks.onDebugUpdated?.({ ...this.debugState });
@@ -1520,6 +1470,7 @@ export class BallisticsSceneManager {
       }
 
       this.impactRecoil.update(dt);
+      this.environmentManager.update(dt);
 
       const liveVitals = this.vitals.computeAtContinuousMinutes(this.timeLapseMinutes);
       this.weaponModels?.update(this.camera, dt, this.camera.target);
@@ -1960,6 +1911,7 @@ export class BallisticsSceneManager {
     this.bloodSystem?.setGraphicsMode(mode);
     this.orificeBleeding?.setGraphicsMode(mode);
     this.ballistics?.setGraphicsMode(mode);
+    this.environmentManager.setQuality(mode === 'high' ? 'high' : 'performance', false);
     this.glowLayer.blurKernelSize = mode === 'smooth' ? 14 : 28;
     this.callbacks.onGraphicsQualityChanged?.(mode);
   }
@@ -2199,6 +2151,7 @@ export class BallisticsSceneManager {
     this.bloodSystem?.setOuterShellAlpha(shell.skin);
     this.slashController?.setXRayMode(st.enabled);
     this.traumaRegistry.setXRayVisible(st.enabled);
+    this.environmentManager.setXRayDimming(st.enabled);
     this.organManager.reapplyUserHiddenState();
     this.weaponModels?.ensureIsolation();
     this.callbacks.onXRayChanged?.(st.enabled, st.opacity);
@@ -2233,28 +2186,7 @@ export class BallisticsSceneManager {
 
   setBackgroundPreset(preset: BackgroundPreset): void {
     this.backgroundPreset = preset;
-    if (preset === 'light') {
-      this.scene.clearColor = new Color4(0.935, 0.948, 0.96, 1.0);
-      this.scene.environmentIntensity = 1.22;
-      this.floorMat.albedoColor = new Color3(0.84, 0.87, 0.9);
-      this.floorMat.alpha = 0.75;
-      this.ringMat.albedoColor = new Color3(0.75, 0.2, 0.28);
-      this.ringMat.emissiveColor = new Color3(0.2, 0.04, 0.08);
-    } else if (preset === 'neutral') {
-      this.scene.clearColor = new Color4(0.24, 0.27, 0.305, 1.0);
-      this.scene.environmentIntensity = 1.12;
-      this.floorMat.albedoColor = new Color3(0.18, 0.21, 0.25);
-      this.floorMat.alpha = 0.85;
-      this.ringMat.albedoColor = new Color3(0.92, 0.26, 0.38);
-      this.ringMat.emissiveColor = new Color3(0.35, 0.08, 0.14);
-    } else {
-      this.scene.clearColor = new Color4(0.043, 0.067, 0.086, 1.0);
-      this.scene.environmentIntensity = 1.05;
-      this.floorMat.albedoColor = new Color3(0.08, 0.12, 0.16);
-      this.floorMat.alpha = 0.85;
-      this.ringMat.albedoColor = new Color3(0.95, 0.25, 0.37);
-      this.ringMat.emissiveColor = new Color3(0.45, 0.08, 0.15);
-    }
+    this.environmentManager.setStudioTheme(preset);
     this.character?.setXRayTheme(preset);
     this.callbacks.onBackgroundChanged?.(preset);
   }
@@ -2401,6 +2333,7 @@ export class BallisticsSceneManager {
     this.stabImpulseMap.clear();
     this.ballistics?.dispose();
     this.ballistics = null;
+    this.environmentManager.dispose();
     this.scene.dispose();
     this.engine.dispose();
   }
