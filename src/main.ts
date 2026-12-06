@@ -1,4 +1,5 @@
 import './styles/main.css';
+import { EnvironmentHud } from './environment';
 import { BallisticsSceneManager } from './scene/BallisticsSceneManager';
 import { BallisticsHudController } from './ui/hud';
 
@@ -95,13 +96,16 @@ async function bootstrap(): Promise<void> {
   window.addEventListener('unhandledrejection', (e) => {
     sceneManager.recordError(String(e.reason || 'Unhandled promise rejection'));
   });
+  let envHud: EnvironmentHud | null = null;
   window.addEventListener('beforeunload', () => {
+    envHud?.dispose();
     sceneManager.dispose();
   });
 
   try {
     await sceneManager.initialize();
     hud = new BallisticsHudController(hudRoot, sceneManager);
+    envHud = new EnvironmentHud(hudRoot, sceneManager.environmentManager);
     hud.syncCumulativeTraumaUi(sceneManager.getCumulativeTraumaReport());
 
     window.__BALLISTICS_DEBUG__ = {
