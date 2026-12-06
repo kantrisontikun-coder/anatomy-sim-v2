@@ -20,7 +20,7 @@ import {
   ORGAN_MEDICAL_DATA,
 } from '../data/medicalData';
 import { computeBallisticsAtDistance } from '../data/weapons';
-import { FirearmWoundVisuals } from '../firearmExitWoundVisuals';
+import { FirearmWoundVisuals, type SkinSurfaceTarget } from '../firearmExitWoundVisuals';
 import type {
   BoneFragmentResult,
   GraphicsQualityMode,
@@ -36,7 +36,7 @@ import type {
 import { resolveOrganIdAtWorldPoint } from './embeddedOrganMapper';
 import type { BuiltOrgansRig } from './organBuilder';
 import type { CommittedOrganDamage, TraumaRegistry } from './traumaRegistry';
-import { multiPickFlesh } from './meshClassifier';
+import { isOpaqueGarmentHit, multiPickFlesh } from './meshClassifier';
 import {
   LOOSE_ACCESSORY_NAME_RE,
   isLooseAccessoryMesh,
@@ -372,6 +372,8 @@ export class BallisticsEngine {
   private clothShellAlpha = 1;
   /** Garment-shell entry mesh per pellet index for the shot being traced (clothing-only torsos) */
   private readonly shellEntryMeshes = new Map<number, AbstractMesh>();
+  /** Underlying body-skin entry hit per pellet (always resolved via pass-through multi-pick when skin exists) */
+  private readonly skinEntryHits = new Map<number, SkinSurfaceTarget>();
 
   constructor(
     scene: Scene,
@@ -692,6 +694,7 @@ export class BallisticsEngine {
     const projectileResults: ProjectileResult[] = [];
     let anyHit = false;
     this.shellEntryMeshes.clear();
+    this.skinEntryHits.clear();
 
     for (let i = 0; i < rays.length; i++) {
       const res = this.traceSingleProjectile(rays[i], i, weapon, ballistics);
@@ -846,6 +849,21 @@ export class BallisticsEngine {
     const entryPoint = primaryEntryHit.pickedPoint!.clone();
     const entryNormal = primaryEntryHit.getNormal(true)?.clone() || dir.scale(-1);
     const dEntry = primaryEntryHit.distance;
+    if (bodyFwdHits.length > 0) {
+      const skinHit = bodyFwdHits[0];
+      const skinMesh = skinHit.pickedMesh;
+      const skinPoint = skinHit.pickedPoint;
+      if (skinMesh && skinPoint && Math.abs(skinHit.distance - dEntry) <= 0.12) {
+        const skinNormal = skinHit.getNormal(true)?.clone() || dir.scale(-1);
+        if (skinNormal.lengthSquared() < 1e-8) skinNormal.copyFrom(dir).scaleInPlace(-1);
+        else skinNormal.normalize();
+        this.skinEntryHits.set(pelletIndex, {
+          mesh: skinMesh,
+          point: skinPoint.clone(),
+          normal: skinNormal,
+        });
+      }
+    }
     if (primaryEntryHit.pickedMesh?.name) {
       hitMeshNames.push(primaryEntryHit.pickedMesh.name);
     }
@@ -1466,6 +1484,8 @@ export class BallisticsEngine {
     const isBodyShell = (m: AbstractMesh): boolean => isOuterShellMesh(m) && !isLooseAccessoryMesh(m);
     for (const h of this.scene.multiPickWithRay(pickRay, isBodyShell) ?? []) {
       if (!h.hit || !h.pickedMesh || !h.pickedPoint || !(h.distance > 0)) continue;
+      // Skip sheer / transparent garment texels so they never intercept bullets meant for bare skin behind
+      if (!isOpaqueGarmentHit(h, 0.5)) continue;
       if (h.distance >= firstAnatomyDist) continue;
       // Shell must hug the body (<= 6 cm outside the anatomy): skips floating sleeves/ribbons/accessories
       if (firstAnatomyDist - h.distance > 0.06) continue;
@@ -1494,7 +1514,7 @@ export class BallisticsEngine {
     return Math.max(0.2, Math.min(1, sev));
   }
 
-  /** Projects one soaked-cloth decal on a garment mesh; falls back to a flush surface patch if CreateDecal is empty */
+  /** Projects one soaked-cloth decal on a garment mesh; optionally falls back to a flush surface patch */
   private projectClothSoak(
     name: string,
     mesh: AbstractMesh,
@@ -1503,7 +1523,8 @@ export class BallisticsEngine {
     size: number,
     angle: number,
     mat: StandardMaterial | FabricWickStain['material'],
-    fallbackParent: TransformNode
+    fallbackParent: TransformNode,
+    allowFallbackPlane = true
   ): Mesh | null {
     const build = (s: number): Mesh | null => {
       let built: Mesh | null = null;
@@ -1540,6 +1561,7 @@ export class BallisticsEngine {
       }
     }
     if (!decal) {
+      if (!allowFallbackPlane) return null;
       // Fallback surface patch: flush square lifted 1.6 mm along the outward garment normal (texture is soft-edged)
       const marker = new TransformNode(`${name}_mk`, this.scene);
       marker.parent = fallbackParent;
@@ -1563,9 +1585,10 @@ export class BallisticsEngine {
   }
 
   /**
-   * Soaks every garment layer the bullet line crosses near the entry and exit (outer dress first) with an organic
-   * fabric-wick stain (ragged torn core, noisy capillary edge), and runs 3-5 surface-hugging gravity streams from
-   * the OUTERMOST layer's lower rim down the dress / skirt onto the legs. All pre-baked -> pure f(u).
+   * Soaks opaque garment layers crossed near entry/exit:
+   * - Sheer / transparent garment texels (alpha < 0.5) are skipped completely so bare skin wounds underneath stay crisp.
+   * - Opaque clothing layered over bare skin gets a tight localized bullet-hole stain (3.4–5.2 cm) rather than an
+   *   oversized blurry soak; clothing-only torsos (no underlying skin) keep the full capillary fabric-wick stain.
    */
   private buildClothSoak(
     shotNumber: number,
@@ -1584,6 +1607,7 @@ export class BallisticsEngine {
     flows: SurfaceBloodFlow[]
   ): void {
     const shellEntryMesh = this.shellEntryMeshes.get(pelletIndex) ?? null;
+    const hasUnderlyingEntrySkin = this.skinEntryHits.has(pelletIndex);
     const isGarment = (m: AbstractMesh): boolean => {
       if (!isOuterShellMesh(m)) return false;
       const cls = (m.metadata as ShellMeta).meshClass;
@@ -1593,7 +1617,7 @@ export class BallisticsEngine {
     const sites: { mesh: AbstractMesh; point: Vector3; normal: Vector3; isExit: boolean; outermost: boolean }[] = [];
     const collect = (origin: Vector3, dir: Vector3, len: number, isExit: boolean): void => {
       const hits = (this.scene.multiPickWithRay(new Ray(origin, dir, len), isGarment) ?? [])
-        .filter((h) => h.hit && h.pickedMesh && h.pickedPoint)
+        .filter((h) => h.hit && h.pickedMesh && h.pickedPoint && isOpaqueGarmentHit(h, 0.5))
         .sort((a, b) => (isExit ? b.distance - a.distance : a.distance - b.distance));
       const seen = new Set<AbstractMesh>();
       for (const h of hits) {
@@ -1614,22 +1638,36 @@ export class BallisticsEngine {
     sites.forEach((site, sIdx) => {
       const r = hash01(shotNumber, pelletIndex, sIdx + 1);
       const exitScale = site.isExit ? Math.min(1.6, 0.85 + exitRatio * 0.3) : 1;
-      // Decal canvas extent; the visible soak covers ~(0.32 + 0.22 sev) of it -> no oversized blotch
-      const extent = Math.min(0.2, (0.1 + 0.07 * sev) * exitScale * (0.9 + 0.2 * r));
+      const tightOverlay = !site.isExit && hasUnderlyingEntrySkin && shellEntryMesh === null;
+      // Tight localized stain (3.4–5.2 cm) when opaque waist/trim cloth sits over bare skin;
+      // full fabric-wick stain (10–20 cm) for clothing-only torso shells.
+      const extent = tightOverlay
+        ? Math.min(0.052, (0.034 + 0.014 * sev) * (0.92 + 0.16 * r))
+        : Math.min(0.2, (0.1 + 0.07 * sev) * exitScale * (0.9 + 0.2 * r));
       const tag = `gun_cloth_${shotNumber}_${pelletIndex}_${sIdx}`;
       // Torn fabric hole ~ bullet calibre (+ everted flaps on exit), in canvas half-extent units
-      const tearRadius = Math.min(0.16, (0.006 + 0.006 * (isHeavy ? 1 : 0)) / (extent * 0.5)) * (site.isExit ? 1.3 : 1);
+      const tearRadius = Math.min(0.22, (0.006 + 0.006 * (isHeavy ? 1 : 0)) / (extent * 0.5)) * (site.isExit ? 1.3 : 1);
       // Layer 1 (soak, translucent) with the crisp torn hole painted as its opaque core; streams (Layer 2) start
       // strictly below the hole so the opening always stays readable
       const stain = new FabricWickStain(this.scene, tag, smooth ? 96 : 144, -3, {
         seed: shotNumber * 31.7 + pelletIndex * 5.3 + sIdx * 1.9,
-        severity: sev,
+        severity: tightOverlay ? Math.min(0.45, sev * 0.6) : sev,
         tearRadius,
         isExit: site.isExit,
       });
       stain.setShellAlpha(this.clothShellAlpha);
       const angle = computeGravityDecalAngle(site.normal, r * Math.PI * 2);
-      const mesh = this.projectClothSoak(tag, site.mesh, site.point, site.normal, extent, angle, stain.material, bodyParent);
+      const mesh = this.projectClothSoak(
+        tag,
+        site.mesh,
+        site.point,
+        site.normal,
+        extent,
+        angle,
+        stain.material,
+        bodyParent,
+        !tightOverlay
+      );
       if (!mesh) {
         stain.dispose();
         return;
@@ -1637,8 +1675,8 @@ export class BallisticsEngine {
       // Wicking front: entry soaks from penetration onward; exit only once the exit is breached (u >= 0.85)
       soaks.push({ mesh, stain, startU: site.isExit ? 0.86 : 0.37, endU: 1.0 });
 
-      // Gravity streams only from the outermost garment layer, for the leading pellets (raycast budget)
-      if (!site.outermost || pelletOrder >= (smooth ? 1 : 2)) return;
+      // Gravity streams only from full garment shells (skip on tight waist-trim overlays over bare skin)
+      if (tightOverlay || !site.outermost || pelletOrder >= (smooth ? 1 : 2)) return;
       const preset = rivuletPreset(site.isExit ? 'exit' : 'entry', sev, smooth);
       const tearWorld = tearRadius * extent * 0.5 * (site.isExit ? 1.35 : 1);
       flows.push(
@@ -2217,6 +2255,7 @@ export class BallisticsEngine {
             entryPoint: entry,
             entryNormal: eNorm,
             entryDirection: tissueDir,
+            entrySkinOverride: this.skinEntryHits.get(proj.pelletIndex) ?? null,
             exitPoint: proj.isThroughAndThrough && proj.exitPoint ? end : null,
             exitNormal:
               proj.isThroughAndThrough && proj.exitNormal

@@ -1,6 +1,7 @@
 import type { Mesh, Quaternion, Vector3 } from '@babylonjs/core';
 import type { SlowMoSpeed } from '../types';
 import type { BladePresetId } from './bladePresets';
+import type { SlicePlan } from './slicePlan';
 import type { SlashWeaponId } from './slashWeapons';
 
 /** Shared slow-motion replay durations (matches Firearm mode speed selector, melee defaults to 'ultra' = 4.0s) */
@@ -109,6 +110,8 @@ export interface SlashReplaySnapshot {
   readonly severed: boolean;
   /** Dismemberment sever event id (rewound as a pure function of t around the cut threshold), null if not severed */
   readonly severId: number | null;
+  /** Immutable precomputed biomechanical SlicePlan (present for all severing cuts -> pure applySliceAt replay) */
+  readonly slicePlan: SlicePlan | null;
   readonly phases: MeleeReplayPhaseLabels;
 }
 
@@ -122,4 +125,15 @@ export function getMeleePhaseLabel(
   if (progress01 < 0.25) return phases.phase1;
   if (progress01 < phase2EndT) return phases.phase2;
   return phases.phase3;
+}
+
+export function getBiomechanicalSlicePhaseLabel(plan: SlicePlan, progress01: number): string {
+  if (progress01 < plan.tEntry) return '1/4 เงื้อดาบนอกลำตัว (Wind-up)';
+  if (progress01 < plan.tDrawEnd) return '2/4 กรีดเปิดแผลและลากคม (Draw-Cut)';
+  if (progress01 < plan.tExit) {
+    if (Math.abs(progress01 - plan.tSpine) < 0.06) return '3/4 ตัดผ่านกระดูกสันหลัง (Cortical Resistance)';
+    return '3/4 ผ่าเนื้อเยื่อและอวัยวะภายใน (Cleave)';
+  }
+  if (progress01 < plan.tHangEnd) return '4/4 แรงเฉื่อยค้างเสี้ยววินาที (Inertial Lag)';
+  return '4/4 แยกส่วนและไถลตามระนาบตัด (Lubricated Slide)';
 }

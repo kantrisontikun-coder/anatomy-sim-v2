@@ -202,7 +202,14 @@ interface ManagedParticleEntry {
   readonly ps: ParticleSystem;
   readonly capacity: number;
   readonly woundId: string;
-  readonly role: 'stab_drip' | 'stab_arterial' | 'slash_drip' | 'slash_arterial' | 'severed_upper' | 'transient';
+  readonly role:
+    | 'stab_drip'
+    | 'stab_arterial'
+    | 'slash_drip'
+    | 'slash_arterial'
+    | 'severed_upper'
+    | 'slice_aorta_jet'
+    | 'transient';
   readonly isExit: boolean;
   isEmbedded: boolean;
   withdrawalSurgeRemainingSec: number;
@@ -686,6 +693,82 @@ export class BloodSimulationSystem {
       baseEmitRate: baseRate,
       isArterial: false,
     });
+  }
+
+  /**
+   * Directional high-pressure arterial jet triggered strictly when the blade crosses `t_aorta`
+   * during Phase 3 of a biomechanical `SlicePlan`. Mobile-friendly particle cap (45 smooth / 75 high).
+   */
+  recordSliceAortaJet(input: {
+    readonly woundId: string;
+    readonly worldPosition: Vector3;
+    readonly direction: Vector3;
+    readonly isCore: boolean;
+  }): void {
+    const cap = this.graphicsMode === 'smooth' ? 45 : 75;
+    const dir = input.direction.clone();
+    if (dir.lengthSquared() < 1e-8) dir.set(0.5, 0.5, 0.7);
+    dir.normalize();
+    const ps = new ParticleSystem(`slice_aorta_jet_${input.woundId}`, cap, this.scene);
+    ps.particleTexture = this.dropletTex;
+    ps.emitter = input.worldPosition.clone();
+    ps.minEmitBox = new Vector3(-0.008, -0.008, -0.008);
+    ps.maxEmitBox = new Vector3(0.008, 0.008, 0.008);
+    ps.minSize = 0.004;
+    ps.maxSize = 0.011;
+    ps.minLifeTime = 0.25;
+    ps.maxLifeTime = 0.62;
+    const baseRate = (this.graphicsMode === 'smooth' ? 75 : 130) * (input.isCore ? 1 : 0.7);
+    ps.emitRate = 0;
+    ps.direction1 = dir.scale(1.15).add(new Vector3(-0.18, -0.08, -0.18));
+    ps.direction2 = dir.scale(1.85).add(new Vector3(0.18, 0.14, 0.18));
+    ps.minEmitPower = 1.45;
+    ps.maxEmitPower = 2.85;
+    ps.gravity = new Vector3(0, -5.8, 0);
+    ps.color1 = PARTICLE_CRIMSON_1.clone();
+    ps.color2 = PARTICLE_CRIMSON_2.clone();
+    ps.colorDead = PARTICLE_CRIMSON_DEAD.clone();
+    ps.blendMode = ParticleSystem.BLENDMODE_STANDARD;
+    ps.start();
+    this.registerBleedingParticleSystem(ps, cap, input.woundId, 'slice_aorta_jet', {
+      baseEmitRate: baseRate,
+      isArterial: true,
+    });
+    const last = this.activeParticleSystems[this.activeParticleSystems.length - 1];
+    if (last && last.ps === ps) {
+      last.replayMuted = true;
+    }
+  }
+
+  /**
+   * Pure deterministic gate for a biomechanical `SlicePlan` wound:
+   * - `slice_aorta_jet`: fires strictly during `t >= tAorta && t < tExit + 0.14` (high-pressure vessel breach).
+   * - Stump arterial jets & `severed_upper` (upper cut-plane emitter): muted strictly until `t >= tExit`,
+   *   then active on BOTH lower and upper cut planes (resets upper decay cleanly when scrubbed < tExit).
+   */
+  syncSliceBleedAt(woundId: string, t01: number, tAorta: number, tExit: number): void {
+    const t = Math.max(0, Math.min(1, t01));
+    for (let i = 0; i < this.activeParticleSystems.length; i++) {
+      const psEntry = this.activeParticleSystems[i];
+      if (psEntry.woundId !== woundId) continue;
+      if (psEntry.role === 'slice_aorta_jet') {
+        const active = t >= tAorta && t < Math.min(0.98, tExit + 0.16);
+        psEntry.replayMuted = !active;
+        if (!active) {
+          psEntry.ps.emitRate = 0;
+        } else {
+          const pulse = 0.75 + 0.25 * Math.sin(t * 95);
+          psEntry.ps.emitRate = Math.round(psEntry.baseEmitRate * pulse);
+        }
+      } else {
+        const muted = t < tExit;
+        psEntry.replayMuted = muted;
+        if (muted) {
+          psEntry.ps.emitRate = 0;
+          if (psEntry.role === 'severed_upper') psEntry.ageSec = 0;
+        }
+      }
+    }
   }
 
   /**
@@ -1367,7 +1450,12 @@ export class BloodSimulationSystem {
     for (let i = 0; i < this.activeParticleSystems.length; i++) {
       const psEntry = this.activeParticleSystems[i];
       if (psEntry.woundId !== woundId) continue;
-      psEntry.replayMuted = false;
+      if (psEntry.role === 'slice_aorta_jet') {
+        psEntry.replayMuted = true;
+        psEntry.ps.emitRate = 0;
+      } else {
+        psEntry.replayMuted = false;
+      }
     }
     this.stabHemo.finishTimeline(woundId);
   }
