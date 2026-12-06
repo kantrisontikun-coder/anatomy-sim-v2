@@ -1,59 +1,54 @@
 # Handoff State
 - **Last Updated:** 2026-12-06
-- **Base Commit:** `1ab0b2b` (`origin/main` — post PR #27 docs sync)
-- **Branch:** `agent/feat-fps-tactical-arsenal`
-- **Build Status:** Passing (`npx tsc --noEmit` + `npm run build`); headless Chromium smoke test (desktop / iPhone 13 portrait / landscape) with zero page errors.
+- **Base Commit:** `28ad48a` (`origin/main` — post PR #29 Qingxiao lit-PBR fix)
+- **Branch:** `claude/lucid-franklin-f321rl` (session-assigned branch name)
+- **Build Status:** Passing (`npx tsc --noEmit` + `npm run build`); headless Chromium checks (desktop + iPhone 13) with zero page errors.
 - **Live URL:** `https://kantrisontikun-coder.github.io/anatomy-sim-v2/` (inferred from Pages workflow)
 
 ## Current State
-`main` contains PR #23–#27 (SlicePlan + cloth-vs-skin wounds, `src/shaders/` viscoelastic plugin, modular `src/fps/`,
-`src/environment/` 4-scene lighting). This branch upgrades `src/fps/` into a full tactical / medical FPS mode:
+`main` has PR #23–#29 (SlicePlan + cloth-vs-skin wounds, viscoelastic plugin, `src/fps/` tactical FPS,
+`src/environment/` lighting, Qingxiao lit-PBR fix). This branch adds a reusable **prefix auto-classifier + archetype
+system** and onboards **Cantarella**:
 
-1. **Data-driven arsenal (`fpsWeaponTable.ts`):** `FPS_ARSENAL` is built from `FIREARM_MENU` + `MELEE` in
-   `src/config/weaponsConfig.ts` (10 weapons: G19, M1911, Desert Eagle, M4A1, M24, R870, Flip Knife, KA-BAR, Machete, Katana).
-   Per-category fallbacks (`pistol | rifle | sniper | shotgun | knife | longblade`) + small per-id overrides supply
-   `fpsGripOffset`, `fpsRotation`, `fpsScale`, `adsOffset`, `adsFov`, `hasSniperScope`, `hasLaserSight`,
-   `fireMode ('semi'|'auto'|'bolt'|'pump')`, `rpm`, `cycleTimeS`, recoil, `meleeCapabilities`, `stabReach`, `slashReach`.
-   New registry `.glb` weapons appear automatically (hotkeys 1–9, 0; drawer; wheel / Q).
-2. **Viewmodels (`FpsViewmodels.ts`):** lazy per-weapon GLB containers (cached, fallback box on failure), swap waits
-   for load, ADS sight alignment auto-measured from model bounds, bolt / pump cycle animations, slash vs stab stance poses.
-3. **Aiming (`FpsAimController.ts`):** tactical ADS (~45–48°) and M24 scope (17°) with zoom-scaled look sensitivity
-   (`fov / baseFov`), scoped breathing sway + Hold Breath (4 s, exhausted recovery), crouch eye height 1.6 ⇄ 1.0 m,
-   recoil climb with smooth recovery.
-4. **Adapter (`FpsWeaponAdapter.ts`):** still routes ONLY through `fireAlongRay`, `placeAimAtScreenPoint` + `executeStab`,
-   `anchorQuickArcFromRay` + `executeSlash`. Semi / full-auto (hold) / bolt (1.1 s, scope dip) / pump cadence; a
-   CPU-cost backoff (next shot ≥ 1.5× last `fireAlongRay` cost) protects mobile frame rate during full-auto.
-5. **Hitmarker (`fpsHitClassifier.ts`):** ShotReport / StabTraumaReport / SlashTraumaReport → white (soft) /
-   amber (bone) / crimson (vital organ, vessel, lung) + Thai organ micro-label from `ORGAN_MEDICAL_DATA`.
-6. **Laser (`FpsLaserSight.ts`):** emissive beam muzzle → exact centre-ray hit + glowing dot (non-pickable, no shadows);
-   off when scoped or holding melee.
-7. **HUD / input:** dynamic reticle (`+` with recoil bloom, `◎` stab, oriented cut-line slash, crimson in reach),
-   Mil-Dot scope overlay + rangefinder + breath meter, weapon pill/drawer, 🧰 tools rail (crouch, laser, slow-mo,
-   X-Ray, reset, character switcher). Touch: ฟัน / แทง buttons for dual-mode blades, 🎯 เล็ง toggle, 🫁 hold-breath
-   (scoped only). Desktop: LMB fire/slash, RMB aim/stab, Shift sprint / hold breath, C L T X, 1–0, wheel.
+1. **Prefix classifier (`src/scene/meshClassifier.ts`):** `classifyByStandardPrefix(mesh)` → `PrefixRole`
+   (`skin | suit_tight | cloth_loose | outline | hair | eye | face_detail | accessory | organ | bone`), upper-case only.
+   `usesStandardPrefixScheme()` = `profile.archetype` set OR any v2-only prefix (`SKIN_BODY_`, `SKIN_FACE_`, `SUIT_TIGHT_`,
+   `CLOTH_LOOSE_`, `OUTLINE_`, `EYE_`, `FACE_DETAIL_`). `prefixLayerClass()` maps role → class / category / surface / Thai label.
+2. **Loader (`src/scene/characterLoader.ts`):** in prefix mode, outer meshes skip the legacy `classifyMeshLayer` tables,
+   layers are keyed by mesh name, `metadata.prefixRole` is stored, and height/grounding use `SKIN_*` + `SUIT_TIGHT_*` only.
+   - `SKIN_*` / `SUIT_TIGHT_*` → `flesh` + `skin` surface → `bodyHitMeshes`, skin materials, `ViscoelasticCutPlugin`, slicing.
+   - `CLOTH_LOOSE_*` → `clothing` (non-pickable; wound rays land on skin/suit beneath).
+   - New `MeshClass` `cosmetic` (outline, hair, eye, face detail, accessory): rendered + shadow casting, never pickable,
+     and every shell/decal/blood-flow predicate already rejects it (they whitelist `clothing | mixed | flesh`).
+   - `ORG_*` / `BONE_*` → existing organ path (X-Ray, `embeddedOrganMapper`, `clipPlane` cross-sections).
+3. **Cantarella:** `MODELS_CONFIG` + `CHARACTER_PROFILES.cantarella` (`archetype: 'tight_bodysuit'`, `targetHeight: 1.68`,
+   `rotateYRad: 0`, embedded organs, toggles `CLOTH_LOOSE_04`, `CLOTH_LOOSE_05`, `HAIR_02`). Appears in Inspect HUD + FPS switcher.
+4. **Docs:** new `ASSETS_SPEC.md` (prefix standard, export checklist, onboarding steps, character inventory).
 
-## Minimal Hooks Outside `src/fps/`
-- `BallisticsSceneManager.setPlaybackTimeScale(scale)` (6 lines): same path Kill-Cam uses (ballistics + stab replay).
-- FPS reset clicks the Inspect HUD's own `#btn-reset-shots` (falls back to `resetAllShots()`), so report panels stay in sync.
-- Character switch uses `sm.setCharacter()` (its `onCharacterChanged` callback syncs the Inspect HUD).
+## Verification Notes (headless Chromium, SwiftShader)
+- Legacy characters (Chisa, Qingxiao, Zhezhi): every outer mesh's metadata + `isPickable` + `isVisible` identical to `main`.
+- Cantarella: root scale 0.429, `SKIN_BODY_03` min Y = 0.000, faces +Z like the others, X-Ray organs/bones inside the body.
+- Cantarella mesh classes: flesh 6, clothing 2, cosmetic 16, organ 198 primitives; 5 viscoelastic materials attached.
+- Pistol shot through `CLOTH_LOOSE_04` → `fw_entry` / `fw_exit` decals parented to `SKIN_BODY_03`; direct shot → decals on
+  `SUIT_TIGHT_02`; shot on hair only → no hit, zero decals on `HAIR_*` / `OUTLINE_*` / `EYE_*`.
+- iPhone 13: menu character grid is 2×2 with 4 entries, no horizontal overflow.
 
 ## Key Integration Invariants
-- **`Y = 0` Ground Lock:** environment floors and `FpsMovement` share `Y = 0`; crouch only changes eye height.
-- **Raycast Safety:** env meshes `isPickable = false`; FPS viewmodel / laser meshes are non-pickable (`metadata.isFpsViewmodel`).
-- **Keyboard isolation:** FPS keys are captured on `window` (capture phase) and stopped, so hidden Inspect shortcuts
-  (`C` calibration, `Space` aim-mode) never fire in FPS. `R` still reaches the Inspect HUD (reset shortcut).
-- **Exit restores** Inspect weapon + ammo always; melee presets only if unused in FPS; slow-mo → 1.0x; aim/crouch reset.
-- **Top-right corner** is reserved for the `ฉาก / เวลา` environment button: tools stack as a column in any portrait viewport.
+- **`Y = 0` Ground Lock:** environment floors and `FpsMovement` share `Y = 0`; character loader grounds feet at `Y = 0`.
+- **Legacy isolation:** prefix rules are case-sensitive and gated; Qingxiao's `SKIN_Up_Skin` / `CLOTH_*` never enter prefix mode.
+- **Raycast Safety:** env meshes, FPS viewmodels/laser and `cosmetic` character meshes are non-pickable.
 
 ## Protected & Do-Not-Break Rules
 - Preserve mobile layout/touch controls (Inspect + FPS), Kill-Cam, Stab/Slash modes, `public/models/*.glb`, `vite.config.ts`,
   `tsconfig.json`, `.github/workflows/deploy.yml`, `index.html`, `src/shaders/`, `src/environment/`.
 
 ## Known Risks / Next Steps
-- Tactical slow-mo dilates ballistics/stab playback, `scene.animationTimeScale` and FPS viewmodel/fire cadence only;
-  live slash replay, blood and organ physics run on their own clocks (not dilated).
-- Per-weapon grip / ADS values are category estimates; tune `FPS_WEAPON_OVERRIDES` after real-device QA
-  (especially rifle portrait size, M24 bolt pose, katana slash guard).
-- Headless tests need the Draco decoder: the CDN is blocked in cloud sessions; route `cdn.babylonjs.com` to
-  `node_modules/@babylonjs/core/assets/Draco/` in Playwright.
+- Cantarella's 1.68 m includes the headpiece baked into `SKIN_BODY_01`; anatomical crown ≈ 1.58 m. Tune
+  `normalize.targetHeight` (e.g. ~1.78 for a 1.68 m crown) if anatomical scale matters more than overall height.
+- Cantarella shares materials across roles (`SUIT_TIGHT_02` ↔ `CLOTH_LOOSE_04`, `SKIN_BODY_01` ↔ `SUIT_TIGHT_01`,
+  `SKIN_BODY_03` ↔ `CLOTH_LOOSE_05`, `SKIN_FACE_01` ↔ eyes): pallor tint / viscoelastic shader / X-Ray alpha reach the
+  partner mesh. Fix in a re-export (one material per role) rather than cloning textures at runtime.
+- Loose-cloth stains on `CLOTH_LOOSE_*` follow the existing opaque-garment soak rules (none observed in the probe shots).
+- Real-device QA still needed: slow-mo slice + viscoelastic on `SUIT_TIGHT_*`, FPS walk-up scale vs other characters.
+- Headless tests need the Draco decoder: route `cdn.babylonjs.com` to `node_modules/@babylonjs/core/assets/Draco/`.
 - **Next Planned Milestone:** Havok Ragdoll physics prototype in an isolated sandbox module.

@@ -1,4 +1,4 @@
-export type ModelId = 'chisa' | 'qingxiao' | 'zhezhi';
+export type ModelId = 'chisa' | 'qingxiao' | 'zhezhi' | 'cantarella';
 
 export interface ModelMetadata {
   readonly id: ModelId;
@@ -27,6 +27,13 @@ export const MODELS_CONFIG: readonly ModelMetadata[] = [
     id: 'zhezhi',
     name: 'Zhezhi (กายวิภาค V1)',
     path: './models/Zhezhi_anatomyV1.glb',
+    scale: 1,
+    yOffset: 0,
+  },
+  {
+    id: 'cantarella',
+    name: 'Cantarella (ชุดรัดรูป V1)',
+    path: './models/cantarella_anatomyV1.glb',
     scale: 1,
     yOffset: 0,
   },

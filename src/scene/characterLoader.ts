@@ -23,10 +23,13 @@ import type {
   SurfaceType,
 } from '../types';
 import {
+  classifyByStandardPrefix,
   classifyOuterMesh,
   isAnatomyOrganMesh,
+  prefixLayerClass,
   prepareClothingAlphaTexels,
   prepareMixedMeshTexels,
+  usesStandardPrefixScheme,
 } from './meshClassifier';
 import { buildEmbeddedOrgansRig } from './embeddedOrganMapper';
 import { applyXRayTheme, createXRayHologramMaterial, updateXRayOpacity } from './materials';
@@ -456,6 +459,10 @@ export async function loadCharacterModel(
     }
   }
 
+  // Standard Blender prefix scheme (archetype system): classify outer meshes by prefix before legacy tables
+  const prefixMode = usesStandardPrefixScheme(outerMeshes, profile);
+  const prefixRoleOf = (mesh: AbstractMesh) => (prefixMode ? classifyByStandardPrefix(mesh) : null);
+
   // Real 3D anatomy present → never build procedural organs, X-Ray fades only the outer shell
   const hasEmbeddedOrgans = internalMeshes.length > 0;
   if (profile.hasEmbeddedOrgans && !hasEmbeddedOrgans) {
@@ -478,7 +485,16 @@ export async function loadCharacterModel(
       (p) => matLow.includes(p) || parLow.includes(p) || selfLow.includes(p)
     );
   });
-  const refList = boundsRefMeshes.length > 0 ? boundsRefMeshes : outerMeshes;
+  // Prefix mode: stand the anatomy (SKIN_* + SUIT_TIGHT_*) on the floor; loose cloth, hair, outline hulls
+  // and cosmetic shells never drive height or grounding.
+  const prefixBodyRefs = prefixMode
+    ? boundsRefMeshes.filter((m) => {
+        const role = classifyByStandardPrefix(m);
+        return role === 'skin' || role === 'suit_tight';
+      })
+    : [];
+  const refList =
+    prefixBodyRefs.length > 0 ? prefixBodyRefs : boundsRefMeshes.length > 0 ? boundsRefMeshes : outerMeshes;
 
   let rawMinY = Infinity;
   let rawMaxY = -Infinity;
@@ -585,7 +601,13 @@ export async function loadCharacterModel(
   const meshesByLayerId = new Map<string, AbstractMesh[]>();
   const bodyHitMeshes: AbstractMesh[] = [];
   const skinMaterials = new Set<Material>();
-  const meshClassCounts: Record<MeshClass, number> = { clothing: 0, flesh: 0, organ: internalMeshes.length, mixed: 0 };
+  const meshClassCounts: Record<MeshClass, number> = {
+    clothing: 0,
+    flesh: 0,
+    organ: internalMeshes.length,
+    mixed: 0,
+    cosmetic: 0,
+  };
 
   outerMeshes.forEach((mesh, idx) => {
     const mat = mesh.material;
@@ -610,21 +632,41 @@ export async function loadCharacterModel(
     mesh.renderingGroupId = 0;
 
     const matName = mat?.name || 'default';
-    // Preserve Object_* layer IDs cleanly whether mesh itself or parent carries Object_* name
-    const layerId = mesh.name.startsWith('Object_')
-      ? mesh.name
-      : mesh.parent?.name?.startsWith('Object_')
-        ? mesh.parent.name
-        : matName !== 'default'
-          ? matName
-          : mesh.name || `mesh_${idx}`;
+    const prefixRole = prefixRoleOf(mesh);
+    // Prefix meshes are keyed by their own (stripped) mesh name: prefix GLBs share materials across roles.
+    // Otherwise preserve Object_* layer IDs cleanly whether mesh itself or parent carries Object_* name
+    const layerId = prefixRole
+      ? mesh.name.replace(/_primitive\d+$/i, '')
+      : mesh.name.startsWith('Object_')
+        ? mesh.name
+        : mesh.parent?.name?.startsWith('Object_')
+          ? mesh.parent.name
+          : matName !== 'default'
+            ? matName
+            : mesh.name || `mesh_${idx}`;
 
-    const classified = classifyMeshLayer(layerId, matName, profile);
-    const { labelTh, category } = classified;
-    const meshClass = classifyOuterMesh(mesh, profile, category, classified.surfaceType);
-    let surfaceType = classified.surfaceType;
-    if (meshClass === 'flesh' && surfaceType !== 'skin' && category !== 'hair') surfaceType = 'skin';
-    if (meshClass === 'clothing' && surfaceType === 'skin') surfaceType = 'cloth';
+    let labelTh: string;
+    let category: MeshLayerItem['category'];
+    let meshClass: MeshClass;
+    let surfaceType: SurfaceType;
+    if (prefixRole) {
+      const pc = prefixLayerClass(prefixRole, layerId);
+      const featured = profile.toggleableLayers.find((t) => t.id === layerId);
+      labelTh = featured?.labelTh ?? pc.labelTh;
+      category = pc.category;
+      surfaceType = pc.surfaceType;
+      // Explicit per-mesh overrides still win over the prefix
+      const override = profile.meshClassOverrides?.[layerId];
+      meshClass = override && override !== 'organ' ? override : pc.meshClass;
+    } else {
+      const classified = classifyMeshLayer(layerId, matName, profile);
+      labelTh = classified.labelTh;
+      category = classified.category;
+      meshClass = classifyOuterMesh(mesh, profile, category, classified.surfaceType);
+      surfaceType = classified.surfaceType;
+      if (meshClass === 'flesh' && surfaceType !== 'skin' && category !== 'hair') surfaceType = 'skin';
+      if (meshClass === 'clothing' && surfaceType === 'skin') surfaceType = 'cloth';
+    }
     meshClassCounts[meshClass] += 1;
     if (meshClass === 'mixed') {
       void prepareMixedMeshTexels(mesh);
@@ -658,6 +700,8 @@ export async function loadCharacterModel(
       surfaceType,
       meshClass,
       materialName: matName,
+      // Standard-prefix role (`suit_tight`, `cloth_loose`, `outline`, ...) when the GLB uses the prefix scheme
+      prefixRole: prefixRole ?? undefined,
     };
 
     if (isCharacterBody) {
@@ -881,7 +925,10 @@ export async function loadCharacterModel(
     }
   };
 
-  console.info(`[characterLoader] ${profile.id} mesh classes`, meshClassCounts);
+  console.info(
+    `[characterLoader] ${profile.id} mesh classes${prefixMode ? ` (prefix archetype: ${profile.archetype ?? 'auto'})` : ''}`,
+    meshClassCounts
+  );
 
   setXRayMode(false, 0.28);
   onProgress?.(100);

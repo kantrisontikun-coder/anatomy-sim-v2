@@ -50,7 +50,7 @@ export type InteractionMode = 'orbit' | 'aim';
 
 export type SimulatorMode = 'firearm' | 'stab' | 'slash';
 
-export type CharacterId = 'chisa' | 'qingxiao' | 'zhezhi';
+export type CharacterId = 'chisa' | 'qingxiao' | 'zhezhi' | 'cantarella';
 
 export type SurfaceType = 'skin' | 'cloth' | 'hair' | 'accessory';
 
@@ -60,8 +60,33 @@ export type SurfaceType = 'skin' | 'cloth' | 'hair' | 'accessory';
  * - `flesh`: skin/body/face (wounds & blood)
  * - `organ`: real 3D bones & internal organs
  * - `mixed`: single mesh baking skin + garment into one texture atlas; resolved per hit by texel colour
+ * - `cosmetic`: rendered-only helpers (outline hulls, hair, eyes, face details, accessories): never pickable,
+ *   never a wound / decal / blood-flow / shell target (standard-prefix GLBs only, see `PrefixRole`)
  */
-export type MeshClass = 'clothing' | 'flesh' | 'organ' | 'mixed';
+export type MeshClass = 'clothing' | 'flesh' | 'organ' | 'mixed' | 'cosmetic';
+
+/**
+ * Standard Blender export prefixes (`SKIN_*`, `SUIT_TIGHT_*`, `CLOTH_LOOSE_*`, `OUTLINE_*`, `HAIR_*`, `EYE_*`,
+ * `FACE_DETAIL_*`, `ACC_*`, `ORG_*`, `BONE_*`) resolved by `scene/meshClassifier.ts#classifyByStandardPrefix`.
+ */
+export type PrefixRole =
+  | 'skin'
+  | 'suit_tight'
+  | 'cloth_loose'
+  | 'outline'
+  | 'hair'
+  | 'eye'
+  | 'face_detail'
+  | 'accessory'
+  | 'organ'
+  | 'bone';
+
+/**
+ * Prefix-driven character archetypes. `tight_bodysuit`: `SUIT_TIGHT_*` hugs the anatomy and behaves like skin
+ * (crisp entry/exit wounds, slicing + viscoelastic deformation, never loose-cloth soak); `CLOTH_LOOSE_*` is
+ * passed through by wound raycasts so wounds land on the `SKIN_*` / `SUIT_TIGHT_*` beneath.
+ */
+export type CharacterArchetype = 'tight_bodysuit';
 
 export type CameraPreset = 'front' | 'right' | 'back' | 'iso';
 
@@ -138,6 +163,12 @@ export interface CharacterProfileConfig {
   internalOrganRootName?: string;
   /** Explicit mesh class per mesh/node name (for GLBs with meaningless names, e.g. `char_zhezhi_07`) */
   meshClassOverrides?: Record<string, MeshClass>;
+  /**
+   * Prefix archetype. When set (or when the GLB uses the v2 standard prefixes `SKIN_BODY_` / `SKIN_FACE_` /
+   * `SUIT_TIGHT_` / `CLOTH_LOOSE_` / `OUTLINE_` / `EYE_` / `FACE_DETAIL_`), the loader classifies every outer mesh
+   * by prefix before any legacy per-character mesh-name table, and keys layers by mesh name.
+   */
+  archetype?: CharacterArchetype;
   calibration: CalibrationConfig;
 }
 

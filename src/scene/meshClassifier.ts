@@ -8,7 +8,7 @@ import {
   type Ray,
   type Scene,
 } from '@babylonjs/core';
-import type { CharacterProfileConfig, MeshClass, SurfaceType } from '../types';
+import type { CharacterProfileConfig, MeshClass, PrefixRole, SurfaceType } from '../types';
 
 /**
  * Central character mesh classifier shared by every character GLB:
@@ -33,6 +33,99 @@ function namesOf(mesh: AbstractMesh): string[] {
   return out;
 }
 
+// ---------------------------------------------------------------------------
+// Standard Blender prefix auto-classifier (archetype system)
+// ---------------------------------------------------------------------------
+
+/**
+ * Case-sensitive (upper-case) standard prefixes, most specific first. Upper case on purpose: legacy GLBs with
+ * lower-case material-ish node names (`hair_back`, `cloth_legring`) keep their per-character tables untouched.
+ */
+const STANDARD_PREFIX_RULES: ReadonlyArray<{ readonly re: RegExp; readonly role: PrefixRole }> = [
+  { re: /^SUIT_TIGHT_/, role: 'suit_tight' },
+  { re: /^CLOTH_LOOSE_/, role: 'cloth_loose' },
+  { re: /^OUTLINE_/, role: 'outline' },
+  { re: /^FACE_DETAIL_/, role: 'face_detail' },
+  { re: /^SKIN_/, role: 'skin' },
+  { re: /^HAIR_/, role: 'hair' },
+  { re: /^EYE_/, role: 'eye' },
+  { re: /^ACC_/, role: 'accessory' },
+  { re: /^ORG_/, role: 'organ' },
+  { re: /^BONE_/, role: 'bone' },
+];
+
+/** Prefixes that only exist in the v2 export standard: their presence switches a GLB to prefix mode. */
+const V2_PREFIX_MARKER_RE = /^(SKIN_BODY_|SKIN_FACE_|SUIT_TIGHT_|CLOTH_LOOSE_|OUTLINE_|EYE_|FACE_DETAIL_)/;
+
+/** Standard-prefix role of a mesh (own name, `_primitiveN`-stripped name, then parent node), or `null`. */
+export function classifyByStandardPrefix(mesh: AbstractMesh): PrefixRole | null {
+  for (const n of namesOf(mesh)) {
+    for (const rule of STANDARD_PREFIX_RULES) {
+      if (rule.re.test(n)) return rule.role;
+    }
+  }
+  return null;
+}
+
+/**
+ * True when the loader should classify outer meshes by standard prefix first: the profile declares an
+ * archetype, or the GLB carries v2-only prefixes. Legacy GLBs (Chisa `Object_*`, Qingxiao `SKIN_Up_Skin`/
+ * `CLOTH_*`, Zhezhi `char_zhezhi_*`) never match, so their tables & layer ids stay exactly as before.
+ */
+export function usesStandardPrefixScheme(
+  meshes: readonly AbstractMesh[],
+  profile: CharacterProfileConfig
+): boolean {
+  if (profile.archetype) return true;
+  return meshes.some((m) => namesOf(m).some((n) => V2_PREFIX_MARKER_RE.test(n)));
+}
+
+export interface PrefixLayerClass {
+  readonly meshClass: MeshClass;
+  readonly category: 'body' | 'hair' | 'clothing' | 'face';
+  readonly surfaceType: SurfaceType;
+  readonly labelTh: string;
+}
+
+/**
+ * Wound / layer semantics of each outer prefix role:
+ * - `skin` / `suit_tight` → `flesh` + `skin` surface: pickable body hit mesh, crisp wounds, slicing,
+ *   viscoelastic plugin, skin pallor; a tight bodysuit never gets loose-cloth soak.
+ * - `cloth_loose` → `clothing`: passed through by flesh raycasts (wounds land on the skin/suit beneath),
+ *   only the restrained opaque-garment stain pass sees it.
+ * - `outline` / `hair` / `eye` / `face_detail` / `accessory` → `cosmetic`: rendered, never picked or decaled.
+ */
+export function prefixLayerClass(role: PrefixRole, layerId: string): PrefixLayerClass {
+  switch (role) {
+    case 'skin': {
+      const isFace = /^SKIN_FACE_/.test(layerId);
+      return {
+        meshClass: 'flesh',
+        category: isFace ? 'face' : 'body',
+        surfaceType: 'skin',
+        labelTh: isFace ? `ใบหน้า (${layerId})` : `ผิวกาย (${layerId})`,
+      };
+    }
+    case 'suit_tight':
+      return { meshClass: 'flesh', category: 'body', surfaceType: 'skin', labelTh: `ชุดรัดรูป (${layerId})` };
+    case 'cloth_loose':
+      return { meshClass: 'clothing', category: 'clothing', surfaceType: 'cloth', labelTh: `ผ้าคลุม/กระโปรง (${layerId})` };
+    case 'outline':
+      return { meshClass: 'cosmetic', category: 'clothing', surfaceType: 'accessory', labelTh: `เส้นขอบ (${layerId})` };
+    case 'hair':
+      return { meshClass: 'cosmetic', category: 'hair', surfaceType: 'hair', labelTh: `ผม (${layerId})` };
+    case 'eye':
+      return { meshClass: 'cosmetic', category: 'face', surfaceType: 'accessory', labelTh: `ดวงตา (${layerId})` };
+    case 'face_detail':
+      return { meshClass: 'cosmetic', category: 'face', surfaceType: 'accessory', labelTh: `รายละเอียดใบหน้า (${layerId})` };
+    case 'accessory':
+    case 'organ':
+    case 'bone':
+    default:
+      return { meshClass: 'cosmetic', category: 'clothing', surfaceType: 'accessory', labelTh: `เครื่องประดับ (${layerId})` };
+  }
+}
+
 function hasAncestorNamed(mesh: AbstractMesh, rootName: string): boolean {
   let cur = mesh.parent;
   while (cur) {
@@ -47,6 +140,9 @@ export function isAnatomyOrganMesh(mesh: AbstractMesh, profile: CharacterProfile
   const override = lookupOverride(mesh, profile);
   if (override) return override === 'organ';
 
+  const role = classifyByStandardPrefix(mesh);
+  if (role === 'organ' || role === 'bone') return true;
+  if (role) return false;
   const names = namesOf(mesh);
   if (names.some((n) => CLOTHING_NAME_PREFIX_RE.test(n) || FLESH_NAME_PREFIX_RE.test(n))) return false;
   const prefix = profile.internalOrganPrefix;
