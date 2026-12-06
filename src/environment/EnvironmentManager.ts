@@ -18,7 +18,9 @@ import {
 import type { BackgroundPreset } from '../types';
 import { buildBambooPreset } from './presets/BambooPreset';
 import { buildBeachPreset } from './presets/BeachPreset';
+import { buildGothicCathedralPreset } from './presets/GothicCathedralPreset';
 import { buildNeonCityPreset } from './presets/NeonCityPreset';
+import { buildSakuraShrinePreset } from './presets/SakuraShrinePreset';
 import { buildStudioPreset } from './presets/StudioPreset';
 import { computeTimeOfDayLighting, SkyAndIblSystem } from './SkyAndIblSystem';
 import { EnvGlowController } from './shared/envGlow';
@@ -357,6 +359,12 @@ export class EnvironmentManager {
         break;
       case 'neon_city':
         this.activePreset = buildNeonCityPreset(ctx);
+        break;
+      case 'gothic_cathedral':
+        this.activePreset = buildGothicCathedralPreset(ctx);
+        break;
+      case 'sakura_shrine':
+        this.activePreset = buildSakuraShrinePreset(ctx);
         break;
       case 'studio':
       default:

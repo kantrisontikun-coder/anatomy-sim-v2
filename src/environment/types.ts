@@ -2,7 +2,7 @@ import type { Color3, Scene, TransformNode, Vector3 } from '@babylonjs/core';
 import type { BackgroundPreset } from '../types';
 import type { EnvGlowApi } from './shared/envGlow';
 
-export type EnvironmentPresetId = 'studio' | 'beach' | 'bamboo' | 'neon_city';
+export type EnvironmentPresetId = 'studio' | 'beach' | 'bamboo' | 'neon_city' | 'gothic_cathedral' | 'sakura_shrine';
 export type EnvironmentQualityMode = 'high' | 'performance';
 export type TimePresetId = 'dawn' | 'noon' | 'golden' | 'night';
 
@@ -57,6 +57,20 @@ export const ENVIRONMENT_PRESETS: readonly EnvironmentPresetMeta[] = [
     labelEn: 'Neon City',
     icon: '🌃',
     accent: '#f472b6',
+  },
+  {
+    id: 'gothic_cathedral',
+    labelTh: 'มหาวิหารโกธิก',
+    labelEn: 'Gothic Cathedral',
+    icon: '⛪',
+    accent: '#a855f7',
+  },
+  {
+    id: 'sakura_shrine',
+    labelTh: 'ศาลเจ้าซากุระ',
+    labelEn: 'Sakura Shrine',
+    icon: '⛩️',
+    accent: '#fb7185',
   },
 ];
 
