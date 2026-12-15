@@ -1668,7 +1668,7 @@ export class BallisticsSceneManager {
 
   // --- Firing & Ballistics ---
   fireAtScreenPoint(clientX: number, clientY: number): ShotReport | null {
-    if (!this.ballistics) return null;
+    if (!this.ballistics || this.characterSwitchInFlight) return null;
 
     const rect = this.canvas.getBoundingClientRect();
     const x = clientX - rect.left;
@@ -1700,7 +1700,9 @@ export class BallisticsSceneManager {
    * ballistics → blood → vitals → recoil → audio pipeline for an arbitrary world-space ray.
    */
   fireAlongRay(ray: Ray, muzzleOrigin?: Vector3): ShotReport | null {
-    if (!this.ballistics) return null;
+    // While a character swap is loading, the outgoing model is still pickable: a shot would be
+    // recorded against it and leak into the new character's vitals/replay state.
+    if (!this.ballistics || this.characterSwitchInFlight) return null;
 
     const weapon = this.getEffectiveWeaponSpec();
 
