@@ -592,14 +592,14 @@ export class SlashController {
     window.addEventListener('pointercancel', this.onPointerCancelBound);
   }
 
-  private restoreCameraControlFailSafe(): void {
+  private restoreCameraControlFailSafe(attachCamera = true): void {
     this.isDrawingStroke = false;
     this.drawPointerId = null;
     if (this.savedTouchAction !== null) {
       this.canvas.style.touchAction = this.savedTouchAction;
       this.savedTouchAction = null;
     }
-    this.camera.attachControl(this.canvas, true);
+    if (attachCamera) this.camera.attachControl(this.canvas, true);
   }
 
   private lockCameraForDraw(): void {
@@ -1499,7 +1499,9 @@ export class SlashController {
   resetSession(): void {
     this.clearReplayState();
     this.drawMode = false;
-    this.restoreCameraControlFailSafe();
+    // Only hand orbit input back while slash mode owns the camera: a Reset or character swap from
+    // firearm aim mode must not re-attach orbit controls (one-finger drags would rotate the view).
+    this.restoreCameraControlFailSafe(this.enabled);
     this.isAnimating = false;
     this.callbacks.onAnimationStateChanged?.(false);
     this.rawArc = [];
