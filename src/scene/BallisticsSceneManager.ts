@@ -1250,6 +1250,9 @@ export class BallisticsSceneManager {
         }
       );
       disposePreviousCharacter();
+      // Drop any stab/slash aim or preview the user placed on the outgoing model during the load
+      this.stabController?.resetSession();
+      this.slashController?.resetSession();
 
       this.activeCharacterId = charId;
       this.calibration = nextCalibration;
