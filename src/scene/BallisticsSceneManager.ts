@@ -456,8 +456,13 @@ export class BallisticsSceneManager {
     });
 
     const handlePointerEnd = (ev: PointerEvent, isCancel: boolean) => {
-      if (this.simulatorMode !== 'firearm') return;
+      // Always release the pointer, even if the mode changed mid-gesture: a stale entry
+      // would count as a second finger and block every later tap-to-fire.
       const wasActive = activePointers.delete(ev.pointerId);
+      if (this.simulatorMode !== 'firearm') {
+        if (activePointers.size === 0) hadMultiTouch = false;
+        return;
+      }
 
       // Re-anchor if going from 3+ fingers down to 2
       if (activePointers.size === 2) {
