@@ -2142,6 +2142,11 @@ export class BallisticsSceneManager {
       this.camera.radius = radius;
       this.camera.target.copyFrom(bodyTarget);
     } else {
+      // camera.alpha is unbounded after free orbiting: lerp along the shortest arc so the
+      // transition never spins through extra full revolutions.
+      const twoPi = Math.PI * 2;
+      const delta = ((((alpha - this.camera.alpha + Math.PI) % twoPi) + twoPi) % twoPi) - Math.PI;
+      alpha = this.camera.alpha + delta;
       this.camLerpTarget = { alpha, beta, radius, target: bodyTarget };
     }
   }
