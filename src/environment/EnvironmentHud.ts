@@ -386,6 +386,8 @@ export class EnvironmentHud {
 
   private isOpen = false;
   private disposed = false;
+  /** All DOM listeners of this HUD; aborted in dispose() */
+  private readonly domListeners = new AbortController();
 
   constructor(hudRoot: HTMLElement, manager: EnvironmentManager) {
     this.manager = manager;
@@ -404,9 +406,9 @@ export class EnvironmentHud {
     const swallow = (e: Event): void => {
       e.stopPropagation();
     };
-    this.anchorEl.addEventListener('pointerdown', swallow);
-    this.anchorEl.addEventListener('touchstart', swallow, { passive: true });
-    this.anchorEl.addEventListener('wheel', swallow, { passive: true });
+    this.anchorEl.addEventListener('pointerdown', swallow, { signal: this.domListeners.signal });
+    this.anchorEl.addEventListener('touchstart', swallow, { passive: true, signal: this.domListeners.signal });
+    this.anchorEl.addEventListener('wheel', swallow, { passive: true, signal: this.domListeners.signal });
 
     // Compact floating dark-glass pill button
     this.triggerBtn = document.createElement('button');
@@ -425,7 +427,7 @@ export class EnvironmentHud {
     this.triggerClockEl.textContent = '12:30';
 
     this.triggerBtn.append(this.triggerIconEl, labelSpan, this.triggerClockEl);
-    this.triggerBtn.addEventListener('click', () => this.toggleDrawer());
+    this.triggerBtn.addEventListener('click', () => this.toggleDrawer(), { signal: this.domListeners.signal });
 
     // Collapsible dark glassmorphic drawer
     this.drawerEl = document.createElement('div');
@@ -442,7 +444,7 @@ export class EnvironmentHud {
     closeBtn.className = 'env-hud-close';
     closeBtn.textContent = '✕';
     closeBtn.setAttribute('aria-label', 'ปิด');
-    closeBtn.addEventListener('click', () => this.setOpen(false));
+    closeBtn.addEventListener('click', () => this.setOpen(false), { signal: this.domListeners.signal });
     header.append(title, closeBtn);
 
     // 4 Scene Preset Cards
@@ -468,7 +470,7 @@ export class EnvironmentHud {
       btn.append(icon, text);
       btn.addEventListener('click', () => {
         this.manager.setPreset(preset.id);
-      });
+      }, { signal: this.domListeners.signal });
       this.presetButtons.set(preset.id, btn);
       presetGrid.appendChild(btn);
     }
@@ -498,7 +500,7 @@ export class EnvironmentHud {
       if (!Number.isNaN(v)) {
         this.manager.setTimeOfDay(v);
       }
-    });
+    }, { signal: this.domListeners.signal });
 
     const chipRow = document.createElement('div');
     chipRow.className = 'env-hud-time-chips';
@@ -509,7 +511,7 @@ export class EnvironmentHud {
       chip.innerHTML = `<span>${tp.icon} ${tp.labelTh}</span><span class="env-hud-chip-clock">${tp.clockLabel}</span>`;
       chip.addEventListener('click', () => {
         this.manager.setTimeOfDay(tp.hour);
-      });
+      }, { signal: this.domListeners.signal });
       this.timeChipButtons.set(tp.id, chip);
       chipRow.appendChild(chip);
     }
@@ -528,13 +530,13 @@ export class EnvironmentHud {
     highBtn.type = 'button';
     highBtn.className = 'env-hud-quality-btn';
     highBtn.textContent = '✨ สมจริงสูงสุด';
-    highBtn.addEventListener('click', () => this.manager.setQuality('high'));
+    highBtn.addEventListener('click', () => this.manager.setQuality('high'), { signal: this.domListeners.signal });
 
     const perfBtn = document.createElement('button');
     perfBtn.type = 'button';
     perfBtn.className = 'env-hud-quality-btn';
     perfBtn.textContent = '⚡ ลื่นไหล';
-    perfBtn.addEventListener('click', () => this.manager.setQuality('performance'));
+    perfBtn.addEventListener('click', () => this.manager.setQuality('performance'), { signal: this.domListeners.signal });
 
     this.qualityButtons.set('high', highBtn);
     this.qualityButtons.set('performance', perfBtn);
@@ -609,6 +611,7 @@ export class EnvironmentHud {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.domListeners.abort();
     this.unsub();
     this.anchorEl.remove();
   }

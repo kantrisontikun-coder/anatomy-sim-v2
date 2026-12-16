@@ -198,6 +198,12 @@ export class BallisticsHudController {
   private selectedCalibOrgan: OrganId = 'heart';
   private selectedVitalsTime: VitalsTimeframeMin = 0;
   private toastTimer: number | null = null;
+  /**
+   * Listeners on window and on HUD elements created once are bound to this signal and removed in dispose().
+   * Fragments re-rendered via innerHTML (ammo grid, layer list, trauma monitor) bind without it: their old
+   * nodes are discarded together with their listeners, and a signal would keep them alive until dispose.
+   */
+  private readonly domListeners = new AbortController();
   private latestReport: ShotReport | null = null;
   private latestStabReport: StabTraumaReport | null = null;
   private latestSlashReport: SlashTraumaReport | null = null;
@@ -906,24 +912,24 @@ export class BallisticsHudController {
     // 3D Viewport Screenshot button
     this.screenshotBtn.addEventListener('click', () => {
       void this.handleScreenshotCapture();
-    });
+    }, { signal: this.domListeners.signal });
 
     // Simulator Mode switcher (Firearm vs Standalone Stab Mode vs Slash Mode)
     this.simFirearmBtn.addEventListener('click', () => {
       this.closeAllPopups();
       this.sceneManager.setSimulatorMode('firearm');
       this.showToast('โหมดอาวุธปืน (Firearm): แตะปุ่ม "เล็งยิง" แล้วแตะร่างกายเพื่อยิง (บาดแผลเดิมยังคงอยู่)');
-    });
+    }, { signal: this.domListeners.signal });
     this.simStabBtn.addEventListener('click', () => {
       this.closeAllPopups();
       this.sceneManager.setSimulatorMode('stab');
       this.showToast('โหมดมีดแทง (Stab): แตะบนร่างกายเพื่อเลือกจุดแทง แล้วกด "แทง" (บาดแผลเดิมยังคงอยู่)');
-    });
+    }, { signal: this.domListeners.signal });
     this.simSlashBtn.addEventListener('click', () => {
       this.closeAllPopups();
       this.sceneManager.setSimulatorMode('slash');
       this.showToast('โหมดฟัน/สับ (Slash): แตะร่างกายเพื่อวางแนวฟันด่วน หรือกด "วาดเส้นฟัน" (บาดแผลสะสมต่อเนื่อง)');
-    });
+    }, { signal: this.domListeners.signal });
 
     // Collapsible Melee Settings Popover toggle (collapsed by default on mobile)
     this.meleeSettingsBtn.addEventListener('click', () => {
@@ -939,15 +945,15 @@ export class BallisticsHudController {
       this.closeAllPopups(willOpen ? targetPanel : undefined);
       targetPanel.classList.toggle('hidden', !willOpen);
       this.meleeSettingsBtn.classList.toggle('active', willOpen);
-    });
+    }, { signal: this.domListeners.signal });
     this.root.querySelector('#btn-close-stab-settings')?.addEventListener('click', () => {
       this.stabControlsPanelEl.classList.add('hidden');
       this.meleeSettingsBtn.classList.remove('active');
-    });
+    }, { signal: this.domListeners.signal });
     this.root.querySelector('#btn-close-slash-settings')?.addEventListener('click', () => {
       this.slashControlsPanelEl.classList.add('hidden');
       this.meleeSettingsBtn.classList.remove('active');
-    });
+    }, { signal: this.domListeners.signal });
 
     // Compact bottom-bar Stab weapon <select>
     this.stabWeaponSelect.addEventListener('change', () => {
@@ -957,7 +963,7 @@ export class BallisticsHudController {
       if (selected) {
         this.showToast(`เปลี่ยนอาวุธแทง: ${selected.nameTh}`);
       }
-    });
+    }, { signal: this.domListeners.signal });
 
     // Compact bottom-bar Slash weapon <select>
     this.slashWeaponSelect.addEventListener('change', () => {
@@ -967,7 +973,7 @@ export class BallisticsHudController {
       if (selected) {
         this.showToast(`เปลี่ยนอาวุธฟัน/สับ: ${selected.nameTh}`);
       }
-    });
+    }, { signal: this.domListeners.signal });
 
     const toggleSlashDrawMode = () => {
       const ctrl = this.sceneManager.getSlashController();
@@ -981,18 +987,18 @@ export class BallisticsHudController {
       }
     };
 
-    this.slashDrawBtn.addEventListener('click', toggleSlashDrawMode);
+    this.slashDrawBtn.addEventListener('click', toggleSlashDrawMode, { signal: this.domListeners.signal });
     this.topbarSlashActionBtn.addEventListener('click', () => {
       this.closeAllPopups();
       toggleSlashDrawMode();
-    });
+    }, { signal: this.domListeners.signal });
 
     const clearSlashArcAction = () => {
       this.sceneManager.getSlashController()?.clearArc();
       this.showToast('ล้างเส้นร่างแนวฟันแล้ว (รอยแผลที่ฟันไว้ยังคงอยู่)');
     };
-    this.slashClearBtn.addEventListener('click', clearSlashArcAction);
-    this.slashQuickClearBtn.addEventListener('click', clearSlashArcAction);
+    this.slashClearBtn.addEventListener('click', clearSlashArcAction, { signal: this.domListeners.signal });
+    this.slashQuickClearBtn.addEventListener('click', clearSlashArcAction, { signal: this.domListeners.signal });
 
     this.root.querySelectorAll<HTMLButtonElement>('.slash-quick-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1001,20 +1007,20 @@ export class BallisticsHudController {
         this.root.querySelectorAll('.slash-quick-btn').forEach((b) => b.classList.remove('active'));
         btn.classList.add('active');
         this.showToast(`แนวฟันด่วน (${btn.textContent?.trim() ?? orient}): แตะ 1 จุดบนร่างกายเพื่อวางแนวฟัน`);
-      });
+      }, { signal: this.domListeners.signal });
     });
 
     this.slashForceSlider.addEventListener('input', () => {
       const val = Number(this.slashForceSlider.value);
       this.slashForceValEl.textContent = `${val} นิวตัน`;
       this.sceneManager.getSlashController()?.setSwingForceN(val);
-    });
+    }, { signal: this.domListeners.signal });
 
     this.slashPitchSlider.addEventListener('input', () => {
       const val = Number(this.slashPitchSlider.value);
       this.slashPitchValEl.textContent = `${val}°`;
       this.sceneManager.getSlashController()?.setBladePitchDeg(val);
-    });
+    }, { signal: this.domListeners.signal });
 
     this.slashDismemberBtn.addEventListener('click', () => {
       const ctrl = this.sceneManager.getSlashController();
@@ -1026,7 +1032,7 @@ export class BallisticsHudController {
           ? 'เปิดระบบตัดขาดอวัยวะ — อาวุธหนักและแรงฟันสูงจะตัดแขน-ขา ลำคอ หรือลำตัวขาดได้'
           : 'ปิดระบบตัดขาดอวัยวะ — สร้างเฉพาะบาดแผลฟันลึกโดยไม่ตัดชิ้นส่วนขาด'
       );
-    });
+    }, { signal: this.domListeners.signal });
 
     this.slashExecuteBtn.addEventListener('click', () => {
       const ctrl = this.sceneManager.getSlashController();
@@ -1037,28 +1043,28 @@ export class BallisticsHudController {
       }
       this.closeAllPopups();
       ctrl.executeSlash();
-    });
+    }, { signal: this.domListeners.signal });
 
     // Standalone Stab Mode parameter controls (inside collapsible popover)
     this.stabForceSlider.addEventListener('input', () => {
       const val = Number(this.stabForceSlider.value);
       this.stabForceValEl.textContent = `${val} นิวตัน`;
       this.sceneManager.getStabController()?.setThrustForceN(val);
-    });
+    }, { signal: this.domListeners.signal });
 
     this.stabRollSlider.addEventListener('input', () => {
       const val = Number(this.stabRollSlider.value);
       this.stabRollValEl.textContent = `${val}°`;
       this.sceneManager.getStabController()?.setRollAngleDeg(val);
-    });
+    }, { signal: this.domListeners.signal });
 
     const setStabAim = (mode: StabAimDirectionMode) => {
       this.sceneManager.getStabController()?.setAimDirectionMode(mode);
       this.stabAimCameraBtn.classList.toggle('active', mode === 'camera');
       this.stabAimNormalBtn.classList.toggle('active', mode === 'normal');
     };
-    this.stabAimCameraBtn.addEventListener('click', () => setStabAim('camera'));
-    this.stabAimNormalBtn.addEventListener('click', () => setStabAim('normal'));
+    this.stabAimCameraBtn.addEventListener('click', () => setStabAim('camera'), { signal: this.domListeners.signal });
+    this.stabAimNormalBtn.addEventListener('click', () => setStabAim('normal'), { signal: this.domListeners.signal });
 
     this.stabWithdrawBtn.addEventListener('click', () => {
       const ctrl = this.sceneManager.getStabController();
@@ -1074,7 +1080,7 @@ export class BallisticsHudController {
           ? 'ดึงอาวุธออก: สูญเสียแรงกดห้ามเลือด ×2 — เลือดออกรุนแรงและพุ่งทะลักทันที'
           : 'ปักคาไว้ (เลือดออก 1×) — เกิดภาวะกดอุดเลือดชั่วคราว (Tamponade)'
       );
-    });
+    }, { signal: this.domListeners.signal });
 
     const executeStabAction = () => {
       const ctrl = this.sceneManager.getStabController();
@@ -1087,11 +1093,11 @@ export class BallisticsHudController {
       ctrl.executeStab();
     };
 
-    this.stabExecuteBtn.addEventListener('click', executeStabAction);
+    this.stabExecuteBtn.addEventListener('click', executeStabAction, { signal: this.domListeners.signal });
     this.topbarStabActionBtn.addEventListener('click', () => {
       this.closeAllPopups();
       executeStabAction();
-    });
+    }, { signal: this.domListeners.signal });
 
     // Top-bar Orbit & Firearm Aim buttons
     this.modeOrbitBtn.addEventListener('click', () => {
@@ -1105,12 +1111,12 @@ export class BallisticsHudController {
         this.modeOrbitBtn.classList.add('active');
       }
       this.showToast('โหมดหมุนดู: ลาก 1 นิ้วเพื่อหมุน • ถ่างนิ้วเพื่อซูม');
-    });
+    }, { signal: this.domListeners.signal });
     this.modeAimBtn.addEventListener('click', () => {
       this.closeAllPopups();
       this.sceneManager.setInteractionMode('aim');
       this.showToast('โหมดเล็งยิง: 1 นิ้วแตะยิง • 2 นิ้วหมุน/ซูม');
-    });
+    }, { signal: this.domListeners.signal });
 
     // Crosshair tracking (desktop mouse) & tap pulse
     window.addEventListener('pointermove', (ev) => {
@@ -1120,7 +1126,7 @@ export class BallisticsHudController {
         this.crosshairEl.style.left = `${ev.clientX}px`;
         this.crosshairEl.style.top = `${ev.clientY}px`;
       }
-    });
+    }, { signal: this.domListeners.signal });
     window.addEventListener('pointerdown', (ev) => {
       const target = ev.target as HTMLElement | null;
       if (target && target.id === 'render-canvas') {
@@ -1148,7 +1154,7 @@ export class BallisticsHudController {
           this.triggerHitPulse(ev.clientX, ev.clientY);
         }
       }
-    });
+    }, { signal: this.domListeners.signal });
 
     // Reset all wounds, blood, and embedded blades across ALL modes
     this.resetBtn.addEventListener('click', () => {
@@ -1156,7 +1162,7 @@ export class BallisticsHudController {
       this.sceneManager.setXRayMode(false);
       this.resetReportUi();
       this.showToast('ล้างบาดแผล คราบเลือด และรีเซ็ตทั้งหมดแล้ว');
-    });
+    }, { signal: this.domListeners.signal });
 
     // Menu Drawer toggle
     this.menuBtn.addEventListener('click', () => {
@@ -1164,11 +1170,11 @@ export class BallisticsHudController {
       this.closeAllPopups(willOpen ? this.menuDrawerEl : undefined);
       this.menuDrawerEl.classList.toggle('hidden', !willOpen);
       this.menuBtn.classList.toggle('active', willOpen);
-    });
+    }, { signal: this.domListeners.signal });
     this.root.querySelector('#btn-close-menu')?.addEventListener('click', () => {
       this.menuDrawerEl.classList.add('hidden');
       this.menuBtn.classList.remove('active');
-    });
+    }, { signal: this.domListeners.signal });
 
     // Weapon Pop-up Sheet toggle
     this.weaponPillBtn.addEventListener('click', () => {
@@ -1176,11 +1182,11 @@ export class BallisticsHudController {
       this.closeAllPopups(willOpen ? this.weaponSheetEl : undefined);
       this.weaponSheetEl.classList.toggle('hidden', !willOpen);
       this.weaponPillBtn.classList.toggle('active', willOpen);
-    });
+    }, { signal: this.domListeners.signal });
     this.root.querySelector('#btn-close-weapon-sheet')?.addEventListener('click', () => {
       this.weaponSheetEl.classList.add('hidden');
       this.weaponPillBtn.classList.remove('active');
-    });
+    }, { signal: this.domListeners.signal });
 
     // Report Bottom Sheet toggle
     this.reportTriggerBtn.addEventListener('click', () => {
@@ -1194,34 +1200,34 @@ export class BallisticsHudController {
       if (willOpen) {
         this.syncCumulativeTraumaUi(this.sceneManager.getCumulativeTraumaReport());
       }
-    });
+    }, { signal: this.domListeners.signal });
     this.root.querySelector('#btn-close-report')?.addEventListener('click', () => {
       this.reportSheetEl.classList.add('hidden');
-    });
+    }, { signal: this.domListeners.signal });
     this.reportTabLatestBtn.addEventListener('click', () => {
       this.setReportTab('latest');
-    });
+    }, { signal: this.domListeners.signal });
     this.reportTabCumulativeBtn.addEventListener('click', () => {
       this.setReportTab('cumulative');
       this.syncCumulativeTraumaUi(this.sceneManager.getCumulativeTraumaReport());
-    });
+    }, { signal: this.domListeners.signal });
 
     // X-Ray button & compact opacity slider
     this.xrayBtn.addEventListener('click', () => {
       const cur = this.sceneManager.getXRayState();
       this.sceneManager.setXRayMode(!cur.enabled);
-    });
+    }, { signal: this.domListeners.signal });
     this.xraySlider.addEventListener('input', () => {
       const pct = Number(this.xraySlider.value);
       this.sceneManager.setXRayMode(true, pct / 100);
-    });
+    }, { signal: this.domListeners.signal });
 
     // Weapon cards inside pop-up sheet
     this.root.querySelectorAll<HTMLButtonElement>('.weapon-card').forEach((btn) => {
       btn.addEventListener('click', () => {
         const wId = btn.dataset.weapon as WeaponId;
         this.selectWeapon(wId);
-      });
+      }, { signal: this.domListeners.signal });
     });
 
     // Firing distance slider (0.2m - 50m)
@@ -1229,7 +1235,7 @@ export class BallisticsHudController {
       const m = Number(this.distSlider.value);
       this.sceneManager.setFiringDistance(m);
       this.updateWeaponReadouts();
-    });
+    }, { signal: this.domListeners.signal });
 
     // Dual-Mode Replay Scrubber & Blood Time-Lapse Bar events
     this.scrubberModeBtn.addEventListener('click', () => {
@@ -1247,7 +1253,7 @@ export class BallisticsHudController {
           ? 'โหมดไทม์แลปส์เลือด (+0 ถึง +30 นาที) — กด ▶ หรือเลื่อนสไลเดอร์'
           : slowMoLabel
       );
-    });
+    }, { signal: this.domListeners.signal });
     this.scrubberPlayBtn.addEventListener('click', () => {
       if (this.scrubberMode === 'timelapse') {
         const tl = this.sceneManager.getTimeLapseState();
@@ -1261,7 +1267,7 @@ export class BallisticsHudController {
       } else {
         this.sceneManager.setPlaybackPlaying(!st.playing);
       }
-    });
+    }, { signal: this.domListeners.signal });
     this.scrubberReplayBtn.addEventListener('click', () => {
       if (this.scrubberMode === 'timelapse') {
         this.sceneManager.setTimeLapseMinutes(0);
@@ -1269,7 +1275,7 @@ export class BallisticsHudController {
         return;
       }
       this.sceneManager.replayLastShot();
-    });
+    }, { signal: this.domListeners.signal });
     this.scrubberSlider.addEventListener('input', () => {
       const u01 = Number(this.scrubberSlider.value) / 1000;
       if (this.scrubberMode === 'timelapse') {
@@ -1278,7 +1284,7 @@ export class BallisticsHudController {
       } else {
         this.sceneManager.setPlaybackProgress(u01);
       }
-    });
+    }, { signal: this.domListeners.signal });
     this.scrubberSpeedBtn.addEventListener('click', () => {
       if (this.scrubberMode === 'timelapse') {
         const curMin = this.sceneManager.getTimeLapseState().minutes;
@@ -1292,17 +1298,17 @@ export class BallisticsHudController {
       const next = SPEED_CYCLE[(SPEED_CYCLE.indexOf(cur) + 1) % SPEED_CYCLE.length];
       this.sceneManager.setSlowMoSpeed(next);
       this.showToast(`ความเร็วภาพช้า: ${SPEED_SHORT_LABEL[next]}`);
-    });
+    }, { signal: this.domListeners.signal });
     this.root.querySelector('#btn-scrubber-collapse')?.addEventListener('click', () => {
       this.scrubberCollapsed = true;
       this.scrubberExpandedEl.classList.add('hidden');
       this.scrubberCollapsedBtn.classList.remove('hidden');
-    });
+    }, { signal: this.domListeners.signal });
     this.scrubberCollapsedBtn.addEventListener('click', () => {
       this.scrubberCollapsed = false;
       this.scrubberExpandedEl.classList.remove('hidden');
       this.scrubberCollapsedBtn.classList.add('hidden');
-    });
+    }, { signal: this.domListeners.signal });
 
     // Camera presets inside Menu
     this.root.querySelectorAll<HTMLButtonElement>('.cam-btn').forEach((btn) => {
@@ -1311,7 +1317,7 @@ export class BallisticsHudController {
         this.sceneManager.setCameraPreset(preset, false);
         this.root.querySelectorAll('.cam-btn').forEach((b) => b.classList.remove('active'));
         btn.classList.add('active');
-      });
+      }, { signal: this.domListeners.signal });
     });
 
     // Slow-Mo 3-speed selector inside Menu
@@ -1320,7 +1326,7 @@ export class BallisticsHudController {
         const speed = btn.dataset.speed as SlowMoSpeed;
         this.sceneManager.setSlowMoSpeed(speed);
         this.showToast(`ความเร็วภาพช้า: ${SPEED_SHORT_LABEL[speed]}`);
-      });
+      }, { signal: this.domListeners.signal });
     });
 
     // Graphics Mode selector inside Menu (สมจริง / ลื่นไหล)
@@ -1333,7 +1339,7 @@ export class BallisticsHudController {
             ? 'โหมดกราฟิก: สมจริง (High — เอฟเฟกต์ครบ)'
             : 'โหมดกราฟิก: ลื่นไหล (Smooth — ประหยัด GPU มือถือ)'
         );
-      });
+      }, { signal: this.domListeners.signal });
     });
 
     // Menu checkboxes: Auto X-Ray on Shot, Pins, Skeleton, Landmarks, Sound
@@ -1345,23 +1351,23 @@ export class BallisticsHudController {
           ? 'เปิด: ยิงปุ๊บเปลี่ยนเป็นโหมด X-Ray ทันที'
           : 'ปิด: คงมุมมองปกติเมื่อยิง (ไม่สลับ X-Ray อัตโนมัติ)'
       );
-    });
+    }, { signal: this.domListeners.signal });
     this.pinsCheckbox.addEventListener('change', () => {
       this.sceneManager.setPinsVisible(this.pinsCheckbox.checked);
-    });
+    }, { signal: this.domListeners.signal });
     this.skeletonCheckbox.addEventListener('change', () => {
       const next = this.skeletonCheckbox.checked;
       this.sceneManager.setSkeletonVisible(next);
       this.showToast(next ? 'แสดงโครงกระดูก' : 'ซ่อนโครงกระดูก');
-    });
+    }, { signal: this.domListeners.signal });
     this.landmarksCheckbox.addEventListener('change', () => {
       this.sceneManager.setLandmarksVisible(this.landmarksCheckbox.checked);
-    });
+    }, { signal: this.domListeners.signal });
     this.soundCheckbox.addEventListener('change', () => {
       const muted = !this.soundCheckbox.checked;
       this.sceneManager.audio.setMuted(muted);
       this.sceneManager.meleeAudio.setMuted(muted);
-    });
+    }, { signal: this.domListeners.signal });
 
     // Replay last attack inside Menu (Firearm / Stab / Slash)
     this.root.querySelector('#btn-replay')?.addEventListener('click', () => {
@@ -1380,7 +1386,7 @@ export class BallisticsHudController {
               : 'ยังไม่มีนัดที่ยิงให้ดูซ้ำ'
         );
       }
-    });
+    }, { signal: this.domListeners.signal });
 
     // Background switcher (works identically in Firearm, Stab, and Slash modes)
     const bgCycle: BackgroundPreset[] = ['dark', 'neutral', 'light'];
@@ -1395,14 +1401,14 @@ export class BallisticsHudController {
       this.sceneManager.setBackgroundPreset(next);
       this.showToast(`พื้นหลังฉาก: ${bgLabelTh[next]}`);
     };
-    this.bgBtn.addEventListener('click', cycleBackground);
-    this.quickBgBtn.addEventListener('click', cycleBackground);
+    this.bgBtn.addEventListener('click', cycleBackground, { signal: this.domListeners.signal });
+    this.quickBgBtn.addEventListener('click', cycleBackground, { signal: this.domListeners.signal });
     this.root.querySelectorAll<HTMLButtonElement>('.bg-preset-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         const preset = btn.dataset.bg as BackgroundPreset;
         this.sceneManager.setBackgroundPreset(preset);
         this.showToast(`พื้นหลังฉาก: ${bgLabelTh[preset]}`);
-      });
+      }, { signal: this.domListeners.signal });
     });
 
     // Character Model Switcher (Menu buttons + Quick Top-Left selector)
@@ -1439,11 +1445,11 @@ export class BallisticsHudController {
     this.root.querySelectorAll<HTMLButtonElement>('.char-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         void switchCharacter(btn.dataset.char as CharacterId);
-      });
+      }, { signal: this.domListeners.signal });
     });
     this.quickCharSelect.addEventListener('change', () => {
       void switchCharacter(this.quickCharSelect.value as CharacterId);
-    });
+    }, { signal: this.domListeners.signal });
 
     // Dynamic Organ Visibility Panel (ชั้นอวัยวะ)
     this.organPanelBtn.addEventListener('click', () => {
@@ -1454,29 +1460,29 @@ export class BallisticsHudController {
       if (willOpen) {
         this.renderOrganPanel();
       }
-    });
+    }, { signal: this.domListeners.signal });
     this.root.querySelector('#btn-close-organ-panel')?.addEventListener('click', () => {
       this.organPanelDrawerEl.classList.add('hidden');
       this.organPanelBtn.classList.remove('active');
-    });
+    }, { signal: this.domListeners.signal });
     this.organToggleOccludingBtn.addEventListener('click', () => {
       const nowHidden = this.sceneManager.getOrganManager().toggleOccludingLayer();
       this.renderOrganPanel();
       this.showToast(nowHidden ? 'ซ่อนชั้นบังสายตาแล้ว' : 'แสดงชั้นบังสายตาแล้ว');
-    });
+    }, { signal: this.domListeners.signal });
     this.organShowAllBtn.addEventListener('click', () => {
       this.sceneManager.getOrganManager().showAll();
       this.renderOrganPanel();
       this.showToast('แสดงอวัยวะทั้งหมดแล้ว');
-    });
+    }, { signal: this.domListeners.signal });
     this.organSearchInput.addEventListener('input', () => {
       this.organSearchQuery = this.organSearchInput.value;
       this.renderOrganPanel();
-    });
+    }, { signal: this.domListeners.signal });
     this.organOpacityResetTargetBtn.addEventListener('click', () => {
       this.selectedOrganItemId = null;
       this.renderOrganPanel();
-    });
+    }, { signal: this.domListeners.signal });
     this.organOpacitySlider.addEventListener('input', () => {
       const pct = Number(this.organOpacitySlider.value);
       const opacity01 = Math.max(0, Math.min(1, pct / 100));
@@ -1487,10 +1493,10 @@ export class BallisticsHudController {
         om.setCategoryOpacity('occluding', opacity01);
       }
       this.organOpacityValEl.textContent = `${Math.round(pct)}%`;
-    });
+    }, { signal: this.domListeners.signal });
     this.organOpacitySlider.addEventListener('change', () => {
       this.renderOrganPanel();
-    });
+    }, { signal: this.domListeners.signal });
     this.organCategoryListEl.addEventListener('click', (ev) => {
       const target = ev.target as HTMLElement | null;
       if (!target) return;
@@ -1534,7 +1540,7 @@ export class BallisticsHudController {
         this.selectedOrganItemId = this.selectedOrganItemId === itemId ? null : itemId;
         this.renderOrganPanel();
       }
-    });
+    }, { signal: this.domListeners.signal });
     this.renderOrganPanel();
 
     // Dynamic character mesh layer list
@@ -1548,14 +1554,14 @@ export class BallisticsHudController {
           if (chk) chk.checked = false;
         }
       });
-    });
+    }, { signal: this.domListeners.signal });
     this.root.querySelector('#btn-show-all-layers')?.addEventListener('click', () => {
       this.sceneManager.getMeshLayers().forEach((l) => {
         this.sceneManager.setMeshLayerVisible(l.id, true);
         const chk = this.root.querySelector<HTMLInputElement>(`.layer-checkbox[data-layer-id="${l.id}"]`);
         if (chk) chk.checked = true;
       });
-    });
+    }, { signal: this.domListeners.signal });
 
     // Calibration Drawer opened from Menu or key 'C'
     const openCalib = () => {
@@ -1563,10 +1569,10 @@ export class BallisticsHudController {
       this.closeAllPopups(willOpen ? this.calibDrawerEl : undefined);
       this.calibDrawerEl.classList.toggle('hidden', !willOpen);
     };
-    this.root.querySelector('#btn-open-calib')?.addEventListener('click', openCalib);
+    this.root.querySelector('#btn-open-calib')?.addEventListener('click', openCalib, { signal: this.domListeners.signal });
     this.root.querySelector('#btn-close-calib')?.addEventListener('click', () => {
       this.calibDrawerEl.classList.add('hidden');
-    });
+    }, { signal: this.domListeners.signal });
 
     // Debug panel toggled from Menu only (no floating DBG button!)
     this.root.querySelector('#btn-toggle-debug')?.addEventListener('click', () => {
@@ -1576,10 +1582,10 @@ export class BallisticsHudController {
         this.menuBtn.classList.remove('active');
         this.updateDebugPanel(this.sceneManager.getDebugTelemetry());
       }
-    });
+    }, { signal: this.domListeners.signal });
     this.root.querySelector('#btn-close-debug')?.addEventListener('click', () => {
       this.debugPanelEl.classList.add('hidden');
-    });
+    }, { signal: this.domListeners.signal });
 
     // Keyboard shortcuts (desktop)
     window.addEventListener('keydown', (e) => {
@@ -1595,7 +1601,7 @@ export class BallisticsHudController {
         const nextMode = this.sceneManager.getInteractionMode() === 'aim' ? 'orbit' : 'aim';
         this.sceneManager.setInteractionMode(nextMode);
       }
-    });
+    }, { signal: this.domListeners.signal });
 
     this.bindCalibrationControls();
   }
@@ -1637,20 +1643,20 @@ export class BallisticsHudController {
       'calib-org-z',
     ];
     for (const id of sliderIds) {
-      this.root.querySelector<HTMLInputElement>(`#${id}`)?.addEventListener('input', updateFromSliders);
+      this.root.querySelector<HTMLInputElement>(`#${id}`)?.addEventListener('input', updateFromSliders, { signal: this.domListeners.signal });
     }
 
     const organSelect = this.root.querySelector<HTMLSelectElement>('#calib-organ-select');
     organSelect?.addEventListener('change', () => {
       this.selectedCalibOrgan = organSelect.value as OrganId;
       this.syncCalibrationInputs(this.sceneManager.getCalibration());
-    });
+    }, { signal: this.domListeners.signal });
 
     this.root.querySelector('#btn-calib-reset')?.addEventListener('click', () => {
       const defaults = this.sceneManager.resetCalibration();
       this.syncCalibrationInputs(defaults);
       this.showToast('รีเซ็ตค่า Calibration เรียบร้อย');
-    });
+    }, { signal: this.domListeners.signal });
 
     this.root.querySelector('#btn-calib-copy')?.addEventListener('click', async () => {
       const json = JSON.stringify(this.sceneManager.getCalibration(), null, 2);
@@ -1660,7 +1666,7 @@ export class BallisticsHudController {
       } catch {
         this.showToast('ไม่สามารถคัดลอกอัตโนมัติได้');
       }
-    });
+    }, { signal: this.domListeners.signal });
   }
 
   private syncCalibrationInputs(cfg: CalibrationConfig): void {
@@ -3083,6 +3089,17 @@ export class BallisticsHudController {
         );
       }
     }
+  }
+
+  /** Remove every listener the HUD registered (window + its own DOM), stop timers and clear its markup */
+  dispose(): void {
+    this.domListeners.abort();
+    if (this.toastTimer !== null) {
+      window.clearTimeout(this.toastTimer);
+      this.toastTimer = null;
+    }
+    document.body.classList.remove('mode-aim-cursor');
+    this.root.replaceChildren();
   }
 
   showToast(message: string): void {

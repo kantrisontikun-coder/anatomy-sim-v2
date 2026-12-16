@@ -176,6 +176,8 @@ export class BallisticsSceneManager {
   private organsRig: BuiltOrgansRig | null = null;
   private readonly organManager = new OrganManager();
   private characterSwitchInFlight = false;
+  /** Window/canvas DOM listeners owned by the scene manager; aborted in dispose() */
+  private readonly domListeners = new AbortController();
   private ballistics: BallisticsEngine | null = null;
   private bloodSystem: BloodSimulationSystem | null = null;
   private livingAnatomy: LivingAnatomyController | null = null;
@@ -359,9 +361,13 @@ export class BallisticsSceneManager {
 
     this.killCam.onStateChanged(() => this.syncGunVisibility());
 
-    window.addEventListener('resize', () => {
-      this.engine.resize();
-    });
+    window.addEventListener(
+      'resize',
+      () => {
+        this.engine.resize();
+      },
+      { signal: this.domListeners.signal }
+    );
   }
 
   private bindCanvasPointerHandlers(): void {
@@ -391,6 +397,7 @@ export class BallisticsSceneManager {
       prevPinchDist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
     };
 
+    const listenerOpts = { signal: this.domListeners.signal };
     this.canvas.addEventListener('pointerdown', (ev) => {
       if (this.simulatorMode !== 'firearm') return;
       this.camLerpTarget = null;
@@ -406,7 +413,7 @@ export class BallisticsSceneManager {
         hadMultiTouch = true;
         syncTwoFingerAnchor();
       }
-    });
+    }, listenerOpts);
 
     this.canvas.addEventListener('pointermove', (ev) => {
       if (this.simulatorMode !== 'firearm') return;
@@ -455,7 +462,7 @@ export class BallisticsSceneManager {
         prevMidY = midY;
         prevPinchDist = dist;
       }
-    });
+    }, listenerOpts);
 
     const handlePointerEnd = (ev: PointerEvent, isCancel: boolean) => {
       // Always release the pointer, even if the mode changed mid-gesture: a stale entry
@@ -493,8 +500,8 @@ export class BallisticsSceneManager {
       }
     };
 
-    this.canvas.addEventListener('pointerup', (ev) => handlePointerEnd(ev, false));
-    this.canvas.addEventListener('pointercancel', (ev) => handlePointerEnd(ev, true));
+    this.canvas.addEventListener('pointerup', (ev) => handlePointerEnd(ev, false), listenerOpts);
+    this.canvas.addEventListener('pointercancel', (ev) => handlePointerEnd(ev, true), listenerOpts);
   }
 
   private inspectPoint(clientX: number, clientY: number): void {
@@ -2338,6 +2345,7 @@ export class BallisticsSceneManager {
 
   /** Clean teardown of organ physics, weapon controllers, character, scene, and engine */
   dispose(): void {
+    this.domListeners.abort();
     this.engine.stopRenderLoop();
     this.killCam.dispose();
     this.traumaRegistry.resetAll();
