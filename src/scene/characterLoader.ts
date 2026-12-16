@@ -29,6 +29,7 @@ import {
   prefixLayerClass,
   prepareClothingAlphaTexels,
   prepareMixedMeshTexels,
+  rememberAuthoredMaterialAlpha,
   usesStandardPrefixScheme,
 } from './meshClassifier';
 import { buildEmbeddedOrgansRig } from './embeddedOrganMapper';
@@ -668,6 +669,7 @@ export async function loadCharacterModel(
       if (meshClass === 'clothing' && surfaceType === 'skin') surfaceType = 'cloth';
     }
     meshClassCounts[meshClass] += 1;
+    rememberAuthoredMaterialAlpha(mesh);
     if (meshClass === 'mixed') {
       void prepareMixedMeshTexels(mesh);
     } else if (meshClass === 'clothing') {
