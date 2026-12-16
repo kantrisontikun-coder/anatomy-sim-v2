@@ -24,6 +24,8 @@ const STICK_RADIUS_PX = 56;
 const DRAG_TAP_SLOP_PX = 6;
 const LOOK_HISTORY_MS = 180;
 const MOVEMENT_SPIKE_PX = 280;
+/** Chrome refuses a re-lock requested within ~1 s of the user leaving pointer lock with Esc */
+const LOCK_RETRY_COOLDOWN_MS = 1200;
 const MOVE_KEYS = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ShiftLeft', 'ShiftRight'];
 const TOGGLE_KEYS: Readonly<Record<string, FpsToggleAction>> = { KeyC: 'crouch', KeyL: 'laser', KeyT: 'slowmo', KeyX: 'xray' };
 
@@ -51,7 +53,12 @@ export class FpsInputManager {
   private mouseDrag: { id: number; startX: number; startY: number; lastX: number; lastY: number; moved: boolean } | null = null;
   private mouseRight: number | null = null;
   private lockedButtons = new Set<number>();
+  /** Pointer lock is unavailable here (never engaged / API missing): use the drag-look fallback for good */
   private pointerLockFailed = false;
+  /** Lock has engaged at least once, so later errors are transient (e.g. Chrome's re-lock cooldown after Esc) */
+  private lockEverSucceeded = false;
+  /** While a transient lock error cools down, clicks use drag-look instead of re-requesting the lock */
+  private lockRetryAtMs = 0;
   private lastWheelMs = 0;
 
   private lookDx = 0;
@@ -291,7 +298,7 @@ export class FpsInputManager {
       const res = this.el.lookLayer.requestPointerLock() as unknown;
       if (res && typeof (res as Promise<void>).catch === 'function') {
         (res as Promise<void>).catch(() => {
-          this.pointerLockFailed = true;
+          this.markLockFailed();
         });
       }
     } catch {
@@ -393,7 +400,10 @@ export class FpsInputManager {
 
   private readonly onPointerLockChange = (): void => {
     const locked = this.isPointerLocked();
-    if (!locked) {
+    if (locked) {
+      this.lockEverSucceeded = true;
+      this.lockRetryAtMs = 0;
+    } else {
       this.keys.clear();
       if (this.lockedButtons.has(0)) this.cb.onPrimary(false);
       if (this.lockedButtons.has(2)) this.cb.onSecondary(false, 'mouse');
@@ -403,8 +413,16 @@ export class FpsInputManager {
   };
 
   private readonly onPointerLockError = (): void => {
-    this.pointerLockFailed = true;
+    this.markLockFailed();
   };
+
+  private markLockFailed(): void {
+    if (this.lockEverSucceeded) {
+      this.lockRetryAtMs = performance.now() + LOCK_RETRY_COOLDOWN_MS;
+    } else {
+      this.pointerLockFailed = true;
+    }
+  }
 
   private readonly onLockedMouseMove = (ev: MouseEvent): void => {
     if (!this.isPointerLocked()) return;
@@ -443,7 +461,7 @@ export class FpsInputManager {
         return;
       }
       if (ev.button !== 0) return;
-      if (!this.pointerLockFailed) {
+      if (!this.pointerLockFailed && performance.now() >= this.lockRetryAtMs) {
         this.requestLock();
         if (!this.pointerLockFailed) return; // first click only engages the lock
       }
