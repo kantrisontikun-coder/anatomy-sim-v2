@@ -1,6 +1,6 @@
 import {
   AbstractMesh, ArcRotateCamera, Color3, Curve3, DynamicTexture, Matrix, Mesh, MeshBuilder,
-  Observer, ParticleSystem, Quaternion, Ray, Scene, StandardMaterial, TransformNode, Vector3,
+  Observer, ParticleSystem, type PickingInfo, Quaternion, Ray, Scene, StandardMaterial, TransformNode, Vector3,
 } from '@babylonjs/core';
 import {
   type DismembermentController,
@@ -48,7 +48,7 @@ import {
   getCachedSlashWoundMaterial,
 } from './woundMaterials';
 import type { SlashKatanaPose } from './weaponModelController';
-import { multiPickFlesh, pickFirstFlesh } from './meshClassifier';
+import { isOpaqueGarmentHit, multiPickFlesh, pickFirstFlesh } from './meshClassifier';
 export type { SlashKatanaPose, SliceFrameState, SlicePlan };
 
 export type QuickArcOrientation = 'horizontal' | 'diag_down' | 'diag_up';
@@ -240,6 +240,48 @@ function isOuterBodyMesh(mesh: AbstractMesh): boolean {
   return Boolean(
     meta && meta.isCharacterBody && !meta.isSlashVisual && !meta.isStabVisual && !meta.isBloodVisual
   );
+}
+
+/**
+ * Body-layer garment shell for slash arc sampling: garment texels of the character's own body meshes
+ * (`mixed` skin + garment atlases such as Zhezhi's dress / stockings) and clothing meshes the loader filed under the
+ * BODY layer (Qingxiao `Up` / `Down Sock` / `Down Pants` / `Down Shoe`, Chisa `Down_Nail`) - garments that ARE the
+ * body surface where the GLB models no skin underneath. Loose layers (dresses, sheer sleeves, ribbons: category
+ * `clothing`), accessories, hair and cosmetic hulls are never slash surfaces.
+ */
+function isSlashBodyLayerShell(mesh: AbstractMesh): boolean {
+  if (!mesh.isEnabled() || !mesh.isVisible || mesh.getTotalVertices() <= 0) return false;
+  const meta = mesh.metadata as {
+    isCharacterMesh?: boolean;
+    isCharacterBody?: boolean;
+    meshClass?: string;
+    category?: string;
+    surfaceType?: string;
+    userHidden?: boolean;
+    isSlashVisual?: boolean;
+    isStabVisual?: boolean;
+    isBloodVisual?: boolean;
+    isWoundDecal?: boolean;
+  } | null;
+  if (!meta || !meta.isCharacterMesh || meta.userHidden) return false;
+  if (meta.isSlashVisual || meta.isStabVisual || meta.isBloodVisual || meta.isWoundDecal) return false;
+  if (meta.category === 'hair' || meta.surfaceType === 'hair' || /hair|eye/i.test(mesh.name)) return false;
+  if (meta.isCharacterBody) return mesh.isPickable;
+  return meta.meshClass === 'clothing' && meta.category === 'body' && meta.surfaceType !== 'accessory';
+}
+
+/** Internal anatomy (embedded organs / bones) used to tell a front surface from a far (back) wall */
+function isSlashAnatomyMesh(mesh: AbstractMesh, organSet: ReadonlySet<AbstractMesh>): boolean {
+  if (!mesh.isEnabled() || mesh.getTotalVertices() <= 0) return false;
+  if (organSet.has(mesh)) return true;
+  const meta = (mesh.metadata ?? {}) as { isOrgan?: boolean; isSkeleton?: boolean; organId?: string };
+  return Boolean(meta.isOrgan || meta.isSkeleton || meta.organId);
+}
+
+/** True when a pick hit a surface whose outward normal points along the ray (the inside of a far wall). */
+function isExitFacingHit(hit: PickingInfo, rayDir: Vector3): boolean {
+  const n = hit.getNormal(true);
+  return Boolean(n && isFiniteVec3(n) && n.lengthSquared() > 1e-8 && Vector3.Dot(n, rayDir) > 0.05);
 }
 
 const ACCESSORY_EXCLUDE_RE = /ribbon|belt|flower|hair|sleeve|legring|star|glass|pin|buckle|accessory/i;
@@ -825,7 +867,7 @@ export class SlashController {
     this.pauseAndHideReplayWeapon();
     this.activeQuickArc = orientation;
     const viewDir = ray.direction.clone().normalize();
-    const pick = this.runAtRestPose(() => pickFirstFlesh(this.scene, ray, isOuterBodyMesh));
+    const pick = this.runAtRestPose(() => this.pickSlashSurface(ray));
     if (!pick || !pick.hit || !isFiniteVec3(pick.pickedPoint)) return false;
     const rawN = pick.getNormal(true);
     const norm = isFiniteVec3(rawN) && rawN.lengthSquared() > 1e-6 ? rawN.normalize() : viewDir.scale(-1);
@@ -850,7 +892,7 @@ export class SlashController {
         if (dir.lengthSquared() < 1e-6) continue;
         const rayLen = dir.length() + 1.2;
         dir.normalize();
-        const pick = pickFirstFlesh(this.scene, new Ray(camPos, dir, rayLen), isOuterBodyMesh);
+        const pick = this.pickSlashSurface(new Ray(camPos, dir, rayLen));
         if (pick && pick.hit && isFiniteVec3(pick.pickedPoint)) {
           const rawN = pick.getNormal(true);
           const norm = isFiniteVec3(rawN) && rawN.lengthSquared() > 1e-6 ? rawN.normalize() : dir.scale(-1);
@@ -866,7 +908,7 @@ export class SlashController {
     if (rect.width > 0 && rect.height > 0) {
       const ray = this.scene.createPickingRay(rect.width * 0.5, rect.height * 0.48, null, this.camera, false);
       if (isFiniteVec3(ray.direction) && ray.direction.lengthSquared() > 1e-8) {
-        const pick = pickFirstFlesh(this.scene, ray, isOuterBodyMesh);
+        const pick = this.pickSlashSurface(ray);
         if (pick && pick.hit && isFiniteVec3(pick.pickedPoint)) {
           const rawN = pick.getNormal(true);
           const norm = isFiniteVec3(rawN) && rawN.lengthSquared() > 1e-6 ? rawN.normalize() : ray.direction.scale(-1).normalize();
@@ -1605,11 +1647,56 @@ export class SlashController {
     return this.callbacks.withRestPose ? this.callbacks.withRestPose(fn) : fn();
   }
 
+  /**
+   * Outer body surface along `ray` for arc sampling (quick arcs, drawn strokes, FPS anchor).
+   * 1. The first FLESH hit when it is the front surface (nothing anatomical in front of it) - unchanged for fully
+   *    skinned characters (Chisa, Cantarella).
+   * 2. Otherwise the nearest body-layer garment shell in front of the first flesh / anatomy hit: regions modelled
+   *    only as a garment (Qingxiao collar / torso `Up`, `Down Sock` legs) or as garment texels of a mixed body mesh
+   *    (Zhezhi dress / stockings / collar). Before this, `pickFirstFlesh` found nothing there (no arc, no sever) or
+   *    landed on the far wall's inner face behind the anatomy (~0 cm cuts).
+   * 3. A flesh hit seen from inside (exit-facing) behind such a shell is a far wall: the shell wins.
+   */
+  private pickSlashSurface(ray: Ray): PickingInfo | null {
+    const dir = ray.direction.clone().normalize();
+    const flesh = pickFirstFlesh(this.scene, ray, isOuterBodyMesh);
+    const organSet = new Set<AbstractMesh>();
+    if (this.organsRig) {
+      for (const list of Object.values(this.organsRig.organMeshes)) {
+        for (const m of list) if (m && !m.isDisposed()) organSet.add(m);
+      }
+    }
+    let anatomyDist = Infinity;
+    for (const h of this.scene.multiPickWithRay(ray, (m) => isSlashAnatomyMesh(m, organSet)) ?? []) {
+      if (h.hit && Number.isFinite(h.distance) && h.distance > 0) anatomyDist = Math.min(anatomyDist, h.distance);
+    }
+    const fleshDist = flesh && flesh.hit && isFiniteVec3(flesh.pickedPoint) ? flesh.distance : Infinity;
+    const limit = Math.min(fleshDist, anatomyDist);
+    let shell: PickingInfo | null = null;
+    for (const h of this.scene.multiPickWithRay(ray, isSlashBodyLayerShell) ?? []) {
+      if (!h.hit || !h.pickedMesh || !isFiniteVec3(h.pickedPoint) || !(h.distance > 0)) continue;
+      if (h.distance >= limit - 0.002) continue;
+      // Sheer / cut-out texels of a body atlas are see-through, not a surface
+      if ((h.pickedMesh.metadata as { isCharacterBody?: boolean } | null)?.isCharacterBody && !isOpaqueGarmentHit(h)) continue;
+      if (!shell || h.distance < shell.distance) shell = h;
+    }
+    if (flesh && fleshDist <= anatomyDist) {
+      if (!shell || fleshDist - shell.distance < 0.005) return flesh;
+      // A garment texel of the body mesh itself in front of the flesh texel IS the outer body surface (mixed atlas:
+      // the dress / stockings are painted on the body surface; the flesh texel behind is a far wall or a lining).
+      const shellIsBodyAtlas = Boolean((shell.pickedMesh?.metadata as { isCharacterBody?: boolean } | null)?.isCharacterBody);
+      // Separate garment meshes: flesh stays the front surface unless it is a far wall seen from inside
+      if (!shellIsBodyAtlas && !isExitFacingHit(flesh, dir)) return flesh;
+      return shell;
+    }
+    return shell ?? flesh;
+  }
+
   private sampleDrawHitAt(clientX: number, clientY: number): void {
     const rect = this.canvas.getBoundingClientRect();
     const ray = this.scene.createPickingRay(clientX - rect.left, clientY - rect.top, null, this.camera, false);
     if (!isFiniteVec3(ray.direction) || ray.direction.lengthSquared() < 1e-8) return;
-    const pick = this.runAtRestPose(() => pickFirstFlesh(this.scene, ray, isOuterBodyMesh));
+    const pick = this.runAtRestPose(() => this.pickSlashSurface(ray));
     if (!pick || !pick.hit || !isFiniteVec3(pick.pickedPoint)) {
       if (this.activeRun.length > 0) { this.strokeRuns.push(this.activeRun); this.activeRun = []; }
       return;
@@ -1650,7 +1737,7 @@ export class SlashController {
     const rect = this.canvas.getBoundingClientRect();
     const ray = this.scene.createPickingRay(clientX - rect.left, clientY - rect.top, null, this.camera, false);
     if (!isFiniteVec3(ray.direction) || ray.direction.lengthSquared() < 1e-8) return;
-    const pick = this.runAtRestPose(() => pickFirstFlesh(this.scene, ray, isOuterBodyMesh));
+    const pick = this.runAtRestPose(() => this.pickSlashSurface(ray));
     if (!pick || !pick.hit || !isFiniteVec3(pick.pickedPoint)) return;
     const rawN = pick.getNormal(true);
     const norm = isFiniteVec3(rawN) && rawN.lengthSquared() > 1e-6 ? rawN.normalize() : ray.direction.scale(-1).normalize();
@@ -1669,44 +1756,94 @@ export class SlashController {
         : orientation === 'diag_up' ? camRight.scale(0.76).add(camUp.scale(0.65)).normalize()
           : camRight.clone();
 
-    const runs: RawArcSample[][] = [];
-    let currentRun: RawArcSample[] = [];
+    // Each run remembers the sweep parameter of its first/last sample and whether the sample just outside it
+    // missed the body (a silhouette edge, refined below) or was split off by an air-gap jump (left as is).
+    interface QuickArcRun { samples: RawArcSample[]; u0: number; u1: number; missBefore: boolean; missAfter: boolean }
+    const SAMPLE_COUNT = 25;
+    const originAt = (u: number): Vector3 => anchorPoint.add(sweepAxis.scale((u - 0.5) * spanWorld)).subtract(v.scale(0.24));
+    const sampleAt = (u: number): RawArcSample | null => {
+      const pick = this.pickSlashSurface(new Ray(originAt(u), v, 0.59));
+      if (!pick || !pick.hit || !isFiniteVec3(pick.pickedPoint)) return null;
+      const rawN = pick.getNormal(true);
+      const norm = isFiniteVec3(rawN) && rawN.lengthSquared() > 1e-6 ? rawN.normalize() : v.scale(-1);
+      return { point: pick.pickedPoint.clone(), normal: norm };
+    };
+
+    const runs: QuickArcRun[] = [];
+    let currentRun: QuickArcRun | null = null;
+    let prevMissed = true;
+    let bestRun: QuickArcRun | null = null;
     this.runAtRestPose(() => {
-      for (let i = 0; i < 25; i++) {
-        const origin = anchorPoint.add(sweepAxis.scale((i / 24 - 0.5) * spanWorld)).subtract(v.scale(0.24));
-        const pick = pickFirstFlesh(this.scene, new Ray(origin, v, 0.59), isOuterBodyMesh);
-        if (!pick || !pick.hit || !isFiniteVec3(pick.pickedPoint)) {
-          if (currentRun.length > 0) { runs.push(currentRun); currentRun = []; }
+      for (let i = 0; i < SAMPLE_COUNT; i++) {
+        const u = i / (SAMPLE_COUNT - 1);
+        const sample = sampleAt(u);
+        if (!sample) {
+          if (currentRun) { currentRun.missAfter = true; runs.push(currentRun); currentRun = null; }
+          prevMissed = true;
           continue;
         }
-        const pt = pick.pickedPoint.clone();
-        const rawN = pick.getNormal(true);
-        const norm = isFiniteVec3(rawN) && rawN.lengthSquared() > 1e-6 ? rawN.normalize() : v.scale(-1);
-        if (currentRun.length > 0) {
-          const d = Vector3.Distance(currentRun[currentRun.length - 1].point, pt);
-          if (d < MIN_HIT_SPACING_WORLD) continue;
-          if (d > MAX_CONTIGUOUS_GAP_WORLD) { runs.push(currentRun); currentRun = [{ point: pt, normal: norm }]; continue; }
+        if (currentRun) {
+          const d = Vector3.Distance(currentRun.samples[currentRun.samples.length - 1].point, sample.point);
+          if (d < MIN_HIT_SPACING_WORLD) { prevMissed = false; continue; }
+          if (d > MAX_CONTIGUOUS_GAP_WORLD) {
+            runs.push(currentRun);
+            currentRun = { samples: [sample], u0: u, u1: u, missBefore: false, missAfter: false };
+            prevMissed = false;
+            continue;
+          }
+          currentRun.samples.push(sample);
+          currentRun.u1 = u;
+        } else {
+          currentRun = { samples: [sample], u0: u, u1: u, missBefore: prevMissed && i > 0, missAfter: false };
         }
-        currentRun.push({ point: pt, normal: norm });
+        prevMissed = false;
+      }
+      if (currentRun) runs.push(currentRun);
+
+      let bestScore = -Infinity;
+      for (const r of runs) {
+        if (r.samples.length < 2) continue;
+        let minD = Infinity, len = 0;
+        for (let i = 0; i < r.samples.length; i++) {
+          minD = Math.min(minD, Vector3.Distance(r.samples[i].point, anchorPoint));
+          if (i > 0) len += Vector3.Distance(r.samples[i - 1].point, r.samples[i].point);
+        }
+        if (len - minD * 2.5 > bestScore) { bestScore = len - minD * 2.5; bestRun = r; }
+      }
+
+      // Silhouette-edge refinement: the 1 cm sweep step drops up to ~1 cm at each side of a limb, which is a large
+      // share of a 7-10 cm shin / forearm (coverage for dismemberment). Bisect toward the miss to find the real edge.
+      const step = 1 / (SAMPLE_COUNT - 1);
+      const refineEdge = (inU: number, outU: number, edge: RawArcSample): RawArcSample | null => {
+        let lo = inU, hi = outU;
+        let best: RawArcSample | null = null;
+        for (let k = 0; k < 4; k++) {
+          const mid = (lo + hi) * 0.5;
+          const s = sampleAt(mid);
+          if (s && Vector3.Distance(s.point, edge.point) <= MAX_CONTIGUOUS_GAP_WORLD) { best = s; lo = mid; } else { hi = mid; }
+        }
+        return best && Vector3.Distance(best.point, edge.point) >= 0.002 ? best : null;
+      };
+      const chosen = bestRun as QuickArcRun | null;
+      if (chosen && chosen.samples.length >= 2) {
+        if (chosen.missBefore) {
+          const e = refineEdge(chosen.u0, chosen.u0 - step, chosen.samples[0]);
+          if (e) chosen.samples.unshift(e);
+        }
+        if (chosen.missAfter) {
+          const e = refineEdge(chosen.u1, chosen.u1 + step, chosen.samples[chosen.samples.length - 1]);
+          if (e) chosen.samples.push(e);
+        }
       }
     });
-    if (currentRun.length > 0) runs.push(currentRun);
 
-    let bestRun: RawArcSample[] = [], bestScore = -Infinity;
-    for (const r of runs) {
-      if (r.length < 2) continue;
-      let minD = Infinity, len = 0;
-      for (let i = 0; i < r.length; i++) {
-        minD = Math.min(minD, Vector3.Distance(r[i].point, anchorPoint));
-        if (i > 0) len += Vector3.Distance(r[i - 1].point, r[i].point);
-      }
-      if (len - minD * 2.5 > bestScore) { bestScore = len - minD * 2.5; bestRun = r; }
-    }
-    if (bestRun.length < 2) {
+    const finalRun = bestRun as QuickArcRun | null;
+    if (!finalRun || finalRun.samples.length < 2) {
       this.callbacks.onMessage?.('พื้นที่แคบเกินไปสำหรับแนวฟันด่วน — ลองแตะลำตัวหรือกดวาดเส้นฟัน');
       return;
     }
-    this.rawArc = bestRun;
+    const bestSamples = finalRun.samples;
+    this.rawArc = bestSamples;
     this.rawCameraViewDir = v;
     this.rebuildClampedPreviewFromRawArc();
   }
