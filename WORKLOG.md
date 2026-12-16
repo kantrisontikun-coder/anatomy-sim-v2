@@ -1,6 +1,21 @@
 # Agent Worklog
 > Newest entries at the top. Each entry mirrors its corresponding Pull Request.
 
+## 2026-12-16 | fix: slash cut depth stops at the far skin of the segment actually cut (surface-crossing solve)
+- New `src/scene/surfaceCrossings.ts` (shared by ballistics + slash): `collectSurfaceCrossings` harvests EVERY
+  triangle crossing of a line via Babylon's `mesh.intersects` triangle predicate (`multiPickWithRay` keeps one hit per
+  mesh); `walkContiguousExit` / `dedupeExitCrossings` = the ballistics inside-out exit walk, factored out;
+  `isExitShellMesh` / `isOuterShellMesh` moved here unchanged.
+- `ballisticsEngine.ts`: `solveBodyExit` calls the shared walk (seeded before/after sweep: 705 shots identical).
+- `slashEngine.ts`: the far-wall clamp (farthest body surface within 55 cm) is replaced by `solveSlashBodySpanCm`:
+  all shell crossings on the cut line, body meshes first (garment texels of mixed meshes = body), clothing shells only
+  when the body does not close; outer-layer inner faces / garment faces at the entry and stray second leaves ignored;
+  overlay layer stacks (≤ 3 cm, re-entry ≤ 0.7 cm) and far-wall double skins bridged; real air gaps never bridged.
+  Lines with no closing shell keep the legacy clamp.
+- Verified `tsc` + `vite build`; headless Chromium katana grid (4 characters × front/left/right, 900 N + 1500 N)
+  vs an independent parity ground truth: over-cuts 145 → 15 (134 → 4 outside open-mesh heads); garment-texel arcs
+  442 → 29; Chisa side legs 22.7 → 6.6 cm; Zhezhi garment-covered hips keep full depth (14.7–20 cm).
+
 ## 2026-12-16 | fix: follow-up to #34 — melee load gating, switch race, teardown, floor labels, FPS lock/sway
 - Melee input + HUD buttons blocked while a character loads (`stabController.ts`, `slashController.ts`, `hud.ts`,
   `BallisticsSceneManager.ts`, `main.ts`); `setCharacter()` returns `boolean` → no false success toast in the HUD.

@@ -6,6 +6,12 @@ import { resolveOrganIdAtWorldPoint } from './embeddedOrganMapper';
 import type { BuiltOrgansRig } from './organBuilder';
 import type { SlashWeaponId, SlashWeaponPreset, SlashWoundClass } from './slashWeapons';
 import { multiPickFlesh } from './meshClassifier';
+import {
+  collectSurfaceCrossings,
+  isExitShellMesh,
+  walkContiguousExit,
+  type ExitCrossing,
+} from './surfaceCrossings';
 
 /** Scene unit scale from characterLoader.ts (1 scene unit = 1 m = 100 cm) */
 export const SLASH_CM_TO_WORLD = 0.01;
@@ -16,6 +22,23 @@ const SURFACE_EPSILON_WORLD = SURFACE_EPSILON_CM * SLASH_CM_TO_WORLD;
 const REVERSE_RAY_DIST_CM = 100;
 const REVERSE_RAY_DIST_WORLD = REVERSE_RAY_DIST_CM * SLASH_CM_TO_WORLD;
 const SOFT_TISSUE_RESISTANCE = 1.2;
+/** Body-span solve (cm): faces this close behind the arc point are the entry surface and the layers lying on it */
+const SPAN_ENTRY_WINDOW_CM = 0.4;
+const SPAN_GARMENT_HUG_CM = 1.0;
+const SPAN_PROBE_BACK_CM = 2;
+const SPAN_BRIDGE_GAP_CM = 0.7;
+/**
+ * Entry overlay: the layer stack the arc was drawn on (garment panels over the hip, strap, double skin) closes within
+ * this of the arc point and the body re-enters within SPAN_BRIDGE_GAP_CM of its last face. Hands / limbs in front of
+ * the body are thicker or stand further off, so they still end the cut.
+ */
+const SPAN_OVERLAY_MAX_CM = 3.0;
+/** Far-wall double skin: re-entered shell closing again within this is part of the same wall */
+const SPAN_SLIVER_MAX_CM = 1.0;
+/** Arc points lie on their surface: crossings within this of the point are the entry surface */
+const SPAN_ENTRY_TOL_CM = 0.05;
+/** A single contiguous body segment is never thicker than this (same bound as the ballistics exit solver) */
+const SPAN_MAX_CM = 42;
 
 export type SlashTissueClass = 'skin' | 'muscle' | 'viscera' | 'vessel' | 'lung' | 'cartilage' | 'bone';
 export type BoneDamageTier = 'none' | 'score' | 'kerf' | 'fracture';
@@ -593,6 +616,123 @@ function evaluateSlashClinicalReport(
   };
 }
 
+interface SpanCrossing extends ExitCrossing {
+  readonly mesh: AbstractMesh;
+}
+
+/**
+ * Walks one crossing list (cm, every face counted once: the all-triangle collector has no forward/reverse duplicates,
+ * so no merging) from just outside the entry face; exit depth in cm or null when the shells do not close.
+ */
+function walkSpanCrossings(xs: readonly SpanCrossing[], allFaceD: readonly number[]): number | null {
+  /** Last face of the walked set (stray faces dropped from `xs` included) in front of `d`: overlay gaps start there */
+  const lastFaceBefore = (d: number): number => {
+    let best = 0;
+    for (const f of allFaceD) if (f < d - 1e-6 && f > best) best = f;
+    return best;
+  };
+  const canBridge = (i: number): boolean => {
+    const leave = xs[i];
+    if (leave.d <= SPAN_OVERLAY_MAX_CM) {
+      // Outer layer the arc was drawn on (dress panels over the hip, strap, double skin): next body re-entry past
+      // only the layer's own remaining faces, hugging it (gap from the layer's last face)
+      for (let k = i + 1; k < xs.length; k++) {
+        const c = xs[k];
+        if (c.sense <= 0) return !c.isGarment && c.d - Math.max(xs[k - 1].d, lastFaceBefore(c.d)) <= SPAN_BRIDGE_GAP_CM;
+        if (c.d > SPAN_OVERLAY_MAX_CM) return false;
+      }
+      return false;
+    }
+    // Far-wall double skin: a re-entered shell that closes again within SPAN_SLIVER_MAX_CM
+    const next = xs[i + 1];
+    if (next.sense > 0 || next.isGarment || next.d - leave.d > SPAN_BRIDGE_GAP_CM) return false;
+    const after = xs[i + 2];
+    return Boolean(after && after.sense >= 0 && after.d - next.d <= SPAN_SLIVER_MAX_CM);
+  };
+  const exitIdx = walkContiguousExit(xs, SPAN_MAX_CM, SPAN_GARMENT_HUG_CM, canBridge, 0);
+  return exitIdx >= 0 ? xs[exitIdx].d : null;
+}
+
+/**
+ * Thickness (cm) of the contiguous body segment the blade enters at `stepPoint`, measured along `cutDir`, or null when
+ * the shells along the line are not closed (open / non-watertight geometry: caller keeps the legacy far-wall clamp).
+ *
+ * Every shell crossing on the cut line is collected (all triangles, not one hit per mesh) and walked inside-out by
+ * normal sense with the shared ballistics exit walk (`walkContiguousExit`), so a cut through an arm / leg stops at
+ * that limb's far skin instead of running on through the air gap into the torso or the other leg behind it.
+ * - Body meshes are walked first (garment texels of mixed meshes count as body: painted stockings / suits cover
+ *   real flesh geometry), so a loose garment interpenetrating the far skin does not extend the cut.
+ * - Only when the body shells do not close (garment-only shell regions: Qingxiao / Zhezhi / Cantarella) the
+ *   clothing shells are walked with them.
+ * - The walk starts just outside the arc point, so the entry face (and coincident layers) are counted as entries;
+ *   the inner face of an outer layer the arc was drawn through, and garment faces lying on the skin, are not
+ *   walls. A thin double-sided sheet keeps both faces (enter + leave), so a closed cloth shell is walked through,
+ *   not taken as the far wall.
+ * - Slivers between overlapping body shells (an overlay at the entry, a double skin at the far wall) do not end the
+ *   segment; a real air gap between two body parts does, however narrow.
+ */
+function solveSlashBodySpanCm(
+  scene: Scene,
+  stepPoint: Vector3,
+  cutDir: Vector3,
+  shellPredicate: (m: AbstractMesh) => boolean
+): number | null {
+  const raw = collectSurfaceCrossings(
+    scene,
+    stepPoint.subtract(cutDir.scale(SPAN_PROBE_BACK_CM * SLASH_CM_TO_WORLD)),
+    cutDir,
+    (SPAN_MAX_CM + 2 + SPAN_PROBE_BACK_CM) * SLASH_CM_TO_WORLD,
+    shellPredicate
+  );
+  // Outer layers whose volume already contains the arc point (entered before it): their inner face is not a wall
+  const insideBeforeEntry = new Set<AbstractMesh>();
+  const xs: SpanCrossing[] = [];
+  for (const c of raw) {
+    const dCm = c.d * SLASH_WORLD_TO_CM - SPAN_PROBE_BACK_CM;
+    if (dCm < -SPAN_ENTRY_TOL_CM) {
+      if (c.sense < 0) insideBeforeEntry.add(c.mesh);
+      else if (c.sense > 0) insideBeforeEntry.delete(c.mesh);
+      continue;
+    }
+    const isGarment = (c.mesh.metadata as { meshClass?: string } | null)?.meshClass === 'clothing';
+    if (dCm <= SPAN_ENTRY_WINDOW_CM && (isGarment || (c.sense > 0 && insideBeforeEntry.has(c.mesh)))) continue;
+    xs.push({
+      d: Math.max(0, dCm),
+      point: c.point,
+      normal: c.normal,
+      sense: c.sense,
+      isGarment,
+      mesh: c.mesh,
+    });
+  }
+  // Touching shells (leave one / enter the next at the same point): entering first keeps the segment contiguous
+  for (let i = 0; i + 1 < xs.length; i++) {
+    if (xs[i].sense > 0 && xs[i + 1].sense < 0 && xs[i + 1].d - xs[i].d < SPAN_ENTRY_TOL_CM) {
+      const t = xs[i];
+      xs[i] = xs[i + 1];
+      xs[i + 1] = t;
+      i++;
+    }
+  }
+  // Inconsistent extra face: a second LEAVE of a mesh the line already left (no re-entry in between) is a stray
+  // inner face of a layered panel, not the end of whatever body volume was entered after it
+  const meshDepth = new Map<AbstractMesh, number>();
+  const consistent = xs.filter((c) => {
+    const dep = meshDepth.get(c.mesh);
+    if (c.sense < 0) meshDepth.set(c.mesh, (dep ?? 0) + 1);
+    else if (c.sense > 0) {
+      if (dep === 0) return false;
+      if (dep !== undefined) meshDepth.set(c.mesh, dep - 1);
+    }
+    return true;
+  });
+  const bodyFaceD = xs.filter((c) => !c.isGarment).map((c) => c.d);
+  return (
+    walkSpanCrossings(consistent.filter((c) => !c.isGarment), bodyFaceD) ??
+    walkSpanCrossings(consistent, xs.map((c) => c.d))
+  );
+}
+
 /** Pre-computes ALL slash/chop raycasting, tissue traversal, 3-tier bone interactions & report ONCE (zero loop raycasts). */
 export function simulateSlash(input: SlashSimulationInput): SlashSimulationResult | null {
   const { scene, organsRig, arcPoints, arcNormals, cameraViewDir, swingForceN, bladePitchRad, preset, slashNumber, characterBounds } = input;
@@ -650,6 +790,11 @@ export function simulateSlash(input: SlashSimulationInput): SlashSimulationResul
     const meta = readMeta(mesh);
     return !meta.isSlashVisual && !meta.isStabVisual && Boolean(meta.isCharacterBody);
   };
+  const spanShellPredicate = (mesh: AbstractMesh): boolean => {
+    if (!isExitShellMesh(mesh)) return false;
+    const meta = readMeta(mesh);
+    return !meta.isSlashVisual && !meta.isStabVisual;
+  };
 
   const clampedForceN = Math.max(60, Math.min(1500, Number.isFinite(swingForceN) ? swingForceN : 900));
   const forceFactor = clampedForceN / 320;
@@ -671,10 +816,17 @@ export function simulateSlash(input: SlashSimulationInput): SlashSimulationResul
     const tailProfile = computeTailingProfile(t, preset.woundClass);
     const stepTargetMaxCm = preset.maxBaseCutDepthCm * Math.pow(forceFactor, 0.68) * (0.75 + 0.25 * preset.sharpness) * grazing * tailProfile;
 
-    // Far-side outer body clamp so cuts on thin limbs never overshoot into air
+    // Contiguous body segment clamp: the cut ends at the far skin of the limb / torso actually entered
     let bodySpanCm = stepTargetMaxCm + 4;
-    const revBodyHits = multiPickFlesh(scene, new Ray(cleanPoints[i].add(cutDir.scale(0.55)), cutDir.scale(-1), 0.56), bodyExitPredicate);
-    if (revBodyHits && revBodyHits.length > 0) {
+    const solvedSpanCm = solveSlashBodySpanCm(scene, cleanPoints[i], cutDir, spanShellPredicate);
+    const revBodyHits =
+      solvedSpanCm === null
+        ? multiPickFlesh(scene, new Ray(cleanPoints[i].add(cutDir.scale(0.55)), cutDir.scale(-1), 0.56), bodyExitPredicate)
+        : [];
+    if (solvedSpanCm !== null) {
+      bodySpanCm = Math.min(bodySpanCm, solvedSpanCm);
+    } else if (revBodyHits.length > 0) {
+      // Open / non-watertight shells: legacy far-side outer body clamp (farthest body surface within 55 cm)
       let maxExitCm = 0;
       for (const bh of revBodyHits) {
         if (bh.hit && Number.isFinite(bh.distance)) {
