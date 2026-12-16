@@ -1,6 +1,19 @@
 # Agent Worklog
 > Newest entries at the top. Each entry mirrors its corresponding Pull Request.
 
+## 2026-12-16 | fix: scientific realism audit — ballistics, melee & vitals (7 fixes)
+- `data/weapons.ts`, `types/index.ts`: `impactEnergyPerProjectileJ` + `patternRadiusM`; shotgun cone uses the declared
+  constant half-angle `spreadDeg` from a 9.3 mm shot column (was an angle growing with range).
+- `ballisticsEngine.ts`: pellet rays solved at the aim surface (camera-zoom independent); bone shards use per-pellet
+  energy; `fireRay({ measureDistance })`. `visceralPhysicsEngine.ts`: per-pellet exit energy.
+- `data/ammoTypes.ts`: birdshot drag ∝ m^(-1/3) (0.0123 /m), Foster slug 0.0062 /m (were the 00-buck 0.0085 /m).
+- `fps/FpsWeaponAdapter.ts`, `BallisticsSceneManager.ts`: FPS shots use the measured muzzle → entry range.
+- `medical/vitalsSimulator.ts`: per-pellet organ/zone wounds (limb pellets no longer dropped), catastrophic CNS hit
+  unconscious from t = 0; `cumulativeTraumaAnalyzer.ts` takes `totalBloodVolumeMl` (5,000 mL, matches the monitor).
+- Verified `tsc` + `vite build`; node sweeps (18 gun/ammo pairs × 0.05–50 m, vitals scenarios) and headless Chromium
+  (pattern radius vs camera zoom, stab 9 blades × 3 forces × 4 sites, slash grid on 4 characters). Slash far-wall clamp
+  and tuning items documented for review, not changed.
+
 ## 2026-12-15 | fix: autonomous bug-hunt — 6 verified runtime/UI fixes
 - `BallisticsSceneManager.ts`: canvas pointer released on mode change mid-gesture (tap-to-fire no longer blocked);
   camera presets lerp along the shortest `alpha` arc; shots ignored while a character switch is loading; stab/slash

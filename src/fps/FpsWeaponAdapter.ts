@@ -135,7 +135,8 @@ export class FpsWeaponAdapter {
     if (this.sm.getSimulatorMode() !== 'firearm') return;
     const muzzle = this.viewmodels.getTipWorld() ?? undefined;
     const t0 = performance.now();
-    const report = this.sm.fireAlongRay(this.centerRay(FPS_CONFIG.gunRange), muzzle);
+    // Terminal ballistics use the real muzzle-to-target range the player is standing at
+    const report = this.sm.fireAlongRay(this.centerRay(FPS_CONFIG.gunRange), muzzle, { measureDistance: true });
     const cost = (performance.now() - t0) / 1000;
     const interval = 60 / Math.max(30, w.rpm);
     this.cooldown = Math.max(interval, cost * SHOT_COST_BACKOFF);

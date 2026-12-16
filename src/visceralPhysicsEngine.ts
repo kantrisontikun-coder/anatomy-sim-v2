@@ -1231,7 +1231,8 @@ export class VisceralPhysicsEngine {
     this.commitLatestToFinal();
 
     const impactVel = report.ballistics.impactVelocityMs;
-    const impactEnergy = report.ballistics.impactEnergyJ;
+    // Exit-wound thresholds are evaluated per projectile: a single shotgun pellet carries only its own energy
+    const impactEnergy = report.ballistics.impactEnergyPerProjectileJ;
 
     let selectedAbdomenProj: { exitPos: Vector3; exitNorm: Vector3; ratio: number } | null = null;
     let selectedHeadProj: { exitPos: Vector3; exitNorm: Vector3; ratio: number } | null = null;

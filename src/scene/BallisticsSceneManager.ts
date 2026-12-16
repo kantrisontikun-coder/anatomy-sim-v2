@@ -20,7 +20,7 @@ import { WEAPONS } from '../data/weapons';
 import { DismembermentController } from '../dismembermentEngine';
 import { initEnvironmentManager, type EnvironmentManager } from '../environment';
 import { ImpactRecoilController } from '../impactRecoilController';
-import { CumulativeVitalsSimulator } from '../medical/vitalsSimulator';
+import { CumulativeVitalsSimulator, TOTAL_BLOOD_VOLUME_ML } from '../medical/vitalsSimulator';
 import { type MeleeAudioEngine, meleeAudioEngine } from '../meleeAudioEngine';
 import { OrganPhysicsController } from '../organPhysics';
 import {
@@ -242,7 +242,9 @@ export class BallisticsSceneManager {
   private readonly scratchSlashDir = Vector3.Zero();
 
   // Cached cumulative trauma report & throttle stamp
-  private latestCumulativeReport: CumulativeTraumaReport = analyzeCumulativeTrauma([]);
+  private latestCumulativeReport: CumulativeTraumaReport = analyzeCumulativeTrauma([], {
+    totalBloodVolumeMl: TOTAL_BLOOD_VOLUME_ML,
+  });
   private lastCumulativeBloodLossMl = -1;
   private lastCumulativeWoundCount = -1;
   private lastCumulativeEmitTimeSec = -1;
@@ -1702,7 +1704,11 @@ export class BallisticsSceneManager {
    * Camera-agnostic shot entry point (used by `fireAtScreenPoint` and the FPS adapter): runs the full
    * ballistics → blood → vitals → recoil → audio pipeline for an arbitrary world-space ray.
    */
-  fireAlongRay(ray: Ray, muzzleOrigin?: Vector3): ShotReport | null {
+  fireAlongRay(
+    ray: Ray,
+    muzzleOrigin?: Vector3,
+    options?: { readonly measureDistance?: boolean }
+  ): ShotReport | null {
     // While a character swap is loading, the outgoing model is still pickable: a shot would be
     // recorded against it and leak into the new character's vitals/replay state.
     if (!this.ballistics || this.characterSwitchInFlight) return null;
@@ -1710,7 +1716,7 @@ export class BallisticsSceneManager {
     const weapon = this.getEffectiveWeaponSpec();
 
     const report = this.impactRecoil.withRestPose(() =>
-      this.ballistics!.fireRay(ray, weapon, this.firingDistanceMeters, muzzleOrigin)
+      this.ballistics!.fireRay(ray, weapon, this.firingDistanceMeters, muzzleOrigin, options)
     );
     if (!report) {
       this.debugState.lastHitSummary = 'ยิงพลาดเป้าหมายตัวละคร';
@@ -1784,7 +1790,7 @@ export class BallisticsSceneManager {
     this.debugState.lastWorldPoint = report.primaryHitWorldPos
       ? `(${report.primaryHitWorldPos.x.toFixed(3)}, ${report.primaryHitWorldPos.y.toFixed(3)}, ${report.primaryHitWorldPos.z.toFixed(3)})`
       : '-';
-    this.debugState.lastHitSummary = `${weapon.shortName} ระยะ ${this.firingDistanceMeters} ม. | โดนตรง:${report.directOrgans.length} สะเก็ด:${report.fragmentOrgans.length} ช็อกเวฟ:${report.shockwaveOrgans.length}`;
+    this.debugState.lastHitSummary = `${weapon.shortName} ระยะ ${Number(report.ballistics.distanceMeters.toFixed(2))} ม. | โดนตรง:${report.directOrgans.length} สะเก็ด:${report.fragmentOrgans.length} ช็อกเวฟ:${report.shockwaveOrgans.length}`;
     this.callbacks.onDebugUpdated?.({ ...this.debugState });
 
     this.callbacks.onShotFired(report);
@@ -1882,11 +1888,13 @@ export class BallisticsSceneManager {
   getCumulativeTraumaReport(): CumulativeTraumaReport {
     const inputs = this.traumaRegistry.toCumulativeWoundInputs();
     if (inputs.length === 0) {
-      return analyzeCumulativeTrauma([], { bodyWeightKg: 57 });
+      return analyzeCumulativeTrauma([], { bodyWeightKg: 57, totalBloodVolumeMl: TOTAL_BLOOD_VOLUME_ML });
     }
     const liveVitals = this.vitals.computeAtContinuousMinutes(this.timeLapseMinutes);
+    // Same blood volume as the vitals monitor: its mL must read as the same % / shock class in this report
     return analyzeCumulativeTrauma(inputs, {
       bodyWeightKg: 57,
+      totalBloodVolumeMl: TOTAL_BLOOD_VOLUME_ML,
       totalBloodLossMl: liveVitals.bloodLossMl,
       elapsedMinutes: Math.max(0.5, this.timeLapseMinutes),
       additionalFindingsTh: this.visceralPhysics?.getForensicFindingsTh(),

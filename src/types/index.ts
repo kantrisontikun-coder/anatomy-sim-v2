@@ -262,10 +262,16 @@ export interface WeaponSpec {
 export interface DistanceBallistics {
   distanceMeters: number;
   impactVelocityMs: number;
+  /** Total impact energy of the shot (sum over all pellets for shotguns) */
   impactEnergyJ: number;
+  /** Impact energy carried by ONE projectile (equals `impactEnergyJ` for single-projectile rounds) */
+  impactEnergyPerProjectileJ: number;
   effectivePenetrationCm: number;
   effectiveTempCavityCm: number;
+  /** Physical pellet-cone half-angle (deg). Constant with range: pattern size grows through `patternRadiusM`. */
   effectiveSpreadDeg: number;
+  /** Physical pellet pattern radius (m) on a target at `distanceMeters` (0 for single projectiles) */
+  patternRadiusM: number;
 }
 
 export interface SensationSymptomsSpec {
