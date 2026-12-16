@@ -1044,8 +1044,9 @@ export class BallisticsEngine {
           .normalize();
 
         // Spawn 2–3 secondary bone fragment shards (4–9 cm) when impact energy is sufficient!
-        if (ballistics.impactEnergyJ >= 360) {
-          const shardCount = ballistics.impactEnergyJ >= 900 ? 3 : 2;
+        // Per-projectile energy: one 00-buck / birdshot pellet carries 1/8 – 1/24 of the shot's total energy
+        if (ballistics.impactEnergyPerProjectileJ >= 360) {
+          const shardCount = ballistics.impactEnergyPerProjectileJ >= 900 ? 3 : 2;
           const softOrganPredicate = (m: AbstractMesh): boolean => {
             if (!m.metadata?.isOrgan) return false;
             const oId = m.metadata.organId as OrganId | undefined;

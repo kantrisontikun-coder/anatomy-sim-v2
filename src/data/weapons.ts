@@ -53,6 +53,7 @@ export function computeBallisticsAtDistance(
     distanceMeters: d,
     impactVelocityMs,
     impactEnergyJ,
+    impactEnergyPerProjectileJ: Math.round(singleEnergyJ),
     effectivePenetrationCm,
     effectiveTempCavityCm,
     effectiveSpreadDeg,

@@ -262,7 +262,10 @@ export interface WeaponSpec {
 export interface DistanceBallistics {
   distanceMeters: number;
   impactVelocityMs: number;
+  /** Total impact energy of the shot (sum over all pellets for shotguns) */
   impactEnergyJ: number;
+  /** Impact energy carried by ONE projectile (equals `impactEnergyJ` for single-projectile rounds) */
+  impactEnergyPerProjectileJ: number;
   effectivePenetrationCm: number;
   effectiveTempCavityCm: number;
   effectiveSpreadDeg: number;
