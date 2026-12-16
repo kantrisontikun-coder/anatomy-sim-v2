@@ -374,6 +374,7 @@ export class EnvironmentHud {
   private readonly anchorEl: HTMLDivElement;
   private readonly triggerBtn: HTMLButtonElement;
   private readonly triggerIconEl: HTMLSpanElement;
+  private readonly triggerLabelEl: HTMLSpanElement;
   private readonly triggerClockEl: HTMLSpanElement;
   private readonly drawerEl: HTMLDivElement;
   private readonly sliderEl: HTMLInputElement;
@@ -393,8 +394,8 @@ export class EnvironmentHud {
     this.manager = manager;
     injectScopedStyles();
 
-    // Mount cleanly inside .hud-middle right below screenshot button (or fallback to hudRoot)
-    const middleContainer = hudRoot.querySelector('.hud-middle') as HTMLElement | null;
+    // Mount inside the HUD status pill slot (tactical HUD), else .hud-middle, else fall back to hudRoot
+    const middleContainer = (hudRoot.querySelector('.hud-env-slot') ?? hudRoot.querySelector('.hud-middle')) as HTMLElement | null;
     const mountParent = middleContainer ?? hudRoot;
 
     this.anchorEl = document.createElement('div');
@@ -422,6 +423,7 @@ export class EnvironmentHud {
     const labelSpan = document.createElement('span');
     labelSpan.className = 'env-hud-trigger-label';
     labelSpan.textContent = 'ฉาก / เวลา';
+    this.triggerLabelEl = labelSpan;
     this.triggerClockEl = document.createElement('span');
     this.triggerClockEl.className = 'env-hud-trigger-clock';
     this.triggerClockEl.textContent = '12:30';
@@ -582,6 +584,7 @@ export class EnvironmentHud {
     const tIcon = getTimeIcon(state.timeOfDay);
 
     this.triggerIconEl.textContent = presetMeta?.icon ?? '🌍';
+    this.triggerLabelEl.textContent = presetMeta?.labelTh ?? 'ฉาก / เวลา';
     this.triggerClockEl.textContent = clock;
     this.clockBadgeEl.textContent = `${tIcon} ${clock}`;
 

@@ -1,4 +1,5 @@
 import './styles/main.css';
+import './styles/hud.css';
 import { EnvironmentHud } from './environment';
 import { BallisticsSceneManager } from './scene/BallisticsSceneManager';
 import { BallisticsHudController } from './ui/hud';
