@@ -93,6 +93,8 @@ export interface StabControllerCallbacks {
   readonly onLiveProgress?: (progress01: number) => void;
   readonly onKatanaPose?: (pose: StabKatanaPose | null) => void;
   readonly withRestPose?: <T>(fn: () => T) => T;
+  /** True while new input must be ignored (e.g. a character model swap is loading) */
+  readonly isInputBlocked?: () => boolean;
 }
 
 /** Max pointer travel (px) for a mobile/desktop tap to place the stab aim target */
@@ -949,7 +951,7 @@ export class StabController {
   }
 
   private handlePointerDown(ev: PointerEvent): void {
-    if (!this.enabled) return;
+    if (!this.enabled || this.isInputBlocked()) return;
     // Ignore non-primary mouse buttons (e.g. right-click pan or middle-click)
     if (ev.pointerType === 'mouse' && ev.button !== 0) return;
 
@@ -1036,7 +1038,7 @@ export class StabController {
    * ONLY moves the transient preview bullseye & ghost blade — NEVER spawns wound decals or blood.
    */
   placeAimAtScreenPoint(clientX: number, clientY: number): boolean {
-    if (!this.enabled || this.isAnimating) return false;
+    if (!this.enabled || this.isAnimating || this.isInputBlocked()) return false;
     const rect = this.canvas.getBoundingClientRect();
     const x = clientX - rect.left;
     const y = clientY - rect.top;
@@ -1321,7 +1323,7 @@ export class StabController {
    * Uses the exact validated `currentAimTarget` and immediately clears it so stale coordinates can never fire.
    */
   executeStab(): StabTraumaReport | null {
-    if (!this.enabled || this.isAnimating || !this.currentAimTarget) {
+    if (!this.enabled || this.isAnimating || !this.currentAimTarget || this.isInputBlocked()) {
       return null;
     }
 
@@ -2031,6 +2033,10 @@ export class StabController {
 
   setOrgansRig(rig: BuiltOrgansRig | null): void {
     this.organsRig = rig;
+  }
+
+  private isInputBlocked(): boolean {
+    return this.callbacks.isInputBlocked?.() ?? false;
   }
 
   dispose(): void {

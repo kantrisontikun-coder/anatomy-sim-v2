@@ -215,6 +215,11 @@ export class MeleeAudioEngine {
     window.removeEventListener('keydown', this.onUserGestureBound, opts);
   }
 
+  /** App teardown: drop the first-gesture audio-unlock listeners if no gesture has removed them yet */
+  dispose(): void {
+    this.unbindGestureUnlockListeners();
+  }
+
   private createMasterBus(ctx: AudioContext): MasterBusChain {
     const input = ctx.createGain();
     input.gain.setValueAtTime(1.0, ctx.currentTime);

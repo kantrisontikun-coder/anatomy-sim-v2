@@ -140,6 +140,8 @@ export interface BallisticsSceneCallbacks {
   onTimeLapseChanged?: (state: TimeLapseState) => void;
   onGraphicsQualityChanged?: (mode: GraphicsQualityMode) => void;
   onCharacterChanged?: (charId: CharacterId) => void;
+  /** Fired when a character model swap starts (true) and when it settles (false) */
+  onCharacterLoadingChanged?: (loading: boolean) => void;
   onBackgroundChanged?: (preset: BackgroundPreset) => void;
   onModeChanged?: (mode: InteractionMode) => void;
   onSimulatorModeChanged?: (mode: SimulatorMode) => void;
@@ -174,6 +176,8 @@ export class BallisticsSceneManager {
   private organsRig: BuiltOrgansRig | null = null;
   private readonly organManager = new OrganManager();
   private characterSwitchInFlight = false;
+  /** Window/canvas DOM listeners owned by the scene manager; aborted in dispose() */
+  private readonly domListeners = new AbortController();
   private ballistics: BallisticsEngine | null = null;
   private bloodSystem: BloodSimulationSystem | null = null;
   private livingAnatomy: LivingAnatomyController | null = null;
@@ -359,9 +363,13 @@ export class BallisticsSceneManager {
 
     this.killCam.onStateChanged(() => this.syncGunVisibility());
 
-    window.addEventListener('resize', () => {
-      this.engine.resize();
-    });
+    window.addEventListener(
+      'resize',
+      () => {
+        this.engine.resize();
+      },
+      { signal: this.domListeners.signal }
+    );
   }
 
   private bindCanvasPointerHandlers(): void {
@@ -391,6 +399,7 @@ export class BallisticsSceneManager {
       prevPinchDist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
     };
 
+    const listenerOpts = { signal: this.domListeners.signal };
     this.canvas.addEventListener('pointerdown', (ev) => {
       if (this.simulatorMode !== 'firearm') return;
       this.camLerpTarget = null;
@@ -406,7 +415,7 @@ export class BallisticsSceneManager {
         hadMultiTouch = true;
         syncTwoFingerAnchor();
       }
-    });
+    }, listenerOpts);
 
     this.canvas.addEventListener('pointermove', (ev) => {
       if (this.simulatorMode !== 'firearm') return;
@@ -455,7 +464,7 @@ export class BallisticsSceneManager {
         prevMidY = midY;
         prevPinchDist = dist;
       }
-    });
+    }, listenerOpts);
 
     const handlePointerEnd = (ev: PointerEvent, isCancel: boolean) => {
       // Always release the pointer, even if the mode changed mid-gesture: a stale entry
@@ -493,8 +502,8 @@ export class BallisticsSceneManager {
       }
     };
 
-    this.canvas.addEventListener('pointerup', (ev) => handlePointerEnd(ev, false));
-    this.canvas.addEventListener('pointercancel', (ev) => handlePointerEnd(ev, true));
+    this.canvas.addEventListener('pointerup', (ev) => handlePointerEnd(ev, false), listenerOpts);
+    this.canvas.addEventListener('pointercancel', (ev) => handlePointerEnd(ev, true), listenerOpts);
   }
 
   private inspectPoint(clientX: number, clientY: number): void {
@@ -603,6 +612,7 @@ export class BallisticsSceneManager {
       this.organsRig,
       this.subjectRig,
       {
+        isInputBlocked: () => this.characterSwitchInFlight,
         onAimChanged: (hasTarget) => this.callbacks.onStabAimChanged?.(hasTarget),
         onStabPuncture: (ev) => {
           this.vitals.recordStab(ev.result.report, ev.woundId, ev.isEmbedded);
@@ -846,6 +856,7 @@ export class BallisticsSceneManager {
       this.subjectRig,
       () => this.character?.worldBounds ?? null,
       {
+        isInputBlocked: () => this.characterSwitchInFlight,
         onStateChanged: (state) => this.callbacks.onSlashStateChanged?.(state),
         onSliceFrameState: (state) => this.viscoelasticCut.updateFromSliceFrame(state),
         onSlashContact: (ev) => {
@@ -1187,13 +1198,17 @@ export class BallisticsSceneManager {
     return CHARACTER_PROFILES[this.activeCharacterId];
   }
 
-  async setCharacter(charId: CharacterId): Promise<void> {
-    if ((charId === this.activeCharacterId && this.character) || this.characterSwitchInFlight) {
-      return;
-    }
+  /**
+   * Swap the subject model. Resolves `true` once `charId` is the active character (or already was),
+   * `false` if the request was ignored because another swap is still loading; rejects on load failure.
+   */
+  async setCharacter(charId: CharacterId): Promise<boolean> {
+    if (charId === this.activeCharacterId && this.character) return true;
+    if (this.characterSwitchInFlight) return false;
 
     this.killCam.deactivate();
     this.characterSwitchInFlight = true;
+    this.callbacks.onCharacterLoadingChanged?.(true);
     try {
       // Clear all wounds, shells, timelines, vitals & highlights before swapping subject
       this.resetAllShots();
@@ -1325,6 +1340,7 @@ export class BallisticsSceneManager {
       this.debugState.lastHitSummary = `เปลี่ยนตัวละครสำเร็จ: ${profile.nameTh}`;
       this.callbacks.onDebugUpdated?.({ ...this.debugState });
       this.callbacks.onCharacterChanged?.(charId);
+      return true;
     } catch (err) {
       this.recordError(
         `เปลี่ยนตัวละครไม่สำเร็จ (${charId}): ${err instanceof Error ? err.message : String(err)}`
@@ -1332,7 +1348,13 @@ export class BallisticsSceneManager {
       throw err;
     } finally {
       this.characterSwitchInFlight = false;
+      this.callbacks.onCharacterLoadingChanged?.(false);
     }
+  }
+
+  /** True while a character GLB swap is loading (shots and melee input are ignored meanwhile) */
+  isCharacterSwitchInFlight(): boolean {
+    return this.characterSwitchInFlight;
   }
 
   private triggerFirearmImpactRecoil(report: ShotReport, rayDir: Vector3): void {
@@ -2331,6 +2353,7 @@ export class BallisticsSceneManager {
 
   /** Clean teardown of organ physics, weapon controllers, character, scene, and engine */
   dispose(): void {
+    this.domListeners.abort();
     this.engine.stopRenderLoop();
     this.killCam.dispose();
     this.traumaRegistry.resetAll();
