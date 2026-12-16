@@ -27,6 +27,8 @@
 }
 #fps-toggle-btn.fps-toggle:hover { border-color: rgba(244, 63, 94, 0.7); }
 #fps-toggle-btn.fps-toggle[hidden] { display: none; }
+/* The tactical HUD embeds its own FPS button in the top-left status pill and forwards clicks to this one */
+body.hud-fps-integrated #fps-toggle-btn.fps-toggle { display: none; }
 
 .fps-root {
   position: fixed;
@@ -39,7 +41,7 @@
   -webkit-user-select: none;
   -webkit-touch-callout: none;
   -webkit-tap-highlight-color: transparent;
-  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  font-family: var(--font-sans, system-ui, -apple-system, 'Segoe UI', sans-serif);
   color: #f1f5f9;
   --fps-crimson: #e11d48;
   --fps-vital: #b0102b;
@@ -231,8 +233,10 @@
   pointer-events: auto;
   touch-action: none;
   appearance: none;
-  border: 1px solid rgba(148, 179, 198, 0.35);
-  background: rgba(9, 14, 20, 0.72);
+  border: 1px solid var(--hud-hairline, rgba(255, 255, 255, 0.12));
+  background: var(--hud-glass, rgba(10, 12, 16, 0.72));
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
   color: #e6f1f7;
   border-radius: 12px;
   font-family: inherit;
@@ -243,7 +247,7 @@
 }
 .fps-root .fps-btn:disabled { opacity: 0.38; cursor: default; }
 .fps-root .fps-btn:active:not(:disabled) { background: rgba(244, 63, 94, 0.35); }
-.fps-root .fps-btn.fps-on { border-color: #f43f5e; background: rgba(244, 63, 94, 0.3); }
+.fps-root .fps-btn.fps-on { border-color: var(--accent-line, #f43f5e); background: var(--accent-soft, rgba(244, 63, 94, 0.3)); color: var(--accent, #fff); }
 .fps-root .fps-btn kbd {
   font: 600 9px/1 ui-monospace, monospace;
   padding: 2px 3px;
@@ -309,7 +313,7 @@
   max-width: min(72vw, 280px);
 }
 .fps-root .fps-char-item { min-height: 36px; padding: 0 10px; text-align: left; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.fps-root .fps-char-item.fps-active { border-color: #f43f5e; background: rgba(244, 63, 94, 0.25); }
+.fps-root .fps-char-item.fps-active { border-color: var(--accent-line, #f43f5e); background: var(--accent-soft, rgba(244, 63, 94, 0.25)); }
 .fps-root.fps-slowmo::after {
   content: '0.25x';
   position: absolute;

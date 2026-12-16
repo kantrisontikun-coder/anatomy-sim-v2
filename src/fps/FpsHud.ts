@@ -47,7 +47,7 @@ export interface FpsScopeState {
 }
 
 /** Existing HUD blocks stacked in the top-left column; the toggle sits just below them. */
-const TOP_LEFT_ANCHORS = ['.hud-topbar', '.viewport-left-controls'] as const;
+const TOP_LEFT_ANCHORS = ['.hud-top'] as const;
 
 const TOOLS: readonly { id: FpsToolId; icon: string; label: string; key: string }[] = [
   { id: 'crouch', icon: '🧎', label: 'ย่อตัว', key: 'C' },
