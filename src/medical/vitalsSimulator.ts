@@ -8,7 +8,8 @@ import type {
 import type { SlashTraumaReport } from '../scene/slashEngine';
 import type { StabTraumaReport } from '../scene/stabEngine';
 
-const TOTAL_BLOOD_VOLUME_ML = 5000;
+/** Reference circulating blood volume (mL) shared by every physiology model fed from these vitals. */
+export const TOTAL_BLOOD_VOLUME_ML = 5000;
 
 /** Hemorrhage multiplier while a blade remains embedded (1.0x baseline with tamponade) */
 export const STAB_TAMPONADE_BLEED_FACTOR = 1.0;
@@ -165,28 +166,55 @@ export class CumulativeVitalsSimulator {
       this.addOrganPhysiology(organId, typeMult);
     };
 
-    for (const id of report.directOrgans) {
-      addOrganContribution(id, 1.0);
-    }
-    for (const id of report.fragmentOrgans) {
-      addOrganContribution(id, 0.62);
-    }
-    for (const id of report.shockwaveOrgans) {
-      addOrganContribution(id, 0.34);
-    }
+    // Every projectile that reaches an organ is its own wound channel: five buckshot pellets in the liver
+    // bleed more than one (the per-organ repeat rule supplies the diminishing return). Report-level organ
+    // lists are deduplicated across pellets, so count projectiles per organ and hit type here.
+    const countProjectiles = (hitType: 'direct' | 'fragment' | 'shockwave'): Map<OrganId, number> => {
+      const counts = new Map<OrganId, number>();
+      for (const proj of report.projectiles ?? []) {
+        if (!proj.hitCharacter) continue;
+        const seen = new Set<OrganId>();
+        for (const oh of proj.organHits) {
+          if (oh.hitType !== hitType || seen.has(oh.organId)) continue;
+          seen.add(oh.organId);
+          counts.set(oh.organId, (counts.get(oh.organId) ?? 0) + 1);
+        }
+      }
+      return counts;
+    };
+    const applyOrganHits = (ids: readonly OrganId[], hitType: 'direct' | 'fragment' | 'shockwave', typeMult: number) => {
+      const counts = countProjectiles(hitType);
+      for (const id of ids) {
+        const n = Math.max(1, counts.get(id) ?? 0);
+        for (let k = 0; k < n; k++) addOrganContribution(id, typeMult);
+      }
+    };
+    applyOrganHits(report.directOrgans, 'direct', 1.0);
+    applyOrganHits(report.fragmentOrgans, 'fragment', 0.62);
+    applyOrganHits(report.shockwaveOrgans, 'shockwave', 0.34);
 
-    // Fallback zones when no internal organ was hit directly
-    if (report.directOrgans.length === 0 && report.fragmentOrgans.length === 0) {
-      for (const z of report.zonesHit) {
+    // Soft-tissue zone wounds come only from projectiles that reached no organ, so they never double-count an
+    // organ wound: apply them even when ANOTHER pellet of the same shot hit an organ (1 liver + 7 thigh pellets).
+    const zoneCounts = new Map<AnatomicalZoneId, number>();
+    for (const proj of report.projectiles ?? []) {
+      if (proj.hitCharacter && proj.fallbackZone) {
+        zoneCounts.set(proj.fallbackZone, (zoneCounts.get(proj.fallbackZone) ?? 0) + 1);
+      }
+    }
+    for (const z of report.zonesHit) {
+      if (!zoneCounts.has(z)) zoneCounts.set(z, 1);
+    }
+    for (const [z, n] of zoneCounts) {
+      for (let k = 0; k < n; k++) {
         const prev = this.zoneHitCounts.get(z) ?? 0;
         this.zoneHitCounts.set(z, prev + 1);
         const repeatMult = prev === 0 ? 1.0 : Math.pow(0.6, prev);
         const rate = ZONE_BLEED_RATE_ML_MIN[z] * energyFactor * repeatMult;
         this.nonStabBleedRateMlPerMin += rate;
         this.immediateBurstLossMl += rate * 0.18;
-        if (z === 'neck') {
-          this.pulmonaryImpairment = Math.min(1, this.pulmonaryImpairment + 0.45);
-        }
+      }
+      if (z === 'neck') {
+        this.pulmonaryImpairment = Math.min(1, this.pulmonaryImpairment + 0.45);
       }
     }
   }
@@ -543,6 +571,16 @@ export class CumulativeVitalsSimulator {
     if (this.cnsFailureSeverity >= 0.3 && this.cnsFailureSeverity < 0.85) {
       hrBpm = Math.max(54, Math.round(hrBpm - 26 * this.cnsFailureSeverity));
       bpSys = Math.max(62, Math.round(bpSys - 18 * this.cnsFailureSeverity));
+    }
+
+    // Catastrophic CNS injury (direct penetrating brain hit / cumulative high-cord trauma) abolishes
+    // consciousness at once. The arrest branch above only takes over at 5 min, so before that the monitor
+    // must not report an alert, anxious patient just because little blood has been lost yet.
+    if (this.cnsFailureSeverity >= 0.85) {
+      consciousnessTh = 'หมดสติทันที ไม่ตอบสนอง (GCS ≤ 8 • บาดเจ็บสมอง/ไขสันหลังรุนแรง)';
+      statusColor = 'red';
+      clinicalSummaryTh +=
+        ' • บาดเจ็บระบบประสาทส่วนกลางรุนแรง: หมดสติทันทีและเสี่ยงหยุดหายใจ ต้องเปิดทางเดินหายใจและช่วยหายใจ';
     }
 
     // Oxygen saturation drops with pulmonary injury + time + hypoperfusion

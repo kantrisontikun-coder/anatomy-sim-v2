@@ -61,6 +61,11 @@ export interface CumulativeWoundInput {
 export interface CumulativeTraumaOptions {
   /** Subject body weight in kg (default 57 kg -> ~4,104 mL blood volume at 72 mL/kg). */
   readonly bodyWeightKg?: number;
+  /**
+   * Optional explicit circulating blood volume (mL). Overrides the weight-derived estimate; pass it whenever
+   * `totalBloodLossMl` comes from another model so both express the same mL as the same percentage.
+   */
+  readonly totalBloodVolumeMl?: number;
   /** Optional explicit cumulative blood loss override in mL. */
   readonly totalBloodLossMl?: number;
   /** Elapsed time window in minutes used when estimating bleeding from rates (default 1.5 min). */
@@ -554,7 +559,12 @@ export function analyzeCumulativeTrauma(
       ? clamp(options.bodyWeightKg, 20, 200)
       : DEFAULT_BODY_WEIGHT_KG;
 
-  const totalBloodVolumeMl = Math.round(bodyWeightKg * BLOOD_VOLUME_ML_PER_KG);
+  const totalBloodVolumeMl =
+    options?.totalBloodVolumeMl !== undefined &&
+    Number.isFinite(options.totalBloodVolumeMl) &&
+    options.totalBloodVolumeMl > 0
+      ? Math.round(options.totalBloodVolumeMl)
+      : Math.round(bodyWeightKg * BLOOD_VOLUME_ML_PER_KG);
   const elapsedMin =
     options?.elapsedMinutes !== undefined && Number.isFinite(options.elapsedMinutes)
       ? clamp(options.elapsedMinutes, 0.2, 30)
