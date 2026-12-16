@@ -1,6 +1,15 @@
 # Agent Worklog
 > Newest entries at the top. Each entry mirrors its corresponding Pull Request.
 
+## 2026-12-15 | fix: autonomous bug-hunt — 6 verified runtime/UI fixes
+- `BallisticsSceneManager.ts`: canvas pointer released on mode change mid-gesture (tap-to-fire no longer blocked);
+  camera presets lerp along the shortest `alpha` arc; shots ignored while a character switch is loading; stab/slash
+  sessions reset after the new model is swapped in (no stale aim on the outgoing mesh).
+- `fps/CameraModeController.ts`: failed character load caught → failure toast instead of unhandled rejection.
+- `slashController.ts`: `resetSession` re-attaches the orbit camera only in slash mode (Reset / swap kept aim mode intact).
+- Verified `tsc` + `vite build`; each bug reproduced then re-checked in headless Chromium (desktop, iPhone 13, 320 px,
+  landscape) with zero page errors; leak probes across swaps/resets/environments return to baseline.
+
 ## 2026-12-06 | feat: prefix auto-classifier + `tight_bodysuit` archetype; onboard Cantarella
 - `src/scene/meshClassifier.ts`: `classifyByStandardPrefix` (`SKIN_` / `SUIT_TIGHT_` / `CLOTH_LOOSE_` / `OUTLINE_` / `HAIR_` /
   `EYE_` / `FACE_DETAIL_` / `ACC_` / `ORG_` / `BONE_`, case-sensitive), `usesStandardPrefixScheme`, `prefixLayerClass`.

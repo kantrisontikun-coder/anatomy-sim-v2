@@ -442,6 +442,9 @@ export class CameraModeController {
     this.hud.showToast(`กำลังโหลดตัวละคร ${name}…`, 4000);
     try {
       await this.sm.setCharacter(id);
+    } catch {
+      // setCharacter already records the error; fall through so the HUD resyncs
+      // and the failure toast below is shown instead of an unhandled rejection.
     } finally {
       this.charSwitching = false;
     }

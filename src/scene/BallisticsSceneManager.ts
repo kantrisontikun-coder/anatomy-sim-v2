@@ -456,8 +456,13 @@ export class BallisticsSceneManager {
     });
 
     const handlePointerEnd = (ev: PointerEvent, isCancel: boolean) => {
-      if (this.simulatorMode !== 'firearm') return;
+      // Always release the pointer, even if the mode changed mid-gesture: a stale entry
+      // would count as a second finger and block every later tap-to-fire.
       const wasActive = activePointers.delete(ev.pointerId);
+      if (this.simulatorMode !== 'firearm') {
+        if (activePointers.size === 0) hadMultiTouch = false;
+        return;
+      }
 
       // Re-anchor if going from 3+ fingers down to 2
       if (activePointers.size === 2) {
@@ -1245,6 +1250,9 @@ export class BallisticsSceneManager {
         }
       );
       disposePreviousCharacter();
+      // Drop any stab/slash aim or preview the user placed on the outgoing model during the load
+      this.stabController?.resetSession();
+      this.slashController?.resetSession();
 
       this.activeCharacterId = charId;
       this.calibration = nextCalibration;
@@ -1663,7 +1671,7 @@ export class BallisticsSceneManager {
 
   // --- Firing & Ballistics ---
   fireAtScreenPoint(clientX: number, clientY: number): ShotReport | null {
-    if (!this.ballistics) return null;
+    if (!this.ballistics || this.characterSwitchInFlight) return null;
 
     const rect = this.canvas.getBoundingClientRect();
     const x = clientX - rect.left;
@@ -1695,7 +1703,9 @@ export class BallisticsSceneManager {
    * ballistics → blood → vitals → recoil → audio pipeline for an arbitrary world-space ray.
    */
   fireAlongRay(ray: Ray, muzzleOrigin?: Vector3): ShotReport | null {
-    if (!this.ballistics) return null;
+    // While a character swap is loading, the outgoing model is still pickable: a shot would be
+    // recorded against it and leak into the new character's vitals/replay state.
+    if (!this.ballistics || this.characterSwitchInFlight) return null;
 
     const weapon = this.getEffectiveWeaponSpec();
 
@@ -2137,6 +2147,11 @@ export class BallisticsSceneManager {
       this.camera.radius = radius;
       this.camera.target.copyFrom(bodyTarget);
     } else {
+      // camera.alpha is unbounded after free orbiting: lerp along the shortest arc so the
+      // transition never spins through extra full revolutions.
+      const twoPi = Math.PI * 2;
+      const delta = ((((alpha - this.camera.alpha + Math.PI) % twoPi) + twoPi) % twoPi) - Math.PI;
+      alpha = this.camera.alpha + delta;
       this.camLerpTarget = { alpha, beta, radius, target: bodyTarget };
     }
   }
