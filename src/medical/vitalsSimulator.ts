@@ -572,6 +572,15 @@ export class CumulativeVitalsSimulator {
       bpSys = Math.max(62, Math.round(bpSys - 18 * this.cnsFailureSeverity));
     }
 
+    // Catastrophic CNS injury (direct penetrating brain hit / cumulative high-cord trauma) abolishes
+    // consciousness at once. The arrest branch above only takes over at 5 min, so before that the monitor
+    // must not report an alert, anxious patient just because little blood has been lost yet.
+    if (this.cnsFailureSeverity >= 0.85) {
+      consciousnessTh = 'หมดสติทันที ไม่ตอบสนอง (GCS ≤ 8 • บาดเจ็บสมอง/ไขสันหลังรุนแรง)';
+      statusColor = 'red';
+      clinicalSummaryTh +=
+        ' • บาดเจ็บระบบประสาทส่วนกลางรุนแรง: หมดสติทันทีและเสี่ยงหยุดหายใจ ต้องเปิดทางเดินหายใจและช่วยหายใจ';
+    }
 
     // Oxygen saturation drops with pulmonary injury + time + hypoperfusion
     const timeFactor = minutes <= 0.05 ? 0.25 : Math.min(1, minutes / 15);
