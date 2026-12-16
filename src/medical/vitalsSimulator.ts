@@ -8,7 +8,8 @@ import type {
 import type { SlashTraumaReport } from '../scene/slashEngine';
 import type { StabTraumaReport } from '../scene/stabEngine';
 
-const TOTAL_BLOOD_VOLUME_ML = 5000;
+/** Reference circulating blood volume (mL) shared by every physiology model fed from these vitals. */
+export const TOTAL_BLOOD_VOLUME_ML = 5000;
 
 /** Hemorrhage multiplier while a blade remains embedded (1.0x baseline with tamponade) */
 export const STAB_TAMPONADE_BLEED_FACTOR = 1.0;

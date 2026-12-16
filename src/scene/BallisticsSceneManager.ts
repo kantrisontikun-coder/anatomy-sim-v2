@@ -20,7 +20,7 @@ import { WEAPONS } from '../data/weapons';
 import { DismembermentController } from '../dismembermentEngine';
 import { initEnvironmentManager, type EnvironmentManager } from '../environment';
 import { ImpactRecoilController } from '../impactRecoilController';
-import { CumulativeVitalsSimulator } from '../medical/vitalsSimulator';
+import { CumulativeVitalsSimulator, TOTAL_BLOOD_VOLUME_ML } from '../medical/vitalsSimulator';
 import { type MeleeAudioEngine, meleeAudioEngine } from '../meleeAudioEngine';
 import { OrganPhysicsController } from '../organPhysics';
 import {
@@ -242,7 +242,9 @@ export class BallisticsSceneManager {
   private readonly scratchSlashDir = Vector3.Zero();
 
   // Cached cumulative trauma report & throttle stamp
-  private latestCumulativeReport: CumulativeTraumaReport = analyzeCumulativeTrauma([]);
+  private latestCumulativeReport: CumulativeTraumaReport = analyzeCumulativeTrauma([], {
+    totalBloodVolumeMl: TOTAL_BLOOD_VOLUME_ML,
+  });
   private lastCumulativeBloodLossMl = -1;
   private lastCumulativeWoundCount = -1;
   private lastCumulativeEmitTimeSec = -1;
@@ -1886,11 +1888,13 @@ export class BallisticsSceneManager {
   getCumulativeTraumaReport(): CumulativeTraumaReport {
     const inputs = this.traumaRegistry.toCumulativeWoundInputs();
     if (inputs.length === 0) {
-      return analyzeCumulativeTrauma([], { bodyWeightKg: 57 });
+      return analyzeCumulativeTrauma([], { bodyWeightKg: 57, totalBloodVolumeMl: TOTAL_BLOOD_VOLUME_ML });
     }
     const liveVitals = this.vitals.computeAtContinuousMinutes(this.timeLapseMinutes);
+    // Same blood volume as the vitals monitor: its mL must read as the same % / shock class in this report
     return analyzeCumulativeTrauma(inputs, {
       bodyWeightKg: 57,
+      totalBloodVolumeMl: TOTAL_BLOOD_VOLUME_ML,
       totalBloodLossMl: liveVitals.bloodLossMl,
       elapsedMinutes: Math.max(0.5, this.timeLapseMinutes),
       additionalFindingsTh: this.visceralPhysics?.getForensicFindingsTh(),
