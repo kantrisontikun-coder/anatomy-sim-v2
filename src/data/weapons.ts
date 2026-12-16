@@ -9,6 +9,9 @@ export const WEAPONS: Record<WeaponId, WeaponSpec> = Object.fromEntries(
 /** Firearms shown in the weapon menu. */
 export const WEAPON_LIST: WeaponSpec[] = FIREARM_MENU.map((f) => f.ballistics);
 
+/** Radius (m) of the shot column leaving a 12-gauge bore (18.5 mm) before the pellets disperse. */
+const SHOT_COLUMN_RADIUS_M = 0.0093;
+
 /**
  * Computes realistic velocity, kinetic energy, penetration depth, cavitation radius,
  * and shotgun spread cone at a given firing distance (1m – 50m).
@@ -42,11 +45,16 @@ export function computeBallisticsAtDistance(
       : Math.max(0.3, penFactor);
   const effectiveTempCavityCm = Number((weapon.temporaryCavityRadiusCm * tempScale).toFixed(1));
 
-  // Shotgun spread: 12G Slug = 0°; Buck/Birdshot tight at <2m and widen with distance
+  // Shotgun spread: a free pellet cloud diverges at a CONSTANT cone half-angle (`weapon.spreadDeg`, ammo
+  // `spreadMult` already applied), so the pattern radius grows linearly with range from the bore-sized shot
+  // column at the muzzle. (Growing the angle with distance made the pattern grow quadratically.)
   let effectiveSpreadDeg = 0;
-  if (weapon.category === 'shotgun' && !weapon.isSlug && weapon.pelletCount > 1) {
-    const baseSpread = weapon.ammoId === 'shotgun_birdshot' ? 0.55 + (d / 50) * 10.5 : 0.45 + (d / 50) * 6.8;
-    effectiveSpreadDeg = Number((d < 1.0 ? baseSpread * 0.55 : baseSpread).toFixed(2));
+  let patternRadiusM = 0;
+  if (weapon.category === 'shotgun' && !weapon.isSlug && weapon.pelletCount > 1 && weapon.spreadDeg > 0) {
+    effectiveSpreadDeg = Number(weapon.spreadDeg.toFixed(2));
+    patternRadiusM = Number(
+      (SHOT_COLUMN_RADIUS_M + d * Math.tan((weapon.spreadDeg * Math.PI) / 180)).toFixed(4)
+    );
   }
 
   return {
@@ -57,5 +65,6 @@ export function computeBallisticsAtDistance(
     effectivePenetrationCm,
     effectiveTempCavityCm,
     effectiveSpreadDeg,
+    patternRadiusM,
   };
 }

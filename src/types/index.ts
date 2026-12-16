@@ -268,7 +268,10 @@ export interface DistanceBallistics {
   impactEnergyPerProjectileJ: number;
   effectivePenetrationCm: number;
   effectiveTempCavityCm: number;
+  /** Physical pellet-cone half-angle (deg). Constant with range: pattern size grows through `patternRadiusM`. */
   effectiveSpreadDeg: number;
+  /** Physical pellet pattern radius (m) on a target at `distanceMeters` (0 for single projectiles) */
+  patternRadiusM: number;
 }
 
 export interface SensationSymptomsSpec {

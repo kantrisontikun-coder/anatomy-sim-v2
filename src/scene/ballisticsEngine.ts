@@ -36,7 +36,7 @@ import type {
 import { resolveOrganIdAtWorldPoint } from './embeddedOrganMapper';
 import type { BuiltOrgansRig } from './organBuilder';
 import type { CommittedOrganDamage, TraumaRegistry } from './traumaRegistry';
-import { isOpaqueGarmentHit, multiPickFlesh } from './meshClassifier';
+import { isOpaqueGarmentHit, multiPickFlesh, pickFirstFlesh } from './meshClassifier';
 import {
   LOOSE_ACCESSORY_NAME_RE,
   isLooseAccessoryMesh,
@@ -679,10 +679,26 @@ export class BallisticsEngine {
     baseRay: Ray,
     weapon: WeaponSpec,
     distanceMeters: number,
-    muzzleOrigin?: Vector3
+    muzzleOrigin?: Vector3,
+    options?: { readonly measureDistance?: boolean }
   ): ShotReport | null {
-    const ballistics = computeBallisticsAtDistance(weapon, distanceMeters);
-    const rays = this.buildPelletRays(baseRay, weapon, ballistics.effectiveSpreadDeg);
+    // Where the aim line meets the body: converts the physical pellet pattern into ray angles from the
+    // actual ray origin (orbit camera or FPS eye), and gives the true firing range when it is measured.
+    const needsAimPick = weapon.pelletCount > 1 || Boolean(options?.measureDistance);
+    const aimPick = needsAimPick
+      ? pickFirstFlesh(this.scene, new Ray(baseRay.origin, baseRay.direction.clone().normalize(), 12), isValidBodyHitMesh)
+      : null;
+    const aimPoint = aimPick?.hit && aimPick.pickedPoint ? aimPick.pickedPoint : null;
+    let firingDistanceM = distanceMeters;
+    if (options?.measureDistance && aimPoint) {
+      // FPS: the shooter physically stands at this range (muzzle -> entry), not at the Inspect slider value
+      firingDistanceM = Vector3.Distance(muzzleOrigin ?? baseRay.origin, aimPoint);
+    }
+    const ballistics = computeBallisticsAtDistance(weapon, firingDistanceM);
+    const aimDistM = aimPoint
+      ? Vector3.Distance(baseRay.origin, aimPoint)
+      : Math.max(0.3, Math.min(4, firingDistanceM));
+    const rays = this.buildPelletRays(baseRay, weapon, ballistics.patternRadiusM, aimDistM);
 
     // Ensure organ world bounds are fresh
     this.organsRig.organRoot.computeWorldMatrix(true);
@@ -731,9 +747,13 @@ export class BallisticsEngine {
     return report;
   }
 
-  private buildPelletRays(baseRay: Ray, weapon: WeaponSpec, spreadDeg: number): Ray[] {
+  /**
+   * Pellet rays from `baseRay.origin` whose cone covers the PHYSICAL pattern radius (`patternRadiusM`, at the
+   * firing range) on the surface `aimDistM` along the aim ray — independent of where the viewing camera sits.
+   */
+  private buildPelletRays(baseRay: Ray, weapon: WeaponSpec, patternRadiusM: number, aimDistM: number): Ray[] {
     const baseDir = baseRay.direction.clone().normalize();
-    if (weapon.pelletCount <= 1 || spreadDeg <= 0.01) {
+    if (weapon.pelletCount <= 1 || patternRadiusM <= 1e-4) {
       return [new Ray(baseRay.origin.clone(), baseDir, 12)];
     }
 
@@ -741,7 +761,7 @@ export class BallisticsEngine {
     const right = Vector3.Cross(refUp, baseDir).normalize();
     const up = Vector3.Cross(baseDir, right).normalize();
 
-    const maxTan = Math.tan((spreadDeg * Math.PI) / 180);
+    const maxTan = patternRadiusM / Math.max(0.05, aimDistM);
     const rays: Ray[] = [];
 
     for (let i = 0; i < weapon.pelletCount; i++) {
