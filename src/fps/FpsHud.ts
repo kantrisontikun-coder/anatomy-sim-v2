@@ -203,7 +203,7 @@ export class FpsHud {
     this.charPop = q('.fps-char-pop');
     root.querySelectorAll<HTMLButtonElement>('.fps-tool-btn').forEach((b) => this.toolBtns.set(b.dataset.tool as FpsToolId, b));
 
-    root.addEventListener('contextmenu', (e) => e.preventDefault());
+    root.addEventListener('contextmenu', this.onContextMenu);
     this.weaponPill.addEventListener('click', this.onPillClick);
     this.drawer.addEventListener('click', this.onDrawerClick);
     this.toolsToggle.addEventListener('click', this.onToolsToggle);
@@ -455,11 +455,22 @@ export class FpsHud {
     window.clearTimeout(this.hitTimer);
     this.topbarObserver?.disconnect();
     window.removeEventListener('resize', this.onLayoutBound);
+    this.el.root.removeEventListener('contextmenu', this.onContextMenu);
+    this.weaponPill.removeEventListener('click', this.onPillClick);
+    this.drawer.removeEventListener('click', this.onDrawerClick);
+    this.toolsToggle.removeEventListener('click', this.onToolsToggle);
+    this.tools.removeEventListener('click', this.onToolsClick);
+    this.charPop.removeEventListener('click', this.onCharClick);
+    this.el.lookLayer.removeEventListener('pointerdown', this.closePopups);
     this.el.root.remove();
     this.toggleBtn.remove();
   }
 
   // ---------- click handlers ----------
+
+  private readonly onContextMenu = (e: Event): void => {
+    e.preventDefault();
+  };
 
   private readonly closePopups = (): void => {
     this.setDrawerOpen(false);

@@ -2,7 +2,8 @@ import './styles/main.css';
 import { EnvironmentHud } from './environment';
 import { BallisticsSceneManager } from './scene/BallisticsSceneManager';
 import { BallisticsHudController } from './ui/hud';
-import { initFpsMode } from './fps';
+import { initFpsMode, type FpsModeHandle } from './fps';
+import { meleeAudioEngine } from './meleeAudioEngine';
 
 async function bootstrap(): Promise<void> {
   const canvas = document.getElementById('render-canvas') as HTMLCanvasElement | null;
@@ -52,6 +53,9 @@ async function bootstrap(): Promise<void> {
     onCharacterChanged: (charId) => {
       hud?.syncCharacterUi(charId);
     },
+    onCharacterLoadingChanged: (loading) => {
+      hud?.syncCharacterLoadingUi(loading);
+    },
     onBackgroundChanged: (preset) => {
       hud?.syncBackgroundUi(preset);
     },
@@ -90,18 +94,33 @@ async function bootstrap(): Promise<void> {
     },
   });
 
+  // App-level window listeners; all removed again by teardown()
+  const appListeners = new AbortController();
+  const listenerOpts = { signal: appListeners.signal };
+
   // Capture unhandled runtime errors into the mobile Debug widget
   window.addEventListener('error', (e) => {
     sceneManager.recordError(e.message || 'Unknown script error');
-  });
+  }, listenerOpts);
   window.addEventListener('unhandledrejection', (e) => {
     sceneManager.recordError(String(e.reason || 'Unhandled promise rejection'));
-  });
+  }, listenerOpts);
   let envHud: EnvironmentHud | null = null;
-  window.addEventListener('beforeunload', () => {
+  let fpsMode: FpsModeHandle | null = null;
+  let tornDown = false;
+  const teardown = () => {
+    if (tornDown) return;
+    tornDown = true;
+    appListeners.abort();
+    // UI layers first (they hold references into the scene), then the scene/engine itself
+    fpsMode?.dispose();
     envHud?.dispose();
+    hud?.dispose();
+    delete window.__BALLISTICS_DEBUG__;
     sceneManager.dispose();
-  });
+    meleeAudioEngine.dispose();
+  };
+  window.addEventListener('beforeunload', teardown, listenerOpts);
 
   try {
     await sceneManager.initialize();
@@ -174,7 +193,7 @@ async function bootstrap(): Promise<void> {
     };
 
     sceneManager.startRenderLoop();
-    initFpsMode(sceneManager, canvas);
+    fpsMode = initFpsMode(sceneManager, canvas);
 
     if (loadingOverlay) {
       loadingOverlay.classList.add('hidden');

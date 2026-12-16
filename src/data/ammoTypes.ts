@@ -205,6 +205,9 @@ export const AMMO_TYPES: Record<AmmoTypeId, AmmoTypeSpec> = {
   },
 };
 
+/** Exponential velocity-decay constant of a 1 oz 12-gauge Foster slug (see `resolveWeaponSpec`). */
+const FOSTER_SLUG_VELOCITY_DECAY_PER_M = 0.0062;
+
 export function getCompatibleAmmoForCategory(category: WeaponCategory): AmmoTypeSpec[] {
   return Object.values(AMMO_TYPES).filter((a) => a.category === category);
 }
@@ -235,10 +238,21 @@ export function resolveWeaponSpec(base: WeaponSpec, ammoId: AmmoTypeId): WeaponS
   const muzzleVelocityMs = Math.round(base.muzzleVelocityMs * ammo.velocityMult);
 
   let projectileMassGrams = base.projectileMassGrams;
+  let velocityDecayPerMeter = base.velocityDecayPerMeter;
   if (ammo.isSlug) {
     projectileMassGrams = 28.4; // 1 oz 12G Foster Slug
+    // A 28 g slug cannot share the drag-per-mass of a 3.5 g buckshot sphere. Published Foster slug drop
+    // (1 oz, 1560 fps muzzle -> ~1175 fps at 50 yd) gives k = ln(1560/1175) / 45.72 m ≈ 0.0062 /m.
+    velocityDecayPerMeter = FOSTER_SLUG_VELOCITY_DECAY_PER_M;
   } else if (ammo.id === 'shotgun_birdshot') {
     projectileMassGrams = 1.15; // Fine birdshot pellet
+  }
+  if (!ammo.isSlug && base.category === 'shotgun' && projectileMassGrams !== base.projectileMassGrams) {
+    // Same-material lead spheres: drag decay k = ρ·Cd·A / (2m) ∝ d² / d³ ∝ m^(-1/3),
+    // so smaller pellets shed velocity faster than the 00-buck pellets the base constant was tuned for.
+    velocityDecayPerMeter = Number(
+      (base.velocityDecayPerMeter * Math.cbrt(base.projectileMassGrams / projectileMassGrams)).toFixed(5)
+    );
   }
 
   const muzzleEnergyJ = Math.round(
@@ -258,6 +272,7 @@ export function resolveWeaponSpec(base: WeaponSpec, ammoId: AmmoTypeId): WeaponS
     muzzleVelocityMs,
     projectileMassGrams,
     muzzleEnergyJ,
+    velocityDecayPerMeter,
     basePenetrationCm: Number((normalizedBasePen * ammo.penetrationMult).toFixed(1)),
     permanentCavityMm: Number((normalizedBasePerm * ammo.permCavityMult).toFixed(1)),
     temporaryCavityRadiusCm: Number((normalizedBaseTemp * ammo.tempCavityMult).toFixed(1)),

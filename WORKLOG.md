@@ -16,6 +16,30 @@
   vs an independent parity ground truth: over-cuts 145 → 15 (134 → 4 outside open-mesh heads); garment-texel arcs
   442 → 29; Chisa side legs 22.7 → 6.6 cm; Zhezhi garment-covered hips keep full depth (14.7–20 cm).
 
+## 2026-12-16 | fix: follow-up to #34 — melee load gating, switch race, teardown, floor labels, FPS lock/sway
+- Melee input + HUD buttons blocked while a character loads (`stabController.ts`, `slashController.ts`, `hud.ts`,
+  `BallisticsSceneManager.ts`, `main.ts`); `setCharacter()` returns `boolean` → no false success toast in the HUD.
+- Teardown removes every app listener: AbortController in `hud.ts` / `BallisticsSceneManager.ts` / `EnvironmentHud.ts`,
+  explicit removal in `FpsHud.ts`, `meleeAudioEngine.dispose()`, idempotent `teardown()` in `main.ts`.
+- `StudioPreset.ts`: floor distance labels read upright from the Inspect/FPS side (before/after screenshots).
+- `FpsInputManager.ts`: transient pointer-lock errors no longer disable lock for the session;
+  `FpsAimController.ts`: sway amplitude starts at 0 (no camera lurch on first FPS entry).
+- Verified `tsc` + `vite build`; each bug reproduced then re-checked in headless Chromium; CDP listener audit;
+  5-seed randomized UI fuzz (desktop + iPhone 13) with zero errors; no overflow at 320 px / landscape.
+
+## 2026-12-16 | fix: scientific realism audit — ballistics, melee & vitals (7 fixes)
+- `data/weapons.ts`, `types/index.ts`: `impactEnergyPerProjectileJ` + `patternRadiusM`; shotgun cone uses the declared
+  constant half-angle `spreadDeg` from a 9.3 mm shot column (was an angle growing with range).
+- `ballisticsEngine.ts`: pellet rays solved at the aim surface (camera-zoom independent); bone shards use per-pellet
+  energy; `fireRay({ measureDistance })`. `visceralPhysicsEngine.ts`: per-pellet exit energy.
+- `data/ammoTypes.ts`: birdshot drag ∝ m^(-1/3) (0.0123 /m), Foster slug 0.0062 /m (were the 00-buck 0.0085 /m).
+- `fps/FpsWeaponAdapter.ts`, `BallisticsSceneManager.ts`: FPS shots use the measured muzzle → entry range.
+- `medical/vitalsSimulator.ts`: per-pellet organ/zone wounds (limb pellets no longer dropped), catastrophic CNS hit
+  unconscious from t = 0; `cumulativeTraumaAnalyzer.ts` takes `totalBloodVolumeMl` (5,000 mL, matches the monitor).
+- Verified `tsc` + `vite build`; node sweeps (18 gun/ammo pairs × 0.05–50 m, vitals scenarios) and headless Chromium
+  (pattern radius vs camera zoom, stab 9 blades × 3 forces × 4 sites, slash grid on 4 characters). Slash far-wall clamp
+  and tuning items documented for review, not changed.
+
 ## 2026-12-15 | fix: autonomous bug-hunt — 6 verified runtime/UI fixes
 - `BallisticsSceneManager.ts`: canvas pointer released on mode change mid-gesture (tap-to-fire no longer blocked);
   camera presets lerp along the shortest `alpha` arc; shots ignored while a character switch is loading; stab/slash
