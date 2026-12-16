@@ -161,9 +161,18 @@ function drawScaleRings(tex: DynamicTexture, size: number, radiusM: number): voi
   c.globalAlpha = 0.75;
   c.font = `${Math.round(size * 0.022)}px sans-serif`;
   c.textAlign = 'center';
+  // Rotate 180° so the text's top faces the ring centre: it then reads upright for a viewer standing
+  // outside the ring looking in (Inspect camera and FPS spawn), instead of upside down. textBaseline
+  // 'top' keeps the glyphs in the same band just outside each ring.
+  c.textBaseline = 'top';
   for (let r = 1; r < radiusM; r += 1) {
-    c.fillText(`${r} m`, cx, cx - r * pxPerM - size * 0.008);
+    c.save();
+    c.translate(cx, cx - r * pxPerM - size * 0.008);
+    c.rotate(Math.PI);
+    c.fillText(`${r} m`, 0, 0);
+    c.restore();
   }
+  c.textBaseline = 'alphabetic';
   c.globalAlpha = 1;
   tex.update(true);
 }
