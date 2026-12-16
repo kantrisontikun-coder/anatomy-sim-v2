@@ -204,6 +204,21 @@ interface AlphaTexelCache {
 const TEXEL_CACHE_SIZE = 256;
 const texelCache = new WeakMap<Material, TexelCache | null>();
 const clothingAlphaCache = new WeakMap<Material, AlphaTexelCache | null>();
+/**
+ * Authored material alpha, captured when the texel caches are prepared at load (before any X-ray fade). X-ray mode
+ * rewrites `material.alpha` of every outer mesh (e.g. 0.28 x 0.65); hit tests must not see that, or every garment
+ * reads as sheer while X-ray is on (auto X-ray turns on after the first shot / slash).
+ */
+const authoredAlpha = new WeakMap<Material, number>();
+
+function rememberAuthoredAlpha(mat: Material): void {
+  if (!authoredAlpha.has(mat)) authoredAlpha.set(mat, Number.isFinite(mat.alpha) ? mat.alpha : 1);
+}
+
+/** Records the authored alpha of an outer character mesh's material (call at load, before any X-ray fade). */
+export function rememberAuthoredMaterialAlpha(mesh: AbstractMesh): void {
+  if (mesh.material) rememberAuthoredAlpha(mesh.material);
+}
 
 function albedoTextureOf(mat: Material | null): BaseTexture | null {
   if (!mat) return null;
@@ -231,6 +246,7 @@ async function waitTextureReady(tex: BaseTexture): Promise<void> {
 /** Reads the albedo texture of a mixed mesh once and keeps a 256² RGBA copy on the CPU. */
 export async function prepareMixedMeshTexels(mesh: AbstractMesh): Promise<void> {
   const mat = mesh.material;
+  if (mat) rememberAuthoredAlpha(mat);
   if (!mat || texelCache.has(mat)) return;
   texelCache.set(mat, null);
   const tex = albedoTextureOf(mat);
@@ -268,6 +284,7 @@ export async function prepareMixedMeshTexels(mesh: AbstractMesh): Promise<void> 
  */
 export async function prepareClothingAlphaTexels(mesh: AbstractMesh): Promise<void> {
   const mat = mesh.material;
+  if (mat) rememberAuthoredAlpha(mat);
   if (!mat || clothingAlphaCache.has(mat)) return;
   clothingAlphaCache.set(mat, null);
 
@@ -315,7 +332,8 @@ export function sampleMeshHitAlpha(pick: PickingInfo | null | undefined): number
   if (!pick || !mesh) return 0;
   const mat = mesh.material;
   if (!mat) return 1;
-  const baseAlpha = Number.isFinite(mat.alpha) ? Math.max(0, Math.min(1, mat.alpha)) : 1;
+  const authored = authoredAlpha.get(mat) ?? mat.alpha;
+  const baseAlpha = Number.isFinite(authored) ? Math.max(0, Math.min(1, authored)) : 1;
 
   const alphaEntry = clothingAlphaCache.get(mat);
   if (alphaEntry) {

@@ -1,6 +1,6 @@
 import {
   AbstractMesh, ArcRotateCamera, Color3, Curve3, DynamicTexture, Matrix, Mesh, MeshBuilder,
-  Observer, ParticleSystem, Quaternion, Ray, Scene, StandardMaterial, TransformNode, Vector3,
+  Observer, ParticleSystem, type PickingInfo, Quaternion, Ray, Scene, StandardMaterial, TransformNode, Vector3,
 } from '@babylonjs/core';
 import {
   type DismembermentController,
@@ -48,7 +48,8 @@ import {
   getCachedSlashWoundMaterial,
 } from './woundMaterials';
 import type { SlashKatanaPose } from './weaponModelController';
-import { multiPickFlesh, pickFirstFlesh } from './meshClassifier';
+import { isOpaqueGarmentHit, multiPickFlesh } from './meshClassifier';
+import { isBodyLayerShellMesh, pickOuterBodySurface } from './bodySurfacePick';
 export type { SlashKatanaPose, SliceFrameState, SlicePlan };
 
 export type QuickArcOrientation = 'horizontal' | 'diag_down' | 'diag_up';
@@ -646,6 +647,9 @@ export class SlashController {
                   : `แรงฟันถึงเกณฑ์ตัดขาดแขน-ขาได้ (${this.swingForceN} / ${MAX_SWING_FORCE_N} นิวตัน)`;
             return { canSever: true, hintTh: targetHint };
           }
+          // The previewed arc was evaluated and cannot sever (zone / coverage / plane): never fall through to the
+          // generic "force reached" hint, which promised a dismemberment this exact swing will not perform.
+          return { canSever: false, hintTh: null };
         }
       }
     }
@@ -825,7 +829,7 @@ export class SlashController {
     this.pauseAndHideReplayWeapon();
     this.activeQuickArc = orientation;
     const viewDir = ray.direction.clone().normalize();
-    const pick = this.runAtRestPose(() => pickFirstFlesh(this.scene, ray, isOuterBodyMesh));
+    const pick = this.runAtRestPose(() => this.pickSlashSurface(ray));
     if (!pick || !pick.hit || !isFiniteVec3(pick.pickedPoint)) return false;
     const rawN = pick.getNormal(true);
     const norm = isFiniteVec3(rawN) && rawN.lengthSquared() > 1e-6 ? rawN.normalize() : viewDir.scale(-1);
@@ -850,7 +854,7 @@ export class SlashController {
         if (dir.lengthSquared() < 1e-6) continue;
         const rayLen = dir.length() + 1.2;
         dir.normalize();
-        const pick = pickFirstFlesh(this.scene, new Ray(camPos, dir, rayLen), isOuterBodyMesh);
+        const pick = this.pickSlashSurface(new Ray(camPos, dir, rayLen));
         if (pick && pick.hit && isFiniteVec3(pick.pickedPoint)) {
           const rawN = pick.getNormal(true);
           const norm = isFiniteVec3(rawN) && rawN.lengthSquared() > 1e-6 ? rawN.normalize() : dir.scale(-1);
@@ -866,7 +870,7 @@ export class SlashController {
     if (rect.width > 0 && rect.height > 0) {
       const ray = this.scene.createPickingRay(rect.width * 0.5, rect.height * 0.48, null, this.camera, false);
       if (isFiniteVec3(ray.direction) && ray.direction.lengthSquared() > 1e-8) {
-        const pick = pickFirstFlesh(this.scene, ray, isOuterBodyMesh);
+        const pick = this.pickSlashSurface(ray);
         if (pick && pick.hit && isFiniteVec3(pick.pickedPoint)) {
           const rawN = pick.getNormal(true);
           const norm = isFiniteVec3(rawN) && rawN.lengthSquared() > 1e-6 ? rawN.normalize() : ray.direction.scale(-1).normalize();
@@ -1605,11 +1609,16 @@ export class SlashController {
     return this.callbacks.withRestPose ? this.callbacks.withRestPose(fn) : fn();
   }
 
+  /** Outer body surface along `ray` for arc sampling (quick arcs, drawn strokes, FPS anchor); see bodySurfacePick.ts */
+  private pickSlashSurface(ray: Ray): PickingInfo | null {
+    return pickOuterBodySurface(this.scene, ray, isOuterBodyMesh, this.organsRig);
+  }
+
   private sampleDrawHitAt(clientX: number, clientY: number): void {
     const rect = this.canvas.getBoundingClientRect();
     const ray = this.scene.createPickingRay(clientX - rect.left, clientY - rect.top, null, this.camera, false);
     if (!isFiniteVec3(ray.direction) || ray.direction.lengthSquared() < 1e-8) return;
-    const pick = this.runAtRestPose(() => pickFirstFlesh(this.scene, ray, isOuterBodyMesh));
+    const pick = this.runAtRestPose(() => this.pickSlashSurface(ray));
     if (!pick || !pick.hit || !isFiniteVec3(pick.pickedPoint)) {
       if (this.activeRun.length > 0) { this.strokeRuns.push(this.activeRun); this.activeRun = []; }
       return;
@@ -1650,7 +1659,7 @@ export class SlashController {
     const rect = this.canvas.getBoundingClientRect();
     const ray = this.scene.createPickingRay(clientX - rect.left, clientY - rect.top, null, this.camera, false);
     if (!isFiniteVec3(ray.direction) || ray.direction.lengthSquared() < 1e-8) return;
-    const pick = this.runAtRestPose(() => pickFirstFlesh(this.scene, ray, isOuterBodyMesh));
+    const pick = this.runAtRestPose(() => this.pickSlashSurface(ray));
     if (!pick || !pick.hit || !isFiniteVec3(pick.pickedPoint)) return;
     const rawN = pick.getNormal(true);
     const norm = isFiniteVec3(rawN) && rawN.lengthSquared() > 1e-6 ? rawN.normalize() : ray.direction.scale(-1).normalize();
@@ -1669,44 +1678,94 @@ export class SlashController {
         : orientation === 'diag_up' ? camRight.scale(0.76).add(camUp.scale(0.65)).normalize()
           : camRight.clone();
 
-    const runs: RawArcSample[][] = [];
-    let currentRun: RawArcSample[] = [];
+    // Each run remembers the sweep parameter of its first/last sample and whether the sample just outside it
+    // missed the body (a silhouette edge, refined below) or was split off by an air-gap jump (left as is).
+    interface QuickArcRun { samples: RawArcSample[]; u0: number; u1: number; missBefore: boolean; missAfter: boolean }
+    const SAMPLE_COUNT = 25;
+    const originAt = (u: number): Vector3 => anchorPoint.add(sweepAxis.scale((u - 0.5) * spanWorld)).subtract(v.scale(0.24));
+    const sampleAt = (u: number): RawArcSample | null => {
+      const pick = this.pickSlashSurface(new Ray(originAt(u), v, 0.59));
+      if (!pick || !pick.hit || !isFiniteVec3(pick.pickedPoint)) return null;
+      const rawN = pick.getNormal(true);
+      const norm = isFiniteVec3(rawN) && rawN.lengthSquared() > 1e-6 ? rawN.normalize() : v.scale(-1);
+      return { point: pick.pickedPoint.clone(), normal: norm };
+    };
+
+    const runs: QuickArcRun[] = [];
+    let currentRun: QuickArcRun | null = null;
+    let prevMissed = true;
+    let bestRun: QuickArcRun | null = null;
     this.runAtRestPose(() => {
-      for (let i = 0; i < 25; i++) {
-        const origin = anchorPoint.add(sweepAxis.scale((i / 24 - 0.5) * spanWorld)).subtract(v.scale(0.24));
-        const pick = pickFirstFlesh(this.scene, new Ray(origin, v, 0.59), isOuterBodyMesh);
-        if (!pick || !pick.hit || !isFiniteVec3(pick.pickedPoint)) {
-          if (currentRun.length > 0) { runs.push(currentRun); currentRun = []; }
+      for (let i = 0; i < SAMPLE_COUNT; i++) {
+        const u = i / (SAMPLE_COUNT - 1);
+        const sample = sampleAt(u);
+        if (!sample) {
+          if (currentRun) { currentRun.missAfter = true; runs.push(currentRun); currentRun = null; }
+          prevMissed = true;
           continue;
         }
-        const pt = pick.pickedPoint.clone();
-        const rawN = pick.getNormal(true);
-        const norm = isFiniteVec3(rawN) && rawN.lengthSquared() > 1e-6 ? rawN.normalize() : v.scale(-1);
-        if (currentRun.length > 0) {
-          const d = Vector3.Distance(currentRun[currentRun.length - 1].point, pt);
-          if (d < MIN_HIT_SPACING_WORLD) continue;
-          if (d > MAX_CONTIGUOUS_GAP_WORLD) { runs.push(currentRun); currentRun = [{ point: pt, normal: norm }]; continue; }
+        if (currentRun) {
+          const d = Vector3.Distance(currentRun.samples[currentRun.samples.length - 1].point, sample.point);
+          if (d < MIN_HIT_SPACING_WORLD) { prevMissed = false; continue; }
+          if (d > MAX_CONTIGUOUS_GAP_WORLD) {
+            runs.push(currentRun);
+            currentRun = { samples: [sample], u0: u, u1: u, missBefore: false, missAfter: false };
+            prevMissed = false;
+            continue;
+          }
+          currentRun.samples.push(sample);
+          currentRun.u1 = u;
+        } else {
+          currentRun = { samples: [sample], u0: u, u1: u, missBefore: prevMissed && i > 0, missAfter: false };
         }
-        currentRun.push({ point: pt, normal: norm });
+        prevMissed = false;
+      }
+      if (currentRun) runs.push(currentRun);
+
+      let bestScore = -Infinity;
+      for (const r of runs) {
+        if (r.samples.length < 2) continue;
+        let minD = Infinity, len = 0;
+        for (let i = 0; i < r.samples.length; i++) {
+          minD = Math.min(minD, Vector3.Distance(r.samples[i].point, anchorPoint));
+          if (i > 0) len += Vector3.Distance(r.samples[i - 1].point, r.samples[i].point);
+        }
+        if (len - minD * 2.5 > bestScore) { bestScore = len - minD * 2.5; bestRun = r; }
+      }
+
+      // Silhouette-edge refinement: the 1 cm sweep step drops up to ~1 cm at each side of a limb, which is a large
+      // share of a 7-10 cm shin / forearm (coverage for dismemberment). Bisect toward the miss to find the real edge.
+      const step = 1 / (SAMPLE_COUNT - 1);
+      const refineEdge = (inU: number, outU: number, edge: RawArcSample): RawArcSample | null => {
+        let lo = inU, hi = outU;
+        let best: RawArcSample | null = null;
+        for (let k = 0; k < 4; k++) {
+          const mid = (lo + hi) * 0.5;
+          const s = sampleAt(mid);
+          if (s && Vector3.Distance(s.point, edge.point) <= MAX_CONTIGUOUS_GAP_WORLD) { best = s; lo = mid; } else { hi = mid; }
+        }
+        return best && Vector3.Distance(best.point, edge.point) >= 0.002 ? best : null;
+      };
+      const chosen = bestRun as QuickArcRun | null;
+      if (chosen && chosen.samples.length >= 2) {
+        if (chosen.missBefore) {
+          const e = refineEdge(chosen.u0, chosen.u0 - step, chosen.samples[0]);
+          if (e) chosen.samples.unshift(e);
+        }
+        if (chosen.missAfter) {
+          const e = refineEdge(chosen.u1, chosen.u1 + step, chosen.samples[chosen.samples.length - 1]);
+          if (e) chosen.samples.push(e);
+        }
       }
     });
-    if (currentRun.length > 0) runs.push(currentRun);
 
-    let bestRun: RawArcSample[] = [], bestScore = -Infinity;
-    for (const r of runs) {
-      if (r.length < 2) continue;
-      let minD = Infinity, len = 0;
-      for (let i = 0; i < r.length; i++) {
-        minD = Math.min(minD, Vector3.Distance(r[i].point, anchorPoint));
-        if (i > 0) len += Vector3.Distance(r[i - 1].point, r[i].point);
-      }
-      if (len - minD * 2.5 > bestScore) { bestScore = len - minD * 2.5; bestRun = r; }
-    }
-    if (bestRun.length < 2) {
+    const finalRun = bestRun as QuickArcRun | null;
+    if (!finalRun || finalRun.samples.length < 2) {
       this.callbacks.onMessage?.('พื้นที่แคบเกินไปสำหรับแนวฟันด่วน — ลองแตะลำตัวหรือกดวาดเส้นฟัน');
       return;
     }
-    this.rawArc = bestRun;
+    const bestSamples = finalRun.samples;
+    this.rawArc = bestSamples;
     this.rawCameraViewDir = v;
     this.rebuildClampedPreviewFromRawArc();
   }
@@ -2214,158 +2273,179 @@ export class SlashController {
     if (sweepFwd.lengthSquared() < 1e-6) return fallback();
     sweepFwd.normalize();
 
-    // Prefer bare body/skin meshes (filtering out ribbons/belts/flowers); fall back to outer body if clothed
-    const probeStart = midPt.subtract(sweepFwd.scale(0.22));
-    const fwdRay = new Ray(probeStart, sweepFwd, 0.78);
-    let bodyPred: (m: AbstractMesh) => boolean = isBareSkinBodyMesh;
-    let fwdHits = multiPickFlesh(this.scene, fwdRay, bodyPred)
-      .filter((h) => Boolean(h.hit && h.pickedMesh && isFiniteVec3(h.pickedPoint) && h.distance >= 0.01))
-      .sort((a, b) => a.distance - b.distance);
-
-    if (fwdHits.length === 0) {
-      bodyPred = isOuterBodyMesh;
-      fwdHits = multiPickFlesh(this.scene, fwdRay, bodyPred)
+    // Surface tiers, first success wins: bare skin (no ribbons / belts / flowers), any flesh, then the body-layer
+    // garment surface (Qingxiao `Up` / `Down Sock`, Zhezhi dress / stocking texels) where the GLB has no skin.
+    const fleshTier = (pred: (m: AbstractMesh) => boolean) => (ray: Ray): PickingInfo[] => multiPickFlesh(this.scene, ray, pred);
+    const shellTier = (ray: Ray): PickingInfo[] =>
+      (this.scene.multiPickWithRay(ray, isBodyLayerShellMesh) ?? []).filter((h) => h.hit && isOpaqueGarmentHit(h));
+    const tiers = [fleshTier(isBareSkinBodyMesh), fleshTier(isOuterBodyMesh), shellTier];
+    const attempt = (pickAll: (ray: Ray) => PickingInfo[]): {
+      dirs: Vector3[];
+      rawPts: (Vector3 | null)[];
+      rawNorms: (Vector3 | null)[];
+      radii: number[];
+      sampleCount: number;
+      M: Vector3;
+      R: number;
+      V: Vector3;
+    } | null => {
+      const pickNearest = (ray: Ray): PickingInfo | null => {
+        let best: PickingInfo | null = null;
+        for (const h of pickAll(ray)) if (h.hit && (!best || h.distance < best.distance)) best = h;
+        return best;
+      };
+      const probeStart = midPt.subtract(sweepFwd.scale(0.22));
+      const fwdRay = new Ray(probeStart, sweepFwd, 0.78);
+      const fwdHits = pickAll(fwdRay)
         .filter((h) => Boolean(h.hit && h.pickedMesh && isFiniteVec3(h.pickedPoint) && h.distance >= 0.01))
         .sort((a, b) => a.distance - b.distance);
-    }
-    if (fwdHits.length === 0) return fallback();
+      if (fwdHits.length === 0) return null;
 
-    // Find P_in closest to midPt along the forward ray
-    let pInHit = fwdHits[0];
-    let bestInDist = Vector3.Distance(pInHit.pickedPoint!, midPt);
-    for (let i = 1; i < fwdHits.length; i++) {
-      const d = Vector3.Distance(fwdHits[i].pickedPoint!, midPt);
-      if (d < bestInDist) {
-        bestInDist = d;
-        pInHit = fwdHits[i];
+      // Find P_in closest to midPt along the forward ray
+      let pInHit = fwdHits[0];
+      let bestInDist = Vector3.Distance(pInHit.pickedPoint!, midPt);
+      for (let i = 1; i < fwdHits.length; i++) {
+        const d = Vector3.Distance(fwdHits[i].pickedPoint!, midPt);
+        if (d < bestInDist) {
+          bestInDist = d;
+          pInHit = fwdHits[i];
+        }
       }
-    }
-    if (bestInDist > 0.085) return fallback();
-    const pIn = pInHit.pickedPoint!.clone();
+      if (bestInDist > 0.085) return null;
+      const pIn = pInHit.pickedPoint!.clone();
 
-    // Find opposite-side exit P_out via reverse ray (hits exterior back faces reliably on single-sided meshes!)
-    // Cap probe distance to 0.40 m so we stay strictly on the local body segment and ignore distant limbs.
-    const revOrigin = pIn.add(sweepFwd.scale(0.40));
-    const revRay = new Ray(revOrigin, sweepFwd.scale(-1), 0.38);
-    const revHits = multiPickFlesh(this.scene, revRay, bodyPred)
-      .filter((h) => Boolean(h.hit && h.pickedMesh && isFiniteVec3(h.pickedPoint)))
-      .sort((a, b) => a.distance - b.distance);
+      // Find opposite-side exit P_out via reverse ray (hits exterior back faces reliably on single-sided meshes!)
+      // Cap probe distance to 0.40 m so we stay strictly on the local body segment and ignore distant limbs.
+      const revOrigin = pIn.add(sweepFwd.scale(0.40));
+      const revRay = new Ray(revOrigin, sweepFwd.scale(-1), 0.38);
+      const revHits = pickAll(revRay)
+        .filter((h) => Boolean(h.hit && h.pickedMesh && isFiniteVec3(h.pickedPoint)))
+        .sort((a, b) => a.distance - b.distance);
 
-    // Choose the exit hit closest to pIn along the contiguous segment (thickness 4.5 cm .. 36 cm)
-    let pOut: Vector3 | null = null;
-    for (let i = revHits.length - 1; i >= 0; i--) {
-      const pt = revHits[i].pickedPoint!;
-      const thick = Vector3.Dot(pt.subtract(pIn), sweepFwd);
-      if (thick >= 0.045 && thick <= 0.36) {
-        pOut = pt.clone();
-        break;
-      }
-    }
-    // Fallback: check forward multiPick hits past pIn if reverse ray missed
-    if (!pOut) {
-      for (let i = 0; i < fwdHits.length; i++) {
-        const pt = fwdHits[i].pickedPoint!;
+      // Choose the exit hit closest to pIn along the contiguous segment (thickness 4.5 cm .. 36 cm)
+      let pOut: Vector3 | null = null;
+      for (let i = revHits.length - 1; i >= 0; i--) {
+        const pt = revHits[i].pickedPoint!;
         const thick = Vector3.Dot(pt.subtract(pIn), sweepFwd);
         if (thick >= 0.045 && thick <= 0.36) {
           pOut = pt.clone();
+          break;
         }
       }
-    }
-    if (!pOut) return fallback();
-
-    const M = pIn.add(pOut).scale(0.5);
-    const R = Vector3.Distance(pIn, pOut) * 0.5;
-    if (!Number.isFinite(R) || R < 0.022 || R > 0.22) return fallback();
-
-    // Build orthonormal basis (U, V) strictly in the cut plane:
-    // U points from center M toward entry P_in (angle = 0); V aligns with user's slash sweep direction.
-    const U = pIn.subtract(M);
-    if (U.lengthSquared() < 1e-8) return fallback();
-    U.normalize();
-    const V = Vector3.Cross(planeNormal, U);
-    if (V.lengthSquared() < 1e-8) return fallback();
-    V.normalize();
-
-    const primarySweep = result.arcPoints[nOrig - 1].subtract(result.arcPoints[0]);
-    if (Vector3.Dot(V, primarySweep) < 0) {
-      V.scaleInPlace(-1);
-    }
-
-    // Measure drawn front arc angles around M
-    const startRel = result.arcPoints[0].subtract(M);
-    const endRel = result.arcPoints[nOrig - 1].subtract(M);
-    let thetaStart = Math.atan2(Vector3.Dot(startRel, V), Vector3.Dot(startRel, U));
-    let thetaEnd = Math.atan2(Vector3.Dot(endRel, V), Vector3.Dot(endRel, U));
-    if (thetaStart > thetaEnd) {
-      const tmp = thetaStart;
-      thetaStart = thetaEnd;
-      thetaEnd = tmp;
-    }
-
-    // Determine exact angular arc penetrated by cutDepth:
-    // Shallow (< 25% thickness) stays on front drawn arc; deeper cuts wrap front -> side -> back!
-    const depthWorld = Math.max(0.004, result.maxDepthCm * SLASH_CM_TO_WORLD);
-    const penFrac = Math.max(0, Math.min(1, depthWorld / Math.max(0.04, 2 * R)));
-    let arcMin = thetaStart;
-    let arcMax = thetaEnd;
-    if (penFrac >= 0.25) {
-      const cosHalf = Math.max(-0.985, Math.min(1, 1 - depthWorld / Math.max(0.025, R)));
-      const penHalfAngle = Math.acos(cosHalf);
-      const wrapHalf = Math.min(Math.PI * 0.96, Math.max(Math.abs(thetaStart), Math.abs(thetaEnd), penHalfAngle));
-      arcMin = -wrapHalf;
-      arcMax = wrapHalf;
-    }
-
-    const totalArcRad = Math.max(0.25, arcMax - arcMin);
-    const sampleCount = Math.max(24, Math.min(46, Math.round((totalArcRad / Math.PI) * 26)));
-
-    const dirs: Vector3[] = [];
-    const radii: number[] = new Array<number>(sampleCount).fill(NaN);
-    const rawPts: (Vector3 | null)[] = new Array<Vector3 | null>(sampleCount).fill(null);
-    const rawNorms: (Vector3 | null)[] = new Array<Vector3 | null>(sampleCount).fill(null);
-
-    const probeStartOffset = R + 0.12;
-    const probeLen = R + 0.115;
-    let validCount = 0;
-
-    for (let i = 0; i < sampleCount; i++) {
-      const frac = i / (sampleCount - 1);
-      const theta = arcMin + frac * totalArcRad;
-      const cosT = Math.cos(theta);
-      const sinT = Math.sin(theta);
-      const dir = new Vector3(
-        U.x * cosT + V.x * sinT,
-        U.y * cosT + V.y * sinT,
-        U.z * cosT + V.z * sinT
-      ).normalize();
-      dirs.push(dir);
-
-      const rayOrigin = M.add(dir.scale(probeStartOffset));
-      const inwardRay = new Ray(rayOrigin, dir.scale(-1), probeLen);
-      const hit = pickFirstFlesh(this.scene, inwardRay, bodyPred);
-      if (hit && hit.hit && isFiniteVec3(hit.pickedPoint)) {
-        const pt = hit.pickedPoint;
-        const r = Vector3.Dot(pt.subtract(M), dir);
-        // Reject hits on distant limbs or wild background geometry
-        if (Number.isFinite(r) && r >= R * 0.28 && r <= R * 1.55) {
-          radii[i] = r;
-          rawPts[i] = pt.clone();
-          const hn = hit.getNormal(true);
-          if (isFiniteVec3(hn) && hn.lengthSquared() > 1e-6) {
-            const nVec = hn.clone().normalize();
-            if (Vector3.Dot(nVec, dir) < 0) nVec.scaleInPlace(-1);
-            rawNorms[i] = nVec;
-          } else {
-            rawNorms[i] = dir.clone();
+      // Fallback: check forward multiPick hits past pIn if reverse ray missed
+      if (!pOut) {
+        for (let i = 0; i < fwdHits.length; i++) {
+          const pt = fwdHits[i].pickedPoint!;
+          const thick = Vector3.Dot(pt.subtract(pIn), sweepFwd);
+          if (thick >= 0.045 && thick <= 0.36) {
+            pOut = pt.clone();
           }
-          validCount++;
         }
       }
-    }
+      if (!pOut) return null;
 
-    if (validCount < Math.max(6, Math.floor(sampleCount * 0.45))) {
-      return fallback();
+      const M = pIn.add(pOut).scale(0.5);
+      const R = Vector3.Distance(pIn, pOut) * 0.5;
+      if (!Number.isFinite(R) || R < 0.022 || R > 0.22) return null;
+
+      // Build orthonormal basis (U, V) strictly in the cut plane:
+      // U points from center M toward entry P_in (angle = 0); V aligns with user's slash sweep direction.
+      const U = pIn.subtract(M);
+      if (U.lengthSquared() < 1e-8) return null;
+      U.normalize();
+      const V = Vector3.Cross(planeNormal, U);
+      if (V.lengthSquared() < 1e-8) return null;
+      V.normalize();
+
+      const primarySweep = result.arcPoints[nOrig - 1].subtract(result.arcPoints[0]);
+      if (Vector3.Dot(V, primarySweep) < 0) {
+        V.scaleInPlace(-1);
+      }
+
+      // Measure drawn front arc angles around M
+      const startRel = result.arcPoints[0].subtract(M);
+      const endRel = result.arcPoints[nOrig - 1].subtract(M);
+      let thetaStart = Math.atan2(Vector3.Dot(startRel, V), Vector3.Dot(startRel, U));
+      let thetaEnd = Math.atan2(Vector3.Dot(endRel, V), Vector3.Dot(endRel, U));
+      if (thetaStart > thetaEnd) {
+        const tmp = thetaStart;
+        thetaStart = thetaEnd;
+        thetaEnd = tmp;
+      }
+
+      // Determine exact angular arc penetrated by cutDepth:
+      // Shallow (< 25% thickness) stays on front drawn arc; deeper cuts wrap front -> side -> back!
+      const depthWorld = Math.max(0.004, result.maxDepthCm * SLASH_CM_TO_WORLD);
+      const penFrac = Math.max(0, Math.min(1, depthWorld / Math.max(0.04, 2 * R)));
+      let arcMin = thetaStart;
+      let arcMax = thetaEnd;
+      if (penFrac >= 0.25) {
+        const cosHalf = Math.max(-0.985, Math.min(1, 1 - depthWorld / Math.max(0.025, R)));
+        const penHalfAngle = Math.acos(cosHalf);
+        const wrapHalf = Math.min(Math.PI * 0.96, Math.max(Math.abs(thetaStart), Math.abs(thetaEnd), penHalfAngle));
+        arcMin = -wrapHalf;
+        arcMax = wrapHalf;
+      }
+
+      const totalArcRad = Math.max(0.25, arcMax - arcMin);
+      const sampleCount = Math.max(24, Math.min(46, Math.round((totalArcRad / Math.PI) * 26)));
+
+      const dirs: Vector3[] = [];
+      const radii: number[] = new Array<number>(sampleCount).fill(NaN);
+      const rawPts: (Vector3 | null)[] = new Array<Vector3 | null>(sampleCount).fill(null);
+      const rawNorms: (Vector3 | null)[] = new Array<Vector3 | null>(sampleCount).fill(null);
+
+      const probeStartOffset = R + 0.12;
+      const probeLen = R + 0.115;
+      let validCount = 0;
+
+      for (let i = 0; i < sampleCount; i++) {
+        const frac = i / (sampleCount - 1);
+        const theta = arcMin + frac * totalArcRad;
+        const cosT = Math.cos(theta);
+        const sinT = Math.sin(theta);
+        const dir = new Vector3(
+          U.x * cosT + V.x * sinT,
+          U.y * cosT + V.y * sinT,
+          U.z * cosT + V.z * sinT
+        ).normalize();
+        dirs.push(dir);
+
+        const rayOrigin = M.add(dir.scale(probeStartOffset));
+        const inwardRay = new Ray(rayOrigin, dir.scale(-1), probeLen);
+        const hit = pickNearest(inwardRay);
+        if (hit && hit.hit && isFiniteVec3(hit.pickedPoint)) {
+          const pt = hit.pickedPoint;
+          const r = Vector3.Dot(pt.subtract(M), dir);
+          // Reject hits on distant limbs or wild background geometry
+          if (Number.isFinite(r) && r >= R * 0.28 && r <= R * 1.55) {
+            radii[i] = r;
+            rawPts[i] = pt.clone();
+            const hn = hit.getNormal(true);
+            if (isFiniteVec3(hn) && hn.lengthSquared() > 1e-6) {
+              const nVec = hn.clone().normalize();
+              if (Vector3.Dot(nVec, dir) < 0) nVec.scaleInPlace(-1);
+              rawNorms[i] = nVec;
+            } else {
+              rawNorms[i] = dir.clone();
+            }
+            validCount++;
+          }
+        }
+      }
+
+      if (validCount < Math.max(6, Math.floor(sampleCount * 0.45))) {
+        return null;
+      }
+      return { dirs, rawPts, rawNorms, radii, sampleCount, M, R, V };
+    };
+    let wrap: ReturnType<typeof attempt> = null;
+    for (const tier of tiers) {
+      wrap = attempt(tier);
+      if (wrap) break;
     }
+    if (!wrap) return fallback();
+    const { dirs, rawPts, rawNorms, radii, sampleCount, M, R, V } = wrap;
 
     // Outlier rejection: suppress sudden radial spikes (e.g. belt buckles / clothing folds) using local median
     const cleanRadii = radii.slice();
