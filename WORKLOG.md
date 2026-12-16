@@ -1,6 +1,17 @@
 # Agent Worklog
 > Newest entries at the top. Each entry mirrors its corresponding Pull Request.
 
+## 2026-12-16 | fix: follow-up to #34 — melee load gating, switch race, teardown, floor labels, FPS lock/sway
+- Melee input + HUD buttons blocked while a character loads (`stabController.ts`, `slashController.ts`, `hud.ts`,
+  `BallisticsSceneManager.ts`, `main.ts`); `setCharacter()` returns `boolean` → no false success toast in the HUD.
+- Teardown removes every app listener: AbortController in `hud.ts` / `BallisticsSceneManager.ts` / `EnvironmentHud.ts`,
+  explicit removal in `FpsHud.ts`, `meleeAudioEngine.dispose()`, idempotent `teardown()` in `main.ts`.
+- `StudioPreset.ts`: floor distance labels read upright from the Inspect/FPS side (before/after screenshots).
+- `FpsInputManager.ts`: transient pointer-lock errors no longer disable lock for the session;
+  `FpsAimController.ts`: sway amplitude starts at 0 (no camera lurch on first FPS entry).
+- Verified `tsc` + `vite build`; each bug reproduced then re-checked in headless Chromium; CDP listener audit;
+  5-seed randomized UI fuzz (desktop + iPhone 13) with zero errors; no overflow at 320 px / landscape.
+
 ## 2026-12-15 | fix: autonomous bug-hunt — 6 verified runtime/UI fixes
 - `BallisticsSceneManager.ts`: canvas pointer released on mode change mid-gesture (tap-to-fire no longer blocked);
   camera presets lerp along the shortest `alpha` arc; shots ignored while a character switch is loading; stab/slash

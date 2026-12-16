@@ -1,30 +1,35 @@
 # Handoff State
-- **Last Updated:** 2026-12-15
-- **Base Commit:** `dc80c03` (`origin/main` — post PR #33 cathedral/shrine environments)
-- **Branch:** `claude/brave-mccarthy-nris15` (session-assigned branch name; Draft PR into `main`)
+- **Last Updated:** 2026-12-16
+- **Base Commit:** `9cf34ac` (`origin/main` — post PR #34 bug-hunt pass)
+- **Branch:** `claude/brave-mccarthy-nris15` (session-assigned; restarted from `main` after #34 merged; new Draft PR)
 - **Build Status:** Passing (`npx tsc --noEmit` + `npm run build`); headless Chromium (desktop 1366×800, iPhone 13,
   320×568, 844×390 landscape) with zero page errors.
 - **Live URL:** `https://kantrisontikun-coder.github.io/anatomy-sim-v2/` (inferred from Pages workflow)
 
 ## Current State
-`main` has PR #23–#33 (SlicePlan, viscoelastic plugin, `src/fps/`, `src/environment/` with 8 presets, prefix classifier +
-Cantarella). This branch is a **bug-hunt pass** — six small, verified fixes, no features or refactors:
+`main` has PR #23–#34. PR #34 (merged) fixed 6 runtime/UI bugs (tap-to-fire pointer leak, FPS load-failure toast,
+shortest-arc camera presets, shots ignored during a character swap, aim-mode orbit re-attach, stale melee aim).
+This branch is the follow-up pass — the 4 review items from #34 plus 2 more bugs from a wider scan:
 
-1. `BallisticsSceneManager` canvas pointers: pointer is released even if the simulator mode changed mid-gesture
-   (stale entry used to block tap-to-fire; permanently on touch).
-2. `CameraModeController.selectCharacter`: failed GLB load no longer leaks an unhandled rejection; failure toast shows.
-3. `setCameraPreset`: animated presets lerp along the shortest `alpha` arc (no multi-revolution spins after orbiting).
-4. `fireAtScreenPoint` / `fireAlongRay`: return `null` while `characterSwitchInFlight` (no phantom shot on new character).
-5. `SlashController.resetSession`: re-attaches the orbit camera only when slash mode is enabled (Reset / character swap
-   in firearm aim mode used to re-enable one-finger orbit).
-6. `setCharacter`: stab/slash sessions are reset again after the new model replaces the old one (stale aim on the
-   outgoing model no longer arms the Stab button).
+1. **Melee during character load:** `StabController` / `SlashController` take an `isInputBlocked` callback
+   (= `characterSwitchInFlight`) gating aim, draw, quick-arc and execute; `onCharacterLoadingChanged` drives
+   `hud.syncCharacterLoadingUi()` which disables stab/slash execute, draw and top-bar action buttons.
+2. **Character switch race:** `setCharacter()` now resolves `boolean` (`false` = ignored, another swap in flight);
+   the Inspect HUD shows a "still loading" toast and resets its selector instead of a false success toast.
+3. **Teardown:** single idempotent `teardown()` in `main.ts` (FPS → env HUD → HUD → debug API → scene → audio unlock).
+   `hud.ts` + `BallisticsSceneManager` + `EnvironmentHud` bind listeners to an `AbortController`; `FpsHud` removes
+   explicitly. Fragments re-rendered via `innerHTML` (ammo grid, layer list, trauma monitor) intentionally bind
+   without the signal so it never pins discarded nodes.
+4. **Studio floor labels** (`StudioPreset.ts`): rotated 180° so `1 m`… read upright from outside the ring.
+5. **FPS pointer lock** (`FpsInputManager.ts`): errors after a successful lock are transient (1.2 s drag-look
+   cooldown, then re-lock) instead of disabling pointer lock for the whole session.
+6. **FPS sway** (`FpsAimController.ts`): `swayAmp` starts at 0 (was 1 rad → ~35° camera lurch on first FPS entry).
 
 ## Verification Notes (headless Chromium, SwiftShader)
-- Each fix reproduced first, then re-verified (DOM state, scene counters and screenshots); see PR body for numbers.
-- Leak probes: 2× character round trips, 3× shoot/reset, 2× stab+slash/reset, 2× all 8 environments — scene
-  meshes/materials/textures/observers return to baseline (melee adds a one-time +5 mats/+4 tex shared cache).
-- All 7 firearms × ammo × 0.05–50 m: no NaN/undefined/Infinity in HUD/report text.
+- Each bug reproduced first, then re-verified (DOM state, scene counters, CDP listener counts, screenshots).
+- CDP `getEventListeners` after teardown: 0 app listeners on window/document/canvas/`#hud-root`.
+- Randomized UI fuzzer (5 seeds, ~410 actions, desktop + iPhone 13): 0 page/console errors, consistent end state.
+- Leak probes (character swaps, shoot/stab/slash + reset, 8 environments) return to baseline (see PR #34).
 
 ## Key Integration Invariants
 - **`Y = 0` Ground Lock:** environment floors and `FpsMovement` share `Y = 0`; character loader grounds feet at `Y = 0`.
@@ -32,22 +37,19 @@ Cantarella). This branch is a **bug-hunt pass** — six small, verified fixes, n
 - **Raycast Safety:** env meshes, FPS viewmodels/laser and `cosmetic` character meshes are non-pickable.
 - **Character swap window:** while `characterSwitchInFlight` the render loop is paused and firearm shots are ignored.
 - **Orbit camera ownership:** firearm `aim` = detached; `orbit`/stab/slash = attached; FPS re-detaches every frame.
+- **Character swap window:** stab/slash input and HUD melee buttons are also blocked; `setCharacter()` returns `false`
+  when ignored because another swap is loading.
+- **Listener ownership:** anything added to a long-lived target must be removed in its owner's `dispose()`
+  (AbortController signal or explicit removal); never bind the signal to nodes that get re-rendered.
 
 ## Protected & Do-Not-Break Rules
 - Preserve mobile layout/touch controls (Inspect + FPS), Kill-Cam, Stab/Slash modes, `public/models/*.glb`, `vite.config.ts`,
   `tsconfig.json`, `.github/workflows/deploy.yml`, `index.html`, `src/shaders/`, `src/environment/`.
 
-## Known Risks / Next Steps (Needs Human Review)
-- **Medium — melee executed during a character load:** stab/slash taps are not blocked while a GLB loads. Aim/preview is
-  now cleared after the swap, but a stab *executed* in that window may still leave a vitals/trauma record. Suggested:
-  expose `isCharacterSwitchInFlight()` and gate stab/slash pointer + execute paths (or disable melee buttons) during load.
-- **Low — Inspect HUD `switchCharacter`:** `setCharacter` silently returns if another switch is in flight; the HUD then
-  shows a success toast. Unreachable today (Inspect HUD hidden in FPS) but fragile; consider returning a boolean.
-- **Low — page-lifetime listeners:** `BallisticsSceneManager` (window resize, canvas pointers), `hud.ts` (86 adds, 0 removes),
-  `EnvironmentHud` never remove listeners. Fine while they live for the whole page; fix before any re-mount/HMR use.
-- **Cosmetic:** Studio floor distance labels (`1 m`…) read upside down from the FPS spawn point.
+## Known Risks / Next Steps
+- Kill-Cam touch tracking keeps a pointer if it is released off-canvas (minor: next tap pauses Auto-Follow once).
 - Cantarella height includes headpiece (~1.58 m crown); shared materials across roles (fix in re-export).
-- Real-device QA still needed: slow-mo slice + viscoelastic on `SUIT_TIGHT_*`; frame-time-capped melee animations
-  look very slow under SwiftShader (~1 fps) — expected, but confirm on low-end phones.
+- Real-device QA still needed: Esc + quick click pointer re-lock in desktop Chrome/Safari; slow-mo slice + viscoelastic
+  on `SUIT_TIGHT_*`; frame-time-capped melee animations look very slow under SwiftShader (~1 fps) — expected.
 - Headless tests need the Draco decoder: route `cdn.babylonjs.com` to `node_modules/@babylonjs/core/assets/Draco/`.
 - **Next Planned Milestone:** Havok Ragdoll physics prototype in an isolated sandbox module.
