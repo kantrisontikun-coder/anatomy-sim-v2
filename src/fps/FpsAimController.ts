@@ -24,7 +24,8 @@ export class FpsAimController {
   private stamina: number = FPS_CONFIG.holdBreathMaxS;
   private exhausted = 0;
   private breathState: FpsBreathState = 'idle';
-  private swayAmp = 1;
+  /** Current breathing-sway amplitude (rad); eases toward the tier/stance target, 0 at the hip */
+  private swayAmp = 0;
 
   private recoilPitch = 0;
   private recoilYaw = 0;
@@ -125,6 +126,7 @@ export class FpsAimController {
     this.breathState = 'idle';
     this.recoilPitch = 0;
     this.recoilYaw = 0;
+    this.swayAmp = 0;
     this.swayYaw = 0;
     this.swayPitch = 0;
   }
