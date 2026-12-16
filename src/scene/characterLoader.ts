@@ -665,6 +665,13 @@ export async function loadCharacterModel(
       category = classified.category;
       meshClass = classifyOuterMesh(mesh, profile, category, classified.surfaceType);
       surfaceType = classified.surfaceType;
+      const hairNames = profile.hairMeshNames;
+      if (hairNames && (hairNames.includes(mesh.name) || hairNames.includes(mesh.parent?.name ?? '') || hairNames.includes(layerId))) {
+        category = 'hair';
+        surfaceType = 'hair';
+        labelTh = profile.toggleableLayers.find((t) => t.id === layerId)?.labelTh ?? `ผม (${layerId})`;
+        if (meshClass === 'flesh' || meshClass === 'mixed') meshClass = 'clothing';
+      }
       if (meshClass === 'flesh' && surfaceType !== 'skin' && category !== 'hair') surfaceType = 'skin';
       if (meshClass === 'clothing' && surfaceType === 'skin') surfaceType = 'cloth';
     }

@@ -920,8 +920,10 @@ function isPointInTorsoArmEnvelope(point: Vector3, bounds: ModelWorldBounds): bo
  * instead of being sliced in half and leaving floating hair tips behind the back.
  */
 function isHeadOrHairMesh(mesh: AbstractMesh): boolean {
-  const meta = mesh.metadata as { surfaceType?: string; layerCategory?: string } | null;
-  if (meta?.surfaceType === 'hair' || meta?.layerCategory === 'hair' || meta?.layerCategory === 'face') {
+  // Character meshes carry `category` (characterLoader); `layerCategory` kept for callers that set it explicitly
+  const meta = mesh.metadata as { surfaceType?: string; category?: string; layerCategory?: string } | null;
+  const category = meta?.category ?? meta?.layerCategory;
+  if (meta?.surfaceType === 'hair' || category === 'hair' || category === 'face') {
     return true;
   }
   const combined = `${mesh.name} ${mesh.material?.name ?? ''}`.toLowerCase();

@@ -168,6 +168,7 @@ CHARACTER_PROFILES.zhezhi = {
     char_zhezhi_11: 'mixed',
     char_zhezhi_12: 'mixed',
   },
+  hairMeshNames: ['char_zhezhi_01', 'char_zhezhi_05'],
 };
 
 export const CHARACTER_LIST: CharacterProfileConfig[] = MODELS_CONFIG.map(

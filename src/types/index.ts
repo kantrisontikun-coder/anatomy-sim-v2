@@ -164,6 +164,11 @@ export interface CharacterProfileConfig {
   /** Explicit mesh class per mesh/node name (for GLBs with meaningless names, e.g. `char_zhezhi_07`) */
   meshClassOverrides?: Record<string, MeshClass>;
   /**
+   * Mesh / node names that are hair on GLBs whose names do not say so (e.g. Zhezhi `char_zhezhi_01` / `_05`): filed under the
+   * `hair` category / surface so shells, exit solves and head severs treat them like every other character's hair.
+   */
+  hairMeshNames?: readonly string[];
+  /**
    * Prefix archetype. When set (or when the GLB uses the v2 standard prefixes `SKIN_BODY_` / `SKIN_FACE_` /
    * `SUIT_TIGHT_` / `CLOTH_LOOSE_` / `OUTLINE_` / `EYE_` / `FACE_DETAIL_`), the loader classifies every outer mesh
    * by prefix before any legacy per-character mesh-name table, and keys layers by mesh name.
