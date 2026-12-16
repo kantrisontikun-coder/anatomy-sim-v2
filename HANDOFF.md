@@ -1,35 +1,43 @@
 # Handoff State
-- **Last Updated:** 2026-12-15
-- **Base Commit:** `dc80c03` (`origin/main` — post PR #33 cathedral/shrine environments)
-- **Branch:** `claude/brave-mccarthy-nris15` (session-assigned branch name; Draft PR into `main`)
-- **Build Status:** Passing (`npx tsc --noEmit` + `npm run build`); headless Chromium (desktop 1366×800, iPhone 13,
-  320×568, 844×390 landscape) with zero page errors.
+- **Last Updated:** 2026-12-16
+- **Base Commit:** `9cf34ac` (`origin/main` — post PR #34 bug-hunt pass)
+- **Branch:** `claude/modest-clarke-ykq722` (session-assigned branch name; PR into `main`)
+- **Build Status:** Passing (`npx tsc --noEmit` + `npm run build`). Lint: not configured.
 - **Live URL:** `https://kantrisontikun-coder.github.io/anatomy-sim-v2/` (inferred from Pages workflow)
 
 ## Current State
-`main` has PR #23–#33 (SlicePlan, viscoelastic plugin, `src/fps/`, `src/environment/` with 8 presets, prefix classifier +
-Cantarella). This branch is a **bug-hunt pass** — six small, verified fixes, no features or refactors:
+`main` has PR #23–#34. This branch replaces the slash cut-depth far-wall clamp with a proper surface-crossing solve
+(the "Slash far-wall clamp" item A left open by PR #35):
 
-1. `BallisticsSceneManager` canvas pointers: pointer is released even if the simulator mode changed mid-gesture
-   (stale entry used to block tap-to-fire; permanently on touch).
-2. `CameraModeController.selectCharacter`: failed GLB load no longer leaks an unhandled rejection; failure toast shows.
-3. `setCameraPreset`: animated presets lerp along the shortest `alpha` arc (no multi-revolution spins after orbiting).
-4. `fireAtScreenPoint` / `fireAlongRay`: return `null` while `characterSwitchInFlight` (no phantom shot on new character).
-5. `SlashController.resetSession`: re-attaches the orbit camera only when slash mode is enabled (Reset / character swap
-   in firearm aim mode used to re-enable one-finger orbit).
-6. `setCharacter`: stab/slash sessions are reset again after the new model replaces the old one (stale aim on the
-   outgoing model no longer arms the Stab button).
+1. **`src/scene/surfaceCrossings.ts` (new, shared):** `collectSurfaceCrossings` returns EVERY triangle crossing of a
+   world line (Babylon `mesh.intersects` + triangle predicate; `multiPickWithRay` keeps only one hit per mesh, so a
+   limb and the torso behind it — one mesh — used to report a single surface). `walkContiguousExit` +
+   `dedupeExitCrossings` are the ballistics inside-out exit walk factored out; `isExitShellMesh` / `isOuterShellMesh`
+   moved here unchanged.
+2. **`ballisticsEngine.ts` `solveBodyExit`:** uses the shared walk; same forward/reverse picks and dedupe.
+   Seeded before/after sweep (705 shots, 4 characters, front + side) is identical.
+3. **`slashEngine.ts` `solveSlashBodySpanCm`:** per arc step, all shell crossings on the cut line from just outside
+   the arc point; body meshes walked first (garment texels of mixed meshes = body), clothing shells only when the
+   body does not close; outer-layer inner faces / garment faces at the entry ignored; stray second leaves dropped;
+   overlay layer stacks (≤ 3 cm, re-entry ≤ 0.7 cm) and far-wall double skins (≤ 1 cm) bridged; a real air gap between
+   body parts is never bridged. No closed shell along the line → legacy far-wall clamp (unchanged fallback).
 
-## Verification Notes (headless Chromium, SwiftShader)
-- Each fix reproduced first, then re-verified (DOM state, scene counters and screenshots); see PR body for numbers.
-- Leak probes: 2× character round trips, 3× shoot/reset, 2× stab+slash/reset, 2× all 8 environments — scene
-  meshes/materials/textures/observers return to baseline (melee adds a one-time +5 mats/+4 tex shared cache).
-- All 7 firearms × ammo × 0.05–50 m: no NaN/undefined/Infinity in HUD/report text.
+## Verification Notes (headless Chromium, SwiftShader, Draco routed locally)
+- Grid of 6 cm vertical katana arcs (900 N, plus 1500 N on Chisa/Zhezhi), front/left/right, all 4 characters, checked
+  against an independent ground truth (inside/outside parity of 6 axis rays over all shell crossings).
+- Over-cuts (depth > segment thickness + 1 cm), 330 arcs: 145 → 15; outside open-mesh head rows (y ≥ 140 cm:
+  single-sided head shells, brain traversed, depths same as before) 134 → 4 (two ≤ 1.7 cm through dress panels glued
+  to Zhezhi's back, one hand with touching fingers, one parity artefact). Chisa side legs 22.7 → 6.6 cm (leg 7.2).
+- Garment-covered surfaces (arc placed on garment texels, 692 arcs): over-cuts 442 → 29; Zhezhi hips keep full depth
+  (14.7–20 cm through a 0.8–1.7 cm dress-panel stack); no arc that was already correct lost depth.
+- simulateSlash cost per 22-step arc: Chisa ~500 ms (unchanged, SwiftShader), others +5–13 ms.
 
 ## Key Integration Invariants
 - **`Y = 0` Ground Lock:** environment floors and `FpsMovement` share `Y = 0`; character loader grounds feet at `Y = 0`.
 - **Legacy isolation:** prefix rules are case-sensitive and gated; Qingxiao's `SKIN_Up_Skin` / `CLOTH_*` never enter prefix mode.
 - **Raycast Safety:** env meshes, FPS viewmodels/laser and `cosmetic` character meshes are non-pickable.
+- **Shell predicates:** `isExitShellMesh` (body + garment shells, no hair/accessories/organs) is shared by the ballistics
+  exit and slash span solves — change it in `surfaceCrossings.ts` only.
 - **Character swap window:** while `characterSwitchInFlight` the render loop is paused and firearm shots are ignored.
 - **Orbit camera ownership:** firearm `aim` = detached; `orbit`/stab/slash = attached; FPS re-detaches every frame.
 
@@ -38,16 +46,18 @@ Cantarella). This branch is a **bug-hunt pass** — six small, verified fixes, n
   `tsconfig.json`, `.github/workflows/deploy.yml`, `index.html`, `src/shaders/`, `src/environment/`.
 
 ## Known Risks / Next Steps (Needs Human Review)
-- **Medium — melee executed during a character load:** stab/slash taps are not blocked while a GLB loads. Aim/preview is
-  now cleared after the swap, but a stab *executed* in that window may still leave a vitals/trauma record. Suggested:
-  expose `isCharacterSwitchInFlight()` and gate stab/slash pointer + execute paths (or disable melee buttons) during load.
-- **Low — Inspect HUD `switchCharacter`:** `setCharacter` silently returns if another switch is in flight; the HUD then
-  shows a success toast. Unreachable today (Inspect HUD hidden in FPS) but fragile; consider returning a boolean.
-- **Low — page-lifetime listeners:** `BallisticsSceneManager` (window resize, canvas pointers), `hud.ts` (86 adds, 0 removes),
-  `EnvironmentHud` never remove listeners. Fine while they live for the whole page; fix before any re-mount/HMR use.
-- **Cosmetic:** Studio floor distance labels (`1 m`…) read upside down from the FPS spawn point.
+- **Medium — slash arc lands on the inside of the back wall:** `slashController` picks arc points with
+  `pickFirstFlesh`, which passes through clothing-only fronts (Qingxiao dress top) and garment texels (Zhezhi dress /
+  stockings) and lands on the back wall's inner face. The new solve then (correctly) finds nothing ahead → ~0.1 cm cut
+  (before: up to 23 cm cut into the air behind the back). Fix: mirror `StabController.pickGarmentShellEntry` for
+  slash arc sampling.
+- **Low — open meshes:** lines with no closing shell (single-sided heads, some necks) keep the legacy far-wall clamp.
+- **Low — ballistics could use the all-crossings collector** (same one-hit-per-mesh limit on forward/reverse picks);
+  needs its own before/after shot review, deliberately not changed here.
+- **Medium — melee executed during a character load** (from PR #34): gate stab/slash while `characterSwitchInFlight`.
+- **Low — Inspect HUD `switchCharacter`** success toast when `setCharacter` silently returns; **Low — page-lifetime
+  listeners** never removed (fine without re-mount/HMR).
 - Cantarella height includes headpiece (~1.58 m crown); shared materials across roles (fix in re-export).
-- Real-device QA still needed: slow-mo slice + viscoelastic on `SUIT_TIGHT_*`; frame-time-capped melee animations
-  look very slow under SwiftShader (~1 fps) — expected, but confirm on low-end phones.
+- Real-device QA still needed: slow-mo slice + viscoelastic on `SUIT_TIGHT_*`; melee timing on low-end phones.
 - Headless tests need the Draco decoder: route `cdn.babylonjs.com` to `node_modules/@babylonjs/core/assets/Draco/`.
 - **Next Planned Milestone:** Havok Ragdoll physics prototype in an isolated sandbox module.

@@ -38,7 +38,14 @@ import type { BuiltOrgansRig } from './organBuilder';
 import type { CommittedOrganDamage, TraumaRegistry } from './traumaRegistry';
 import { isOpaqueGarmentHit, multiPickFlesh } from './meshClassifier';
 import {
-  LOOSE_ACCESSORY_NAME_RE,
+  dedupeExitCrossings,
+  isExitShellMesh,
+  isOuterShellMesh,
+  walkContiguousExit,
+  type ExitCrossing,
+  type ShellMeta,
+} from './surfaceCrossings';
+import {
   isLooseAccessoryMesh,
   isValidBodyHitMesh,
   measureDecalFootprintRadius,
@@ -77,47 +84,6 @@ const smooth01 = (v: number): number => {
 function hash01(a: number, b: number, c: number): number {
   const x = Math.sin(a * 127.1 + b * 311.7 + c * 74.7) * 43758.5453;
   return x - Math.floor(x);
-}
-
-interface ShellMeta {
-  isCharacterMesh?: boolean;
-  meshClass?: string;
-  category?: string;
-  userHidden?: boolean;
-  isBloodVisual?: boolean;
-  isWoundDecal?: boolean;
-}
-
-/** Outer character shell (clothing / mixed / flesh, no hair/eyes) - identical to the stab garment-shell rule */
-function isOuterShellMesh(m: AbstractMesh): boolean {
-  if (!m.isEnabled() || !m.isVisible || m.getTotalVertices() <= 0) return false;
-  const meta = (m.metadata ?? {}) as ShellMeta;
-  if (!meta.isCharacterMesh || meta.userHidden || meta.isBloodVisual || meta.isWoundDecal) return false;
-  if (meta.category === 'hair' || /hair|eye/i.test(m.name)) return false;
-  return meta.meshClass === 'clothing' || meta.meshClass === 'mixed' || meta.meshClass === 'flesh';
-}
-
-/** Loose accessories / VFX that must never count as an exit surface (belts, straps, ribbons, pendants, ...) */
-const LOOSE_ACCESSORY_RE = LOOSE_ACCESSORY_NAME_RE;
-
-/**
- * Exit-solver shell: solid outer body meshes (`isCharacterBody`) AND clothing-only garment shells
- * (`isOuterShellMesh`, same rule as the Qingxiao / Zhezhi garment-shell entry). Strictly excludes hair, loose
- * accessories, VFX, internal organs and bones.
- */
-function isExitShellMesh(m: AbstractMesh): boolean {
-  if (!m.isEnabled() || !m.isVisible || m.getTotalVertices() <= 0) return false;
-  const meta = (m.metadata ?? {}) as ShellMeta & {
-    isCharacterBody?: boolean;
-    isOrgan?: boolean;
-    isSkeleton?: boolean;
-    organId?: string;
-  };
-  if (meta.isOrgan || meta.isSkeleton || meta.organId || meta.isBloodVisual || meta.isWoundDecal || meta.userHidden) {
-    return false;
-  }
-  if (meta.category === 'hair' || meta.category === 'accessory' || LOOSE_ACCESSORY_RE.test(m.name)) return false;
-  return Boolean(meta.isCharacterBody) || isOuterShellMesh(m);
 }
 
 /** Slab ray/AABB test -> far distance along `dir` (from `origin`) or null when missed / behind `minT` */
@@ -1344,15 +1310,7 @@ export class BallisticsEngine {
     const minD = minDist + EXIT_MIN_THICKNESS;
     const maxD = minDist + EXIT_MAX_THICKNESS;
 
-    interface Crossing {
-      d: number;
-      point: Vector3;
-      normal: Vector3 | null;
-      /** +1 leaves a volume, -1 enters one, 0 = orientation unknown (degenerate normal) */
-      sense: number;
-      isGarment: boolean;
-    }
-    const raw: Crossing[] = [];
+    const raw: ExitCrossing[] = [];
     const push = (h: PickingInfo): void => {
       if (!h.hit || !h.pickedPoint || !h.pickedMesh) return;
       const d = Vector3.Dot(h.pickedPoint.subtract(segOrigin), dirN);
@@ -1375,66 +1333,17 @@ export class BallisticsEngine {
     raw.sort((a, b) => a.d - b.d);
 
     // Deduplicate forward/reverse hits of the same surface (prefer the one with a known orientation)
-    const xs: Crossing[] = [];
-    for (const c of raw) {
-      const prev = xs[xs.length - 1];
-      if (prev && c.d - prev.d < EXIT_DEDUP_EPS) {
-        if (prev.sense === 0 && c.sense !== 0) xs[xs.length - 1] = c;
-        continue;
-      }
-      xs.push(c);
-    }
+    const xs = dedupeExitCrossings(raw, EXIT_DEDUP_EPS, true);
 
-    const solution = (d: number, c: Crossing | null): BodyExitSolution => {
+    const solution = (d: number, c: ExitCrossing | null): BodyExitSolution => {
       let normal = c?.normal ?? dirN.clone();
       if (Vector3.Dot(normal, dirN) < 0) normal = normal.scale(-1);
       return { dExit: d, point: c ? c.point.clone() : segOrigin.add(dirN.scale(d)), normal: normal.normalize() };
     };
 
-    // Walk the crossings from inside the pierced volume
-    let depth = 1;
-    let exitIdx = -1;
-    for (let i = 0; i < xs.length; i++) {
-      const c = xs[i];
-      if (c.d > maxD) break;
-      // Unknown orientation: alternate by parity (inside -> leave, outside -> enter)
-      const sense = c.sense !== 0 ? c.sense : depth > 0 ? 1 : -1;
-      if (sense > 0) {
-        depth = Math.max(0, depth - 1);
-        if (depth === 0) {
-          exitIdx = i;
-          break;
-        }
-      } else {
-        depth++;
-      }
-    }
-
-    // Inconsistent normals (nested / flipped shells): first leaving surface followed by an open-air gap
-    if (exitIdx < 0) {
-      for (let i = 0; i < xs.length && xs[i].d <= maxD; i++) {
-        if (xs[i].sense < 0) continue;
-        const next = xs[i + 1];
-        if (!next || next.d > maxD || (next.sense < 0 && next.d - xs[i].d > EXIT_GARMENT_HUG)) {
-          exitIdx = i;
-          break;
-        }
-      }
-    }
-
-    if (exitIdx >= 0) {
-      // A clothing layer hugging the exit skin is pierced together with it (dress back over flesh back)
-      let exitD = xs[exitIdx].d;
-      for (let j = exitIdx + 1; j < xs.length; j++) {
-        const c = xs[j];
-        if (c.d - exitD > EXIT_GARMENT_HUG) break;
-        if (c.isGarment && c.sense >= 0) {
-          exitIdx = j;
-          exitD = c.d;
-        }
-      }
-      return solution(exitD, xs[exitIdx]);
-    }
+    // Walk the crossings from inside the pierced volume (shared with the slash depth solver)
+    const exitIdx = walkContiguousExit(xs, maxD, EXIT_GARMENT_HUG);
+    if (exitIdx >= 0) return solution(xs[exitIdx].d, xs[exitIdx]);
 
     // Non-watertight safety net: far side of ONLY the pierced mesh(es) bounds, never past the next entering
     // surface (air gap to an arm / skirt) nor a realistic single-segment thickness.
