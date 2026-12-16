@@ -36,6 +36,7 @@ import {
   type StabTraumaReport,
 } from './stabEngine';
 import { multiPickFlesh } from './meshClassifier';
+import { pickOuterBodySurface } from './bodySurfacePick';
 import {
   computeOuterShellAlpha,
   isSkinDecalTarget,
@@ -1082,6 +1083,13 @@ export class StabController {
       ? this.callbacks.withRestPose(() => this.pickGarmentShellEntry(pickRay, pickInfo))
       : this.pickGarmentShellEntry(pickRay, pickInfo);
     if (shellHit) pickInfo = shellHit;
+    // Body-layer garment surface (shared with slash arcs): Qingxiao's sock-only legs give no flesh hit at all, and
+    // its chest garment sits > 6 cm in front of the ribs, so the stab above entered at the back wall from inside.
+    // Only taken when it is clearly in front of (or replaces a missing) entry; skinned characters are unchanged.
+    const surfaceHit = this.callbacks.withRestPose
+      ? this.callbacks.withRestPose(() => pickOuterBodySurface(this.scene, pickRay, isOuterBodySkinMesh, this.organsRig))
+      : pickOuterBodySurface(this.scene, pickRay, isOuterBodySkinMesh, this.organsRig);
+    if (surfaceHit && (!pickInfo || surfaceHit.distance < pickInfo.distance - 0.02)) pickInfo = surfaceHit;
     if (!pickInfo || !pickInfo.pickedMesh || !isFiniteVector3(pickInfo.pickedPoint)) {
       return false;
     }

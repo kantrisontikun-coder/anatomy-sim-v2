@@ -48,7 +48,8 @@ import {
   getCachedSlashWoundMaterial,
 } from './woundMaterials';
 import type { SlashKatanaPose } from './weaponModelController';
-import { isOpaqueGarmentHit, multiPickFlesh, pickFirstFlesh } from './meshClassifier';
+import { isOpaqueGarmentHit, multiPickFlesh } from './meshClassifier';
+import { isBodyLayerShellMesh, pickOuterBodySurface } from './bodySurfacePick';
 export type { SlashKatanaPose, SliceFrameState, SlicePlan };
 
 export type QuickArcOrientation = 'horizontal' | 'diag_down' | 'diag_up';
@@ -240,48 +241,6 @@ function isOuterBodyMesh(mesh: AbstractMesh): boolean {
   return Boolean(
     meta && meta.isCharacterBody && !meta.isSlashVisual && !meta.isStabVisual && !meta.isBloodVisual
   );
-}
-
-/**
- * Body-layer garment shell for slash arc sampling: garment texels of the character's own body meshes
- * (`mixed` skin + garment atlases such as Zhezhi's dress / stockings) and clothing meshes the loader filed under the
- * BODY layer (Qingxiao `Up` / `Down Sock` / `Down Pants` / `Down Shoe`, Chisa `Down_Nail`) - garments that ARE the
- * body surface where the GLB models no skin underneath. Loose layers (dresses, sheer sleeves, ribbons: category
- * `clothing`), accessories, hair and cosmetic hulls are never slash surfaces.
- */
-function isSlashBodyLayerShell(mesh: AbstractMesh): boolean {
-  if (!mesh.isEnabled() || !mesh.isVisible || mesh.getTotalVertices() <= 0) return false;
-  const meta = mesh.metadata as {
-    isCharacterMesh?: boolean;
-    isCharacterBody?: boolean;
-    meshClass?: string;
-    category?: string;
-    surfaceType?: string;
-    userHidden?: boolean;
-    isSlashVisual?: boolean;
-    isStabVisual?: boolean;
-    isBloodVisual?: boolean;
-    isWoundDecal?: boolean;
-  } | null;
-  if (!meta || !meta.isCharacterMesh || meta.userHidden) return false;
-  if (meta.isSlashVisual || meta.isStabVisual || meta.isBloodVisual || meta.isWoundDecal) return false;
-  if (meta.category === 'hair' || meta.surfaceType === 'hair' || /hair|eye/i.test(mesh.name)) return false;
-  if (meta.isCharacterBody) return mesh.isPickable;
-  return meta.meshClass === 'clothing' && meta.category === 'body' && meta.surfaceType !== 'accessory';
-}
-
-/** Internal anatomy (embedded organs / bones) used to tell a front surface from a far (back) wall */
-function isSlashAnatomyMesh(mesh: AbstractMesh, organSet: ReadonlySet<AbstractMesh>): boolean {
-  if (!mesh.isEnabled() || mesh.getTotalVertices() <= 0) return false;
-  if (organSet.has(mesh)) return true;
-  const meta = (mesh.metadata ?? {}) as { isOrgan?: boolean; isSkeleton?: boolean; organId?: string };
-  return Boolean(meta.isOrgan || meta.isSkeleton || meta.organId);
-}
-
-/** True when a pick hit a surface whose outward normal points along the ray (the inside of a far wall). */
-function isExitFacingHit(hit: PickingInfo, rayDir: Vector3): boolean {
-  const n = hit.getNormal(true);
-  return Boolean(n && isFiniteVec3(n) && n.lengthSquared() > 1e-8 && Vector3.Dot(n, rayDir) > 0.05);
 }
 
 const ACCESSORY_EXCLUDE_RE = /ribbon|belt|flower|hair|sleeve|legring|star|glass|pin|buckle|accessory/i;
@@ -1650,49 +1609,9 @@ export class SlashController {
     return this.callbacks.withRestPose ? this.callbacks.withRestPose(fn) : fn();
   }
 
-  /**
-   * Outer body surface along `ray` for arc sampling (quick arcs, drawn strokes, FPS anchor).
-   * 1. The first FLESH hit when it is the front surface (nothing anatomical in front of it) - unchanged for fully
-   *    skinned characters (Chisa, Cantarella).
-   * 2. Otherwise the nearest body-layer garment shell in front of the first flesh / anatomy hit: regions modelled
-   *    only as a garment (Qingxiao collar / torso `Up`, `Down Sock` legs) or as garment texels of a mixed body mesh
-   *    (Zhezhi dress / stockings / collar). Before this, `pickFirstFlesh` found nothing there (no arc, no sever) or
-   *    landed on the far wall's inner face behind the anatomy (~0 cm cuts).
-   * 3. A flesh hit seen from inside (exit-facing) behind such a shell is a far wall: the shell wins.
-   */
+  /** Outer body surface along `ray` for arc sampling (quick arcs, drawn strokes, FPS anchor); see bodySurfacePick.ts */
   private pickSlashSurface(ray: Ray): PickingInfo | null {
-    const dir = ray.direction.clone().normalize();
-    const flesh = pickFirstFlesh(this.scene, ray, isOuterBodyMesh);
-    const organSet = new Set<AbstractMesh>();
-    if (this.organsRig) {
-      for (const list of Object.values(this.organsRig.organMeshes)) {
-        for (const m of list) if (m && !m.isDisposed()) organSet.add(m);
-      }
-    }
-    let anatomyDist = Infinity;
-    for (const h of this.scene.multiPickWithRay(ray, (m) => isSlashAnatomyMesh(m, organSet)) ?? []) {
-      if (h.hit && Number.isFinite(h.distance) && h.distance > 0) anatomyDist = Math.min(anatomyDist, h.distance);
-    }
-    const fleshDist = flesh && flesh.hit && isFiniteVec3(flesh.pickedPoint) ? flesh.distance : Infinity;
-    const limit = Math.min(fleshDist, anatomyDist);
-    let shell: PickingInfo | null = null;
-    for (const h of this.scene.multiPickWithRay(ray, isSlashBodyLayerShell) ?? []) {
-      if (!h.hit || !h.pickedMesh || !isFiniteVec3(h.pickedPoint) || !(h.distance > 0)) continue;
-      if (h.distance >= limit - 0.002) continue;
-      // Sheer / cut-out texels of a body atlas are see-through, not a surface
-      if ((h.pickedMesh.metadata as { isCharacterBody?: boolean } | null)?.isCharacterBody && !isOpaqueGarmentHit(h)) continue;
-      if (!shell || h.distance < shell.distance) shell = h;
-    }
-    if (flesh && fleshDist <= anatomyDist) {
-      if (!shell || fleshDist - shell.distance < 0.005) return flesh;
-      // A garment texel of the body mesh itself in front of the flesh texel IS the outer body surface (mixed atlas:
-      // the dress / stockings are painted on the body surface; the flesh texel behind is a far wall or a lining).
-      const shellIsBodyAtlas = Boolean((shell.pickedMesh?.metadata as { isCharacterBody?: boolean } | null)?.isCharacterBody);
-      // Separate garment meshes: flesh stays the front surface unless it is a far wall seen from inside
-      if (!shellIsBodyAtlas && !isExitFacingHit(flesh, dir)) return flesh;
-      return shell;
-    }
-    return shell ?? flesh;
+    return pickOuterBodySurface(this.scene, ray, isOuterBodyMesh, this.organsRig);
   }
 
   private sampleDrawHitAt(clientX: number, clientY: number): void {
@@ -2358,7 +2277,7 @@ export class SlashController {
     // garment surface (Qingxiao `Up` / `Down Sock`, Zhezhi dress / stocking texels) where the GLB has no skin.
     const fleshTier = (pred: (m: AbstractMesh) => boolean) => (ray: Ray): PickingInfo[] => multiPickFlesh(this.scene, ray, pred);
     const shellTier = (ray: Ray): PickingInfo[] =>
-      (this.scene.multiPickWithRay(ray, (m) => isSlashBodyLayerShell(m)) ?? []).filter((h) => h.hit && isOpaqueGarmentHit(h));
+      (this.scene.multiPickWithRay(ray, isBodyLayerShellMesh) ?? []).filter((h) => h.hit && isOpaqueGarmentHit(h));
     const tiers = [fleshTier(isBareSkinBodyMesh), fleshTier(isOuterBodyMesh), shellTier];
     const attempt = (pickAll: (ray: Ray) => PickingInfo[]): {
       dirs: Vector3[];
