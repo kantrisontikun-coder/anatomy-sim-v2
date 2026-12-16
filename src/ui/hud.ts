@@ -205,6 +205,8 @@ export class BallisticsHudController {
   private lastCumulativeRenderKey = '';
   private lastTriggerWoundCount = 0;
   private organSearchQuery = '';
+  /** True while a character model swap is loading: melee aim/execute controls stay disabled */
+  private characterLoading = false;
   private selectedOrganItemId: string | null = null;
   private readonly expandedOrganCategories = new Set<OrganCategoryId>(['occluding']);
 
@@ -1898,19 +1900,30 @@ export class BallisticsHudController {
     }
   }
 
+  /** Disable stab/slash controls while a character swap loads (the scene ignores their input meanwhile) */
+  syncCharacterLoadingUi(loading: boolean): void {
+    this.characterLoading = loading;
+    const stab = this.sceneManager.getStabController();
+    this.syncStabAimUi(stab?.hasAimTarget() ?? false);
+    const slash = this.sceneManager.getSlashController();
+    if (slash) this.syncSlashStateUi(slash.getUiState());
+  }
+
   syncStabAimUi(hasTarget: boolean): void {
     const anim = this.sceneManager.getStabController()?.getIsAnimating() ?? false;
-    this.stabExecuteBtn.disabled = !hasTarget || anim;
-    this.topbarStabActionBtn.classList.toggle('ready', hasTarget && !anim);
-    this.topbarStabActionBtn.disabled = anim;
+    const blocked = anim || this.characterLoading;
+    this.stabExecuteBtn.disabled = !hasTarget || blocked;
+    this.topbarStabActionBtn.classList.toggle('ready', hasTarget && !blocked);
+    this.topbarStabActionBtn.disabled = blocked;
   }
 
   syncStabAnimatingUi(isAnimating: boolean): void {
     const hasTarget = this.sceneManager.getStabController()?.hasAimTarget() ?? false;
-    this.stabExecuteBtn.disabled = isAnimating || !hasTarget;
+    const blocked = isAnimating || this.characterLoading;
+    this.stabExecuteBtn.disabled = blocked || !hasTarget;
     this.stabExecuteBtn.textContent = isAnimating ? '⏳ กำลังแทง...' : '🗡 แทง';
-    this.topbarStabActionBtn.disabled = isAnimating;
-    this.topbarStabActionBtn.classList.toggle('ready', hasTarget && !isAnimating);
+    this.topbarStabActionBtn.disabled = blocked;
+    this.topbarStabActionBtn.classList.toggle('ready', hasTarget && !blocked);
     this.topbarStabActionBtn.textContent = isAnimating ? '⏳ กำลังแทง...' : '🗡 แทง';
   }
 
@@ -1934,7 +1947,9 @@ export class BallisticsHudController {
     if (state.severHintTh) {
       this.slashSeverHintEl.textContent = `⚡ ${state.severHintTh}`;
     }
-    this.slashExecuteBtn.disabled = !state.hasArc || state.isAnimating;
+    this.slashExecuteBtn.disabled = !state.hasArc || state.isAnimating || this.characterLoading;
+    this.slashDrawBtn.disabled = this.characterLoading;
+    this.topbarSlashActionBtn.disabled = this.characterLoading;
     this.slashQuickClearBtn.classList.toggle('hidden', !isSlashMode || !state.hasArc || state.isAnimating);
     this.root.querySelectorAll<HTMLButtonElement>('.slash-quick-btn').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.quickArc === state.activeQuickArc);
@@ -1946,7 +1961,7 @@ export class BallisticsHudController {
 
   syncSlashAnimatingUi(isAnimating: boolean): void {
     const hasArc = this.sceneManager.getSlashController()?.hasValidArc() ?? false;
-    this.slashExecuteBtn.disabled = isAnimating || !hasArc;
+    this.slashExecuteBtn.disabled = isAnimating || !hasArc || this.characterLoading;
     this.slashExecuteBtn.textContent = isAnimating ? '⏳ กำลังฟัน...' : '⚔ ฟัน';
     this.slashQuickClearBtn.classList.toggle(
       'hidden',

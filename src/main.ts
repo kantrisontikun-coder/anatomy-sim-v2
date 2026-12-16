@@ -52,6 +52,9 @@ async function bootstrap(): Promise<void> {
     onCharacterChanged: (charId) => {
       hud?.syncCharacterUi(charId);
     },
+    onCharacterLoadingChanged: (loading) => {
+      hud?.syncCharacterLoadingUi(loading);
+    },
     onBackgroundChanged: (preset) => {
       hud?.syncBackgroundUi(preset);
     },

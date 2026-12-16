@@ -105,6 +105,8 @@ export interface SlashControllerCallbacks {
   readonly onKatanaPose?: (pose: SlashKatanaPose | null) => void;
   readonly onSliceFrameState?: (state: Readonly<SliceFrameState>) => void;
   readonly withRestPose?: <T>(fn: () => T) => T;
+  /** True while new input must be ignored (e.g. a character model swap is loading) */
+  readonly isInputBlocked?: () => boolean;
 }
 
 interface PendingSeverPlan {
@@ -752,7 +754,7 @@ export class SlashController {
   }
 
   setDrawMode(enabled: boolean): void {
-    if (!this.enabled || (this.isAnimating && enabled)) return;
+    if (!this.enabled || (enabled && (this.isAnimating || this.isInputBlocked()))) return;
     if (enabled) {
       this.pauseAndHideReplayWeapon();
     }
@@ -802,7 +804,7 @@ export class SlashController {
 
   setQuickArcOrientation(orientation: QuickArcOrientation): void {
     this.activeQuickArc = orientation;
-    if (this.enabled && !this.isAnimating) {
+    if (this.enabled && !this.isAnimating && !this.isInputBlocked()) {
       this.pauseAndHideReplayWeapon();
       if (this.quickArcAnchor) {
         this.projectQuickArcFromAnchor(this.quickArcAnchor.point, this.quickArcAnchor.viewDir, orientation);
@@ -818,7 +820,7 @@ export class SlashController {
    * existing Horizontal / Diag Down / Diag Up arc there, so `executeSlash()` runs the unchanged SlicePlan pipeline.
    */
   anchorQuickArcFromRay(ray: Ray, orientation: QuickArcOrientation): boolean {
-    if (!this.enabled || this.isAnimating) return false;
+    if (!this.enabled || this.isAnimating || this.isInputBlocked()) return false;
     if (!isFiniteVec3(ray.direction) || ray.direction.lengthSquared() < 1e-8) return false;
     this.pauseAndHideReplayWeapon();
     this.activeQuickArc = orientation;
@@ -1529,6 +1531,7 @@ export class SlashController {
   hasValidArc(): boolean { return this.resampledArc !== null && this.resampledArc.points.length >= 2; }
   getIsAnimating(): boolean { return this.isAnimating; }
   setOrgansRig(rig: BuiltOrgansRig | null): void { this.organsRig = rig; }
+  private isInputBlocked(): boolean { return this.callbacks.isInputBlocked?.() ?? false; }
 
   dispose(): void {
     this.canvas.removeEventListener('pointerdown', this.onPointerDownBound);
@@ -1543,7 +1546,7 @@ export class SlashController {
   // --- Strict Mode-Guarded Mobile Draw & Quick-Arc Handlers ---
 
   private handlePointerDown(ev: PointerEvent): void {
-    if (!this.enabled || this.isAnimating) return;
+    if (!this.enabled || this.isAnimating || this.isInputBlocked()) return;
     if (this.drawMode) {
       if (this.isDrawingStroke) return;
       this.isDrawingStroke = true;
@@ -1643,6 +1646,7 @@ export class SlashController {
   }
 
   private placeQuickArcAtScreenPoint(clientX: number, clientY: number): void {
+    if (this.isInputBlocked()) return;
     const rect = this.canvas.getBoundingClientRect();
     const ray = this.scene.createPickingRay(clientX - rect.left, clientY - rect.top, null, this.camera, false);
     if (!isFiniteVec3(ray.direction) || ray.direction.lengthSquared() < 1e-8) return;
@@ -1890,7 +1894,7 @@ export class SlashController {
   // --- Pre-Computed Multi-Slash Execution, Incremental Z-Offset Stacking & Blood ---
 
   executeSlash(): SlashTraumaReport | null {
-    if (!this.enabled || this.isAnimating || !this.resampledArc || !this.rawCameraViewDir) return null;
+    if (!this.enabled || this.isAnimating || !this.resampledArc || !this.rawCameraViewDir || this.isInputBlocked()) return null;
     // Stop any previous slow-mo replay, hide replay weapon, and reset playback bar on new attack
     this.clearReplayState();
     const arc = this.resampledArc;

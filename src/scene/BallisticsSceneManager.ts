@@ -140,6 +140,8 @@ export interface BallisticsSceneCallbacks {
   onTimeLapseChanged?: (state: TimeLapseState) => void;
   onGraphicsQualityChanged?: (mode: GraphicsQualityMode) => void;
   onCharacterChanged?: (charId: CharacterId) => void;
+  /** Fired when a character model swap starts (true) and when it settles (false) */
+  onCharacterLoadingChanged?: (loading: boolean) => void;
   onBackgroundChanged?: (preset: BackgroundPreset) => void;
   onModeChanged?: (mode: InteractionMode) => void;
   onSimulatorModeChanged?: (mode: SimulatorMode) => void;
@@ -601,6 +603,7 @@ export class BallisticsSceneManager {
       this.organsRig,
       this.subjectRig,
       {
+        isInputBlocked: () => this.characterSwitchInFlight,
         onAimChanged: (hasTarget) => this.callbacks.onStabAimChanged?.(hasTarget),
         onStabPuncture: (ev) => {
           this.vitals.recordStab(ev.result.report, ev.woundId, ev.isEmbedded);
@@ -844,6 +847,7 @@ export class BallisticsSceneManager {
       this.subjectRig,
       () => this.character?.worldBounds ?? null,
       {
+        isInputBlocked: () => this.characterSwitchInFlight,
         onStateChanged: (state) => this.callbacks.onSlashStateChanged?.(state),
         onSliceFrameState: (state) => this.viscoelasticCut.updateFromSliceFrame(state),
         onSlashContact: (ev) => {
@@ -1192,6 +1196,7 @@ export class BallisticsSceneManager {
 
     this.killCam.deactivate();
     this.characterSwitchInFlight = true;
+    this.callbacks.onCharacterLoadingChanged?.(true);
     try {
       // Clear all wounds, shells, timelines, vitals & highlights before swapping subject
       this.resetAllShots();
@@ -1330,7 +1335,13 @@ export class BallisticsSceneManager {
       throw err;
     } finally {
       this.characterSwitchInFlight = false;
+      this.callbacks.onCharacterLoadingChanged?.(false);
     }
+  }
+
+  /** True while a character GLB swap is loading (shots and melee input are ignored meanwhile) */
+  isCharacterSwitchInFlight(): boolean {
+    return this.characterSwitchInFlight;
   }
 
   private triggerFirearmImpactRecoil(report: ShotReport, rayDir: Vector3): void {
