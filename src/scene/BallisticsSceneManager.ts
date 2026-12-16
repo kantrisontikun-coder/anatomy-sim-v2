@@ -1189,10 +1189,13 @@ export class BallisticsSceneManager {
     return CHARACTER_PROFILES[this.activeCharacterId];
   }
 
-  async setCharacter(charId: CharacterId): Promise<void> {
-    if ((charId === this.activeCharacterId && this.character) || this.characterSwitchInFlight) {
-      return;
-    }
+  /**
+   * Swap the subject model. Resolves `true` once `charId` is the active character (or already was),
+   * `false` if the request was ignored because another swap is still loading; rejects on load failure.
+   */
+  async setCharacter(charId: CharacterId): Promise<boolean> {
+    if (charId === this.activeCharacterId && this.character) return true;
+    if (this.characterSwitchInFlight) return false;
 
     this.killCam.deactivate();
     this.characterSwitchInFlight = true;
@@ -1328,6 +1331,7 @@ export class BallisticsSceneManager {
       this.debugState.lastHitSummary = `เปลี่ยนตัวละครสำเร็จ: ${profile.nameTh}`;
       this.callbacks.onDebugUpdated?.({ ...this.debugState });
       this.callbacks.onCharacterChanged?.(charId);
+      return true;
     } catch (err) {
       this.recordError(
         `เปลี่ยนตัวละครไม่สำเร็จ (${charId}): ${err instanceof Error ? err.message : String(err)}`

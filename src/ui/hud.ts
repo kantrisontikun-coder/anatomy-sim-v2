@@ -1415,8 +1415,16 @@ export class BallisticsHudController {
       this.quickCharSelect.disabled = true;
       this.showToast(`กำลังโหลด ${CHARACTER_PROFILES[charId].nameTh}...`);
       try {
-        await this.sceneManager.setCharacter(charId);
-        this.showToast(`เปลี่ยนตัวละคร: ${CHARACTER_PROFILES[charId].nameTh}`);
+        const switched = await this.sceneManager.setCharacter(charId);
+        if (switched) {
+          this.showToast(`เปลี่ยนตัวละคร: ${CHARACTER_PROFILES[charId].nameTh}`);
+        } else {
+          // Another swap was already loading: keep the selector on the character that is really active
+          const activeId = this.sceneManager.getCharacterId();
+          this.quickCharSelect.value = activeId;
+          charBtns.forEach((b) => b.classList.toggle('active', b.dataset.char === activeId));
+          this.showToast('กำลังโหลดตัวละครอื่นอยู่ — ลองอีกครั้งเมื่อโหลดเสร็จ');
+        }
       } catch (err) {
         this.quickCharSelect.value = this.sceneManager.getCharacterId();
         this.showToast(`โหลดตัวละครไม่สำเร็จ: ${err instanceof Error ? err.message : String(err)}`);
