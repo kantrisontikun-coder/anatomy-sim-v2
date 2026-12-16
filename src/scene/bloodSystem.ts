@@ -29,6 +29,13 @@ import { getSharedBloodMaterials } from '../bloodMaterialFactory';
 import { StabHemodynamics, computeStabPhaseRevealFrac } from './stabHemodynamics';
 import { BLOOD_PRESETS, bloodColor4 } from './bloodPalette';
 import { rivuletPreset, SurfaceBloodFlow } from './clothBloodFlow';
+import {
+  BloodVfxSystem,
+  type BloodVfxMetrics,
+  type FirearmEntryBloodEvent,
+  type FirearmExitBloodEvent,
+  type WeaponBladeEmissionState,
+} from '../vfx/blood';
 
 /**
  * Layer-2 rivulet sort order on skin (strictly between the Layer-1 contusion halo and the Layer-3 wound opening).
@@ -94,6 +101,8 @@ export interface SlashBloodInput {
   readonly isArterial: boolean;
   readonly maxDepthCm: number;
   readonly zOffsetSlot: number;
+  readonly slashDir?: Vector3;
+  readonly swingForceN?: number;
 }
 
 export interface DismembermentStumpBloodInput {
@@ -137,6 +146,8 @@ interface PendingSpatterBurst {
   isArterial: boolean;
   radiusBase: number;
   fired: boolean;
+  firearmEntryEvent?: FirearmEntryBloodEvent;
+  firearmExitEvent?: FirearmExitBloodEvent;
 }
 
 interface SkinStreakRibbon {
@@ -401,19 +412,14 @@ export class BloodSimulationSystem {
   private readonly dropletTex: DynamicTexture;
   private readonly clothTex: DynamicTexture;
   // Shared factory PBR blood materials (NEVER disposed here) + owned slash cloth-wicking material
-  private readonly matArterialDrop: PBRMaterial;
-  private readonly matVenousDrop: PBRMaterial;
   private readonly matSkinStreak: PBRMaterial;
   private readonly matSkinStreakArterial: PBRMaterial;
   private readonly matClothStain: StandardMaterial;
   private readonly matBloodPool: PBRMaterial;
   private readonly matCastOffSpatter: PBRMaterial;
 
-  // Ground Blood Pool (outside subjectRig at y = 0.002)
+  // Ground Blood Pool (legacy disc kept disabled; multi-lobe wet pools rendered by BloodVfxSystem)
   private readonly groundPoolMesh: Mesh;
-  private poolCenterX = 0;
-  private poolCenterZ = 0.02;
-  private poolCurrentScale = 0;
   /** X-Ray skin shell alpha applied to the skin rivulets */
   private skinShellAlpha = 1;
   /** Stab replay timeline t driving the floor pool deterministically (null = live simulation) */
@@ -428,6 +434,8 @@ export class BloodSimulationSystem {
   private readonly castOffSpatterMeshes: Mesh[] = [];
   /** Stab 3-phase timeline hemodynamics (velocity-stretched glossy droplets) */
   private readonly stabHemo: StabHemodynamics;
+  /** Modular 5x forensic/cinema GPU-instanced blood physics, splatter decals, drips & wet pools */
+  private readonly vfx: BloodVfxSystem;
 
   // Hypovolemic skin pallor cache (0% CPU when unchanged, 0 draw calls, exact restore on reset)
   private readonly cachedSkinMaterials: CachedSkinMaterial[] = [];
@@ -462,6 +470,7 @@ export class BloodSimulationSystem {
     this.worldBloodRoot = new TransformNode('blood_world_root', scene);
 
     this.stabHemo = new StabHemodynamics(scene, this.bodyBloodRoot, this.worldBloodRoot);
+    this.vfx = new BloodVfxSystem(scene, this.bodyBloodRoot, this.worldBloodRoot, this.graphicsMode);
 
     this.dropletTex = createBloodDropletTexture(scene);
     this.clothTex = createClothWickingTexture(scene);
@@ -469,8 +478,6 @@ export class BloodSimulationSystem {
     const bloodMats = getSharedBloodMaterials(scene);
 
     // 1–3, 6–7. Shared scene-cached PBR blood presets (zero emissive, isolated studio clearcoat)
-    this.matArterialDrop = bloodMats.arterialOpaqueMat;
-    this.matVenousDrop = bloodMats.venousOpaqueMat;
     this.matSkinStreak = bloodMats.venousOpaqueMat;
     this.matSkinStreakArterial = bloodMats.arterialOpaqueMat;
     this.matBloodPool = bloodMats.pooledAlphaMat;
@@ -509,11 +516,24 @@ export class BloodSimulationSystem {
     return this.matBloodPool;
   }
 
+  notifyEnvironmentChanged(): void {
+    this.vfx.notifyEnvironmentChanged();
+  }
+
+  setWeaponBladeState(state: WeaponBladeEmissionState | null): void {
+    this.vfx.setWeaponBladeState(state);
+  }
+
+  getVfxMetrics(): BloodVfxMetrics {
+    return this.vfx.getMetrics();
+  }
+
   /**
    * Caches each outer skin material's original albedo/diffuse tint ONCE per character load
    * for zero-CPU, zero-draw-call Hypovolemic Skin Pallor progression (25% -> ATLS Class III–IV).
    */
   bindCharacterSkinMeshes(meshes: readonly AbstractMesh[]): void {
+    this.vfx.bindCharacterMeshes(meshes);
     this.restoreOriginalSkinColors();
     this.cachedSkinMaterials.length = 0;
     this.lastAppliedSkinPallor = 0;
@@ -808,6 +828,7 @@ export class BloodSimulationSystem {
   setGraphicsMode(mode: GraphicsQualityMode): void {
     this.graphicsMode = mode;
     this.stabHemo.setGraphicsMode(mode);
+    this.vfx.setGraphicsMode(mode);
   }
 
   setTimeLapseMinutes(minutes: number): void {
@@ -856,15 +877,21 @@ export class BloodSimulationSystem {
         if (site.pendingSpatter && !site.pendingSpatter.fired) {
           site.pendingSpatter.fired = true;
           const sp = site.pendingSpatter;
-          this.spawnSpatterBurst(
-            sp.origin,
-            sp.dir,
-            sp.count,
-            sp.spreadRad,
-            sp.speedBase,
-            sp.isArterial,
-            sp.radiusBase
-          );
+          if (sp.firearmExitEvent) {
+            this.vfx.emitFirearmExit(sp.firearmExitEvent);
+          } else if (sp.firearmEntryEvent) {
+            this.vfx.emitFirearmEntry(sp.firearmEntryEvent);
+          } else {
+            this.spawnSpatterBurst(
+              sp.origin,
+              sp.dir,
+              sp.count,
+              sp.spreadRad,
+              sp.speedBase,
+              sp.isArterial,
+              sp.radiusBase
+            );
+          }
         }
       } else if (site.pendingSpatter) {
         // Re-arm spatter burst when scrubbing backward before impact/exit so replay fires crisply again
@@ -873,7 +900,6 @@ export class BloodSimulationSystem {
     }
 
     if (!anyEnabled) {
-      this.poolCurrentScale = 0;
       this.groundPoolMesh.setEnabled(false);
     }
   }
@@ -935,7 +961,7 @@ export class BloodSimulationSystem {
 
       // Deferred Back-spatter burst: fires ONLY when bullet reaches entry skin (u >= 0.35)
       let entrySpatter: PendingSpatterBurst | null = null;
-      if (i < 2) {
+      if (i < 3) {
         const backCount =
           this.graphicsMode === 'smooth'
             ? 3
@@ -951,6 +977,16 @@ export class BloodSimulationSystem {
           isArterial,
           radiusBase: 0.0042,
           fired: false,
+          firearmEntryEvent: {
+            woundId,
+            position: entryPos.clone(),
+            normal: entryNorm.clone(),
+            isArterial,
+            impactEnergyJ: report.ballistics.impactEnergyPerProjectileJ || report.ballistics.impactEnergyJ,
+            isContactRange: report.forensic.isContactRange,
+            isShotgun: report.weapon.category === 'shotgun',
+            isHighVelocity: report.ballistics.impactVelocityMs >= 650,
+          },
         };
       }
 
@@ -982,9 +1018,15 @@ export class BloodSimulationSystem {
           : entryNorm.scale(-1);
         const exitMeshName = proj.hitMeshNames[proj.hitMeshNames.length - 1] || hitMeshName;
         const exitSurface = this.getSurfaceType(exitMeshName);
+        const projTravelDir = exitPos.subtract(entryPos);
+        if (projTravelDir.lengthSquared() < 1e-6) {
+          projTravelDir.copyFrom(exitNorm);
+        } else {
+          projTravelDir.normalize();
+        }
 
         let exitSpatter: PendingSpatterBurst | null = null;
-        if (i < 2) {
+        if (i < 3) {
           const fwdCount =
             this.graphicsMode === 'smooth'
               ? 6
@@ -998,6 +1040,17 @@ export class BloodSimulationSystem {
             isArterial,
             radiusBase: 0.0058,
             fired: false,
+            firearmExitEvent: {
+              woundId,
+              position: exitPos.clone(),
+              normal: exitNorm.clone(),
+              projectileDir: projTravelDir,
+              isArterial,
+              residualVelocityMs: proj.residualVelocityMs,
+              impactEnergyJ: report.ballistics.impactEnergyPerProjectileJ || report.ballistics.impactEnergyJ,
+              exitToEntryRatio: proj.exitToEntryRatio,
+              hitBone: proj.hitBone,
+            },
           };
         }
 
@@ -1051,6 +1104,16 @@ export class BloodSimulationSystem {
       isArterial: input.isArterial,
       depthCm: input.depthCm,
       hitOrganIds: input.hitOrganIds,
+    });
+
+    this.vfx.emitStabImpact({
+      woundId: input.woundId,
+      position: input.entryPoint,
+      normal: entryNorm,
+      isArterial: input.isArterial,
+      isEmbedded: input.isEmbedded,
+      isExit: false,
+      depthCm: input.depthCm,
     });
 
     // 2. Surface-hugging entry blood trails / cloth stain + skin-conforming purple hilt bruise decal
@@ -1109,6 +1172,16 @@ export class BloodSimulationSystem {
     // No instant exit spray: exit seep/drops/release are emitted by the stab timeline (stabHemodynamics)
     this.stabHemo.registerExit(input.woundId, input.exitPoint, exitNorm);
 
+    this.vfx.emitStabImpact({
+      woundId: input.woundId,
+      position: input.exitPoint,
+      normal: exitNorm,
+      isArterial: input.isArterial,
+      isEmbedded: input.isEmbedded,
+      isExit: true,
+      depthCm: input.depthCm,
+    });
+
     // 2. Surface-hugging glossy crimson blood trails trickling down back exit wound
     this.createWoundSite({
       woundId: input.woundId,
@@ -1141,6 +1214,8 @@ export class BloodSimulationSystem {
    * from BOTH entry and exit wounds followed by visibly heavier 2.0x bleeding across drips, spurts, skin trails & floor pool.
    */
   setStabEmbedded(woundId: string, isEmbedded: boolean): void {
+    const bodyWorldMat = this.bodyBloodRoot.getWorldMatrix();
+    let triggeredWithdrawal = false;
     for (const site of this.woundSites) {
       if (site.woundId !== woundId) continue;
       const wasEmbedded = site.isEmbedded;
@@ -1148,10 +1223,22 @@ export class BloodSimulationSystem {
 
       if (wasEmbedded && !isEmbedded) {
         site.withdrawalSurgeRemainingSec = STAB_WITHDRAWAL_SURGE_DURATION_SEC;
-        // Pressure-release gush is emitted by the Phase 3 timeline (syncStabLiveProgress during withdraw)
+        Vector3.TransformCoordinatesToRef(site.worldOriginLocal, bodyWorldMat, this.scratchDropOrigin);
+        Vector3.TransformNormalToRef(site.normalLocal, bodyWorldMat, this.scratchDropNorm);
+        this.scratchDropNorm.normalize();
+        this.vfx.emitStabWithdrawal(
+          woundId,
+          this.scratchDropOrigin,
+          this.scratchDropNorm,
+          site.isArterial
+        );
+        triggeredWithdrawal = true;
       } else if (isEmbedded) {
         site.withdrawalSurgeRemainingSec = 0;
       }
+    }
+    if (!triggeredWithdrawal) {
+      this.vfx.setStabEmbeddedState(woundId, isEmbedded);
     }
 
     for (const psEntry of this.activeParticleSystems) {
@@ -1196,17 +1283,20 @@ export class BloodSimulationSystem {
             : [midIdx];
     const momentum = Math.max(0.75, Math.min(2.1, input.maxDepthCm / 5.5));
 
-    // Immediate slash spray spatter along center of incision
-    const midNorm = input.arcNormals[midIdx].clone().normalize();
-    this.spawnSpatterBurst(
-      midPt.add(midNorm.scale(0.008)),
-      midNorm.add(new Vector3(0, 0.15, 0)).normalize(),
-      this.graphicsMode === 'smooth' ? 6 : input.isArterial ? 14 : 9,
-      0.58,
-      input.isArterial ? 1.45 : 0.95,
-      input.isArterial,
-      0.0052
-    );
+    // Wide directional cast-off arc + sustained laceration bleeding via BloodVfxSystem
+    const derivedSlashDir =
+      input.slashDir && input.slashDir.lengthSquared() > 1e-6
+        ? input.slashDir.clone().normalize()
+        : input.arcPoints[n - 1].subtract(input.arcPoints[0]).normalize();
+    this.vfx.emitSlashCastOff({
+      woundId: input.woundId,
+      arcPoints: input.arcPoints,
+      arcNormals: input.arcNormals,
+      slashDir: derivedSlashDir,
+      swingForceN: input.swingForceN ?? 840,
+      maxDepthCm: input.maxDepthCm,
+      isArterial: input.isArterial,
+    });
 
     const denom = Math.max(1, n - 1);
     for (const idx of sampleIndices) {
@@ -1502,6 +1592,17 @@ export class BloodSimulationSystem {
     const stumpNorm = input.stumpOutwardNormal.clone().normalize();
     this.biasPoolCenter(stumpPos.x, stumpPos.z);
 
+    // Modular 5x gore dismemberment showpiece (cast-off fan, mist cloud, pulsatile multi-vessel jets, wet floor pools)
+    this.vfx.emitDismemberment({
+      woundId: input.woundId,
+      zone: input.zone,
+      stumpWorldPosition: stumpPos,
+      stumpOutwardNormal: stumpNorm,
+      arterialSpurtPoints: input.arterialSpurtPoints,
+      slashDir: input.slashDir ?? stumpNorm,
+      swingForceN: input.swingForceN ?? 1000,
+    });
+
     // 1. High-energy initial arterial spray burst outward from severed stump
     this.spawnSpatterBurst(
       stumpPos.add(stumpNorm.scale(0.01)),
@@ -1673,9 +1774,10 @@ export class BloodSimulationSystem {
       plane.rotation.y = yaw;
       plane.position.set(
         origin.x + dirX * forwardDist,
-        0.0030 + (this.castOffSpatterMeshes.length % 16) * 0.00018,
+        0.0172 + (this.castOffSpatterMeshes.length % 16) * 0.00018,
         origin.z + dirZ * forwardDist
       );
+      plane.alphaIndex = 13;
       plane.material = this.matCastOffSpatter;
       plane.isPickable = false;
       plane.metadata = { isBloodVisual: true, isCastOffSpatter: true };
@@ -1690,6 +1792,7 @@ export class BloodSimulationSystem {
    * On `torso_waist` bisection, the Upper-Torso Floor Blood Pool expands smoothly beneath the fallen cut.
    */
   spawnSeveredFloorImpactBlood(worldPos: Vector3, zone: SeverableZoneId): void {
+    this.vfx.emitSeveredFloorImpact(worldPos, zone);
     const floorOrigin = new Vector3(worldPos.x, Math.max(0.012, worldPos.y + 0.012), worldPos.z);
 
     // 1. Radial low-angle floor splash droplets
@@ -1728,9 +1831,10 @@ export class BloodSimulationSystem {
     pool.rotation.z = ((this.severImpactPools.length * 1.6180339) % 1) * Math.PI * 2;
     pool.position.set(
       worldPos.x,
-      0.0028 + this.severImpactPools.length * 0.00025,
+      0.0168 + this.severImpactPools.length * 0.00025,
       worldPos.z
     );
+    pool.alphaIndex = 11;
     pool.material = this.matBloodPool;
     pool.isPickable = false;
     pool.metadata = { isBloodVisual: true, isSeverFloorPool: true };
@@ -1766,9 +1870,10 @@ export class BloodSimulationSystem {
     stain.rotation.z = ((staggerIndex * 1.6180339) % 1) * Math.PI * 2;
     stain.position.set(
       worldPos.x,
-      0.0042 + (staggerIndex % 24) * 0.00022,
+      0.0176 + (staggerIndex % 24) * 0.00022,
       worldPos.z
     );
+    stain.alphaIndex = 13;
     stain.material = this.matBloodPool;
     stain.isPickable = false;
     stain.isVisible = false;
@@ -1779,6 +1884,7 @@ export class BloodSimulationSystem {
 
   /** Disposes blood sites & particle systems belonging to a single FIFO-evicted wound */
   removeWoundBlood(woundId: string): void {
+    this.vfx.removeWound(woundId);
     this.stabHemo.removeWound(woundId);
     for (let i = this.woundSites.length - 1; i >= 0; i--) {
       const site = this.woundSites[i];
@@ -1812,8 +1918,7 @@ export class BloodSimulationSystem {
   }
 
   private biasPoolCenter(x: number, z: number): void {
-    this.poolCenterX = Math.max(-0.22, Math.min(0.22, x * 0.45));
-    this.poolCenterZ = Math.max(-0.18, Math.min(0.18, z * 0.4));
+    this.vfx.biasPoolCenter(x, z);
   }
 
   private pruneExcessWoundSites(): void {
@@ -2587,49 +2692,15 @@ export class BloodSimulationSystem {
     isArterial: boolean,
     radiusBase: number
   ): void {
-    const maxDroplets = this.graphicsMode === 'smooth' ? 32 : 72;
-    const mat = isArterial ? this.matArterialDrop : this.matVenousDrop;
-    const dNorm = dir.clone().normalize();
-    const ref = Math.abs(dNorm.y) < 0.9 ? new Vector3(0, 1, 0) : new Vector3(1, 0, 0);
-    const u = Vector3.Cross(dNorm, ref).normalize();
-    const v = Vector3.Cross(dNorm, u).normalize();
-
-    for (let i = 0; i < count; i++) {
-      if (this.droplets.length >= maxDroplets) {
-        const oldest = this.droplets.shift();
-        oldest?.mesh.dispose(false, false);
-      }
-
-      const ang = Math.random() * Math.PI * 2;
-      const cone = (0.15 + Math.random() * 0.85) * spreadRad;
-      const velDir = dNorm
-        .add(u.scale(Math.cos(ang) * Math.sin(cone)))
-        .add(v.scale(Math.sin(ang) * Math.sin(cone)))
-        .normalize();
-
-      const speed = speedBase * (0.45 + Math.random() * 0.85);
-      const r = radiusBase * (0.68 + Math.random() * 0.9);
-
-      const drop = MeshBuilder.CreateSphere(
-        `blood_drop_${Date.now()}_${i}`,
-        { diameter: r * 2, segments: 5 },
-        this.scene
-      );
-      drop.position.copyFrom(origin);
-      drop.material = mat;
-      drop.isPickable = false;
-      drop.metadata = { isBloodVisual: true };
-      drop.parent = this.worldBloodRoot;
-
-      this.droplets.push({
-        mesh: drop,
-        velocity: velDir.scale(speed),
-        age: 0,
-        lifetime: 0.42 + Math.random() * 0.45,
-        gravity: 4.8,
-        baseScale: 1,
-      });
-    }
+    this.vfx.emitGenericSpatterBurst(
+      origin,
+      dir,
+      count,
+      spreadRad,
+      speedBase,
+      isArterial,
+      radiusBase
+    );
   }
 
   private applyWoundSiteScale(site: WoundBloodSite, timeLapseT01: number): void {
@@ -2910,30 +2981,10 @@ export class BloodSimulationSystem {
       }
     }
 
-    // 4. Smooth thick Ground Blood Pool growth linked directly to cumulative ATLS bloodLossMl
-    const lossMl = hasVisibleWound ? currentVitals.bloodLossMl : 0;
-    const targetScale =
-      lossMl <= 5
-        ? 0
-        : Math.min(1.0, 0.24 + Math.sqrt(Math.min(2200, lossMl) / 2200) * 0.76);
-
-    if (this.replayPoolT !== null) {
-      // Stab replay: pool scale is a pure function of t (0 until t = 0.45, then smoothstep to max)
-      const maxScale = hasVisibleWound ? Math.max(0.24, targetScale) : 0;
-      const g = Math.max(0, Math.min(1, (this.replayPoolT - 0.45) / 0.55));
-      this.poolCurrentScale = this.replayPoolT < 0.45 ? 0 : maxScale * g * g * (3 - 2 * g);
-    } else {
-      const lerpK = Math.min(1, dt * 7.0);
-      this.poolCurrentScale += (targetScale - this.poolCurrentScale) * lerpK;
-    }
-
-    if (this.poolCurrentScale <= 0.015) {
-      this.groundPoolMesh.setEnabled(false);
-    } else {
-      this.groundPoolMesh.setEnabled(true);
-      this.groundPoolMesh.position.set(this.poolCenterX, 0.002, this.poolCenterZ);
-      this.groundPoolMesh.scaling.set(this.poolCurrentScale, this.poolCurrentScale, 1);
-    }
+    // 4. Advance modular 5x GPU-instanced BloodVfxSystem (3-layer physics, surface splatter, drips & multi-lobe wet pools)
+    this.groundPoolMesh.setEnabled(false);
+    this.vfx.setReplayPoolT(this.replayPoolT);
+    this.vfx.update(dt, currentVitals, hasVisibleWound);
 
     // 5. Smoothly expand fallen Upper-Torso Floor Blood Pool(s) (zero alloc)
     for (let i = this.expandingFloorPools.length - 1; i >= 0; i--) {
@@ -2952,6 +3003,7 @@ export class BloodSimulationSystem {
 
   /** Clean session reset: disposes all dynamic wound streaks, droplets, cast-off spatters, and particle systems; restores skin pallor */
   clearAll(): void {
+    this.vfx.clearAll();
     this.stabHemo.clearAll();
     for (const d of this.droplets) {
       d.mesh.material = null;
@@ -2988,7 +3040,6 @@ export class BloodSimulationSystem {
 
     this.latestShotNumber = 0;
     this.timeLapseMinutes = 0;
-    this.poolCurrentScale = 0;
     this.replayPoolT = null;
     this.lastReplaySyncT = -1;
     this.heartPulseAccum = 0;
@@ -2998,6 +3049,7 @@ export class BloodSimulationSystem {
   /** Full teardown for scene disposal: frees owned meshes, cloth/hematoma materials, textures, and roots without disposing shared factory materials */
   dispose(): void {
     this.clearAll();
+    this.vfx.dispose();
     this.stabHemo.dispose();
     this.cachedSkinMaterials.length = 0;
     if (!this.groundPoolMesh.isDisposed()) {

@@ -194,6 +194,7 @@ export class BallisticsSceneManager {
   private readonly viscoelasticCut = new ViscoelasticCutController();
 
   public readonly environmentManager: EnvironmentManager;
+  private envBloodUnsub: (() => void) | null = null;
   private calibration: CalibrationConfig;
 
   private backgroundPreset: BackgroundPreset = 'dark';
@@ -579,6 +580,13 @@ export class BallisticsSceneManager {
       }
     );
     this.bloodSystem.bindCharacterSkinMeshes(this.character.meshes);
+    let lastEnvPreset = this.environmentManager.getState().preset;
+    this.envBloodUnsub = this.environmentManager.subscribe((envState) => {
+      if (envState.preset !== lastEnvPreset) {
+        lastEnvPreset = envState.preset;
+        this.bloodSystem?.notifyEnvironmentChanged();
+      }
+    });
     this.orificeBleeding = new OrificeBleedingEngine(this.scene, this.subjectRig);
     this.orificeBleeding.bindCharacter(
       this.character.meshes,
@@ -637,6 +645,10 @@ export class BallisticsSceneManager {
             });
           });
           this.orificeBleeding?.recordStabTrauma(ev.woundId, ev.result, ev.isEmbedded);
+          this.weaponModels?.coatBladeWithBlood(
+            Math.max(0.28, Math.min(0.95, ev.result.actualDepthCm / 22)),
+            ev.result.report.isArterialHit ? 1.0 : 0.88
+          );
 
           // Organ soft-body shockwave impulse + physiological state flags for stab trauma
           const stabEnergy = Math.max(
@@ -911,6 +923,7 @@ export class BallisticsSceneManager {
             slashDir: slashResult.cutDir,
             swingForceN: slashResult.report.swingForceN,
           });
+          this.weaponModels?.coatBladeWithBlood(0.95, 1.0);
           this.orificeBleeding?.recordDismemberment(
             severResult.zone,
             severResult.severedPartRoot,
@@ -1024,8 +1037,14 @@ export class BallisticsSceneManager {
                 isArterial: ev.result.hasMajorVesselOrHeartHit,
                 maxDepthCm: ev.result.maxDepthCm,
                 zOffsetSlot: ev.zOffsetSlot,
+                slashDir: ev.result.cutDir,
+                swingForceN: ev.result.report.swingForceN,
               });
             });
+            this.weaponModels?.coatBladeWithBlood(
+              Math.max(0.42, Math.min(0.92, ev.result.maxDepthCm / 12)),
+              ev.result.hasMajorVesselOrHeartHit ? 1.0 : 0.9
+            );
           }
           this.orificeBleeding?.recordSlashTrauma(ev.woundId, ev.result, Boolean(ev.severResult));
 
@@ -1507,6 +1526,7 @@ export class BallisticsSceneManager {
       const liveVitals = this.vitals.computeAtContinuousMinutes(this.timeLapseMinutes);
       this.weaponModels?.update(this.camera, dt, this.camera.target);
       this.ballistics?.update(dt, this.elapsedTotalSec);
+      this.bloodSystem?.setWeaponBladeState(this.weaponModels?.getBladeBloodEmissionState() ?? null);
       this.bloodSystem?.update(dt, liveVitals);
       this.orificeBleeding?.update(dt, liveVitals);
       this.dismembermentController?.update(physDt);
@@ -2376,6 +2396,8 @@ export class BallisticsSceneManager {
     this.dismembermentController = null;
     this.visceralPhysics?.dispose();
     this.visceralPhysics = null;
+    this.envBloodUnsub?.();
+    this.envBloodUnsub = null;
     this.bloodSystem?.dispose();
     this.bloodSystem = null;
     this.impactRecoil.dispose();

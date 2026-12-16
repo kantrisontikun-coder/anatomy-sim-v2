@@ -19,6 +19,7 @@ import '@babylonjs/loaders/glTF';
 import { configureDracoSupport } from './characterLoader';
 import type { BladeBasis } from './stabEngine';
 import { attachBladeBloodCoat, BladeBloodCoatState } from './bladeBloodCoatPlugin';
+import type { WeaponBladeEmissionState } from '../vfx/blood';
 import type { WeaponId } from '../types';
 import {
   FIREARMS,
@@ -272,8 +273,12 @@ export class WeaponModelController {
 
   // Katana stab / slash pose overrides + idle sway
   private activeStabPose: StabKatanaPose | null = null;
-  /** World-space wet blood coat painted into the melee blade's PBR materials (stab mode only) */
+  /** World-space wet blood coat painted into the melee blade's PBR materials across stab, slash, and idle */
   private readonly bladeBloodCoat = new BladeBloodCoatState();
+  private persistentBladeCoatLength = 0;
+  private persistentBladeCoatIntensity = 0;
+  private readonly bladeEmissionTip = new Vector3();
+  private readonly bladeEmissionFwd = new Vector3(0, 0, 1);
   private activeSlashPose: SlashKatanaPose | null = null;
   private idleClock = 0;
 
@@ -1092,23 +1097,98 @@ export class WeaponModelController {
     }
   }
 
+  /** Coats the melee blade with persistent wet blood (lengthFrac in 0..1 of blade, intensity in 0..1). */
+  coatBladeWithBlood(lengthFrac: number, intensity = 0.96): void {
+    const guardLimit = Math.max(0.12, this.katanaMaxEmbedWorld * 0.95);
+    const targetLen = Math.max(0, Math.min(guardLimit, guardLimit * Math.max(0, Math.min(1, lengthFrac))));
+    this.persistentBladeCoatLength = Math.max(this.persistentBladeCoatLength, targetLen);
+    this.persistentBladeCoatIntensity = Math.max(
+      this.persistentBladeCoatIntensity,
+      Math.max(0, Math.min(1, intensity))
+    );
+    this.syncBladeBloodCoatFromKatanaRoot();
+  }
+
+  /** Returns live world-space blade tip & coat parameters for blood dripping & swing cast-off VFX. */
+  getBladeBloodEmissionState(): WeaponBladeEmissionState | null {
+    if (
+      this.disposed ||
+      !this.katana ||
+      !this.katanaLoaded ||
+      (this.simulatorMode !== 'stab' && this.simulatorMode !== 'slash') ||
+      !this.katana.root.isEnabled()
+    ) {
+      return null;
+    }
+    const coatLen = this.bladeBloodCoat.params.x;
+    const coatInt = this.bladeBloodCoat.params.z;
+    if (coatLen <= 0.015 || coatInt <= 0.05) {
+      return null;
+    }
+    this.bladeEmissionTip.copyFrom(this.bladeBloodCoat.tipWorld);
+    this.bladeEmissionFwd.copyFrom(this.bladeBloodCoat.forwardWorld);
+    return {
+      active: true,
+      tipWorld: this.bladeEmissionTip,
+      forwardWorld: this.bladeEmissionFwd,
+      coatLengthWorld: coatLen,
+      intensity01: coatInt,
+      isSwinging: Boolean(this.activeSlashPose && this.activeSlashPose.phase !== 'preview'),
+    };
+  }
+
+  /** Syncs the world-space blood coat uniforms directly from katana.root's current transform. */
+  private syncBladeBloodCoatFromKatanaRoot(): void {
+    if (!this.katana || !this.katanaLoaded || this.disposed) return;
+    if (this.persistentBladeCoatLength <= 1e-4 || this.persistentBladeCoatIntensity <= 1e-3) {
+      this.bladeBloodCoat.clear();
+      return;
+    }
+    this.katana.root.computeWorldMatrix(true);
+    const m = this.katana.root.getWorldMatrix();
+    const coat = this.bladeBloodCoat;
+    // Canonical katana local axes: +Z = guard->tip, -Y = sharp edge, +X = flat normal
+    Vector3.TransformNormalToRef(Vector3.Forward(), m, coat.forwardWorld);
+    coat.forwardWorld.normalize();
+    Vector3.TransformNormalToRef(Vector3.Right(), m, coat.flatWorld);
+    coat.flatWorld.normalize();
+    Vector3.TransformNormalToRef(Vector3.Down(), m, coat.edgeWorld);
+    coat.edgeWorld.normalize();
+    const rootPos = this.katana.root.getAbsolutePosition();
+    coat.tipWorld.set(
+      rootPos.x + coat.forwardWorld.x * this.katanaGripToTipWorld,
+      rootPos.y + coat.forwardWorld.y * this.katanaGripToTipWorld,
+      rootPos.z + coat.forwardWorld.z * this.katanaGripToTipWorld
+    );
+    const guardLimit = Math.max(0.12, this.katanaMaxEmbedWorld * 0.95);
+    coat.setCoat(
+      Math.min(this.persistentBladeCoatLength, guardLimit),
+      guardLimit,
+      this.persistentBladeCoatIntensity
+    );
+  }
+
   setKatanaStabPose(pose: StabKatanaPose | null): void {
     this.activeStabPose = pose && pose.visible ? pose : null;
     if (this.activeStabPose) {
       this.activeSlashPose = null;
       this.applyKatanaStabPose(this.activeStabPose);
+    } else if (this.persistentBladeCoatLength > 1e-4) {
+      this.syncBladeBloodCoatFromKatanaRoot();
     } else {
       this.bladeBloodCoat.clear();
     }
   }
 
   setKatanaSlashPose(pose: SlashKatanaPose | null): void {
-    // Stab blood coat is stab-only: a slash pose (or idle stance) always shows clean steel
-    this.bladeBloodCoat.clear();
     this.activeSlashPose = pose && pose.visible ? pose : null;
     if (this.activeSlashPose) {
       this.activeStabPose = null;
       this.applyKatanaSlashPose(this.activeSlashPose);
+    } else if (this.persistentBladeCoatLength > 1e-4) {
+      this.syncBladeBloodCoatFromKatanaRoot();
+    } else {
+      this.bladeBloodCoat.clear();
     }
   }
 
@@ -1197,11 +1277,21 @@ export class WeaponModelController {
    */
   private updateBladeBloodCoat(pose: StabKatanaPose, clampedEmbed: number, jitter: number): void {
     const coat = this.bladeBloodCoat;
-    const depth = pose.bloodCoatDepthWorld ?? 0;
-    if (!(depth > 0) || !Number.isFinite(depth)) {
+    const poseDepth = pose.bloodCoatDepthWorld ?? 0;
+    const guardLimit = this.katanaMaxEmbedWorld * 0.95;
+    const effectiveDepth = Math.max(
+      Number.isFinite(poseDepth) ? poseDepth : 0,
+      this.persistentBladeCoatLength
+    );
+    if (!(effectiveDepth > 0)) {
       coat.clear();
       return;
     }
+    const clampedDepth = Math.min(effectiveDepth, guardLimit);
+    const effectiveIntensity = Math.max(pose.bloodCoatIntensity ?? 1, this.persistentBladeCoatIntensity);
+    this.persistentBladeCoatLength = Math.max(this.persistentBladeCoatLength, clampedDepth);
+    this.persistentBladeCoatIntensity = Math.max(this.persistentBladeCoatIntensity, effectiveIntensity);
+
     const fwd = this.scratchRigWorldFwd;
     const thick = this.scratchRigWorldThick;
     coat.tipWorld.set(
@@ -1212,8 +1302,7 @@ export class WeaponModelController {
     coat.forwardWorld.copyFrom(fwd);
     coat.flatWorld.copyFrom(thick);
     coat.edgeWorld.set(-this.scratchNegWidth.x, -this.scratchNegWidth.y, -this.scratchNegWidth.z);
-    const guardLimit = this.katanaMaxEmbedWorld * 0.95;
-    coat.setCoat(Math.min(depth, guardLimit), guardLimit, pose.bloodCoatIntensity ?? 1);
+    coat.setCoat(clampedDepth, guardLimit, effectiveIntensity);
   }
 
   private applyKatanaSlashPose(pose: SlashKatanaPose): void {
@@ -1296,6 +1385,7 @@ export class WeaponModelController {
       this.scratchSlashContact.y - this.scratchSlashFwd.y * anchorReach + this.scratchSlashThick.y * jitter,
       this.scratchSlashContact.z - this.scratchSlashFwd.z * anchorReach + this.scratchSlashThick.z * jitter
     );
+    this.syncBladeBloodCoatFromKatanaRoot();
   }
 
   private updateKatanaIdleStance(camera: Camera, dt: number): void {
@@ -1368,6 +1458,7 @@ export class WeaponModelController {
     );
     this.katana.animNode.position.set(0, 0, 0);
     this.katana.animNode.rotation.set(0, 0, 0);
+    this.syncBladeBloodCoatFromKatanaRoot();
   }
 
   update(camera: Camera, dt: number, fallbackTarget: Vector3): void {
@@ -1479,6 +1570,9 @@ export class WeaponModelController {
     this.hasPistolAimDir = false;
     this.activeStabPose = null;
     this.activeSlashPose = null;
+    this.persistentBladeCoatLength = 0;
+    this.persistentBladeCoatIntensity = 0;
+    this.bladeBloodCoat.clear();
 
     this.ensureIsolation();
     this.syncVisibility();
