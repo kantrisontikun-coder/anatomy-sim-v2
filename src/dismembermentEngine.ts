@@ -102,16 +102,6 @@ export interface ArterialSpurtPoint {
   readonly pulseBpmScale: number;
 }
 
-export interface SeveredStumpInfo {
-  readonly zone: SeverableZoneId;
-  readonly subRegion: SeverSubRegion;
-  readonly stumpWorldPosition: Vector3;
-  readonly stumpOutwardNormal: Vector3;
-  readonly arterialSpurtPoints: readonly ArterialSpurtPoint[];
-  readonly stumpCapMesh: Mesh | null;
-  readonly detachedWithParent: boolean;
-}
-
 export type SeveredPartHitFloorCallback = (worldPos: Vector3, zone: SeverableZoneId) => void;
 
 export interface DismembermentControllerOptions {
@@ -4181,30 +4171,8 @@ export class DismembermentController {
     }
   }
 
-  isZoneSevered(zone: SeverableZoneId): boolean {
-    return this.severedZones.has(zone);
-  }
-
   hasActiveDismemberment(): boolean {
     return this.severedZones.size > 0;
-  }
-
-  getStumpInfo(zone: SeverableZoneId): SeveredStumpInfo | null {
-    const found = this.activeStumps.find((s) => s.zone === zone);
-    if (!found) return null;
-    return {
-      zone: found.zone,
-      subRegion: found.subRegion,
-      stumpWorldPosition: found.stumpWorldPosition.clone(),
-      stumpOutwardNormal: found.stumpOutwardNormal.clone(),
-      arterialSpurtPoints: found.arterialSpurtPoints.map((p) => ({
-        ...p,
-        worldPosition: p.worldPosition.clone(),
-        outwardNormal: p.outwardNormal.clone(),
-      })),
-      stumpCapMesh: found.stumpCapMesh,
-      detachedWithParent: found.detachedWithParent,
-    };
   }
 
   /**

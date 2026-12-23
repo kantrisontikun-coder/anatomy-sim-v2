@@ -853,7 +853,6 @@ export class BallisticsSceneManager {
     this.visceralPhysics = new VisceralPhysicsEngine({
       scene: this.scene,
       subjectRig: this.subjectRig,
-      dismembermentController: this.dismembermentController,
       organPhysics: this.organPhysics,
       bloodSystem: this.bloodSystem,
       floorY: 0,
