@@ -26,7 +26,6 @@
   --dur: 180ms;
 
   /* Legacy names (report content, environment HUD) mapped onto the tactical tokens */
-  --bg-deep: #0a0c10;
   --bg-surface: var(--hud-glass);
   --bg-surface-strong: var(--hud-glass-strong);
   --bg-pill: var(--hud-fill);
@@ -41,9 +40,7 @@
   --accent-teal: var(--accent);
   --accent-sky: #7cc4f5;
   --accent-amber: var(--warn);
-  --accent-emerald: #34d399;
   --accent-coral: var(--alert);
-  --accent-red: #ef4444;
 
   --font-sans: 'IBM Plex Sans Thai', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
@@ -1056,9 +1053,5 @@ body.mode-aim-cursor #render-canvas {
     max-width: 132px;
     font-size: 0.69rem;
     padding: 0 7px;
-  }
-  .organ-toggle-btn {
-    font-size: 0.7rem;
-    padding: 0 8px;
   }
 }
