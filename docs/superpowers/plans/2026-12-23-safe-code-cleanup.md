@@ -10,6 +10,8 @@
 
 **Spec:** คำขอของผู้ใช้ 2026-12-23: 3 รอบตามความเสี่ยง (dead code → helper → logic/UI ทีละไฟล์) ห้ามเปลี่ยนการทำงานหรือผลลัพธ์เดิม
 
+**สถานะ:** รอบ 0–1 เสร็จแล้ว (ผู้ใช้อนุมัติทั้ง Task 1 Step 3 และ Task 3) รอบ 2–3 ยังไม่เริ่ม
+
 **Base:** `4c1090d` — `src/**/*.ts` 81,502 บรรทัด, bundle แอป 1,496 kB
 
 ## คำสั่งตรวจสอบที่โปรเจกต์มี
@@ -66,7 +68,7 @@
 
 **Files:** Create `scripts/behavior-snapshot.cjs`
 
-**Interfaces — Produces:** `node scripts/behavior-snapshot.cjs <distDir> <outDir> <port> <scenario>` เขียน `<scenario>.json` (hash ของ canvas, HUD, report) พร้อม `.png` และ `.html` ไว้ดูเมื่อไม่ตรง
+**Interfaces — Produces:** `node scripts/behavior-snapshot.cjs run <distDir> <outDir> <port> <scenario>` และ `compare <baseDir> <candDir>` เขียน `<scenario>.json` (hash ของ canvas, HUD, report) พร้อม `.png` และ `.html` ไว้ดูเมื่อไม่ตรง
 
 ต้นแบบถูกทดลองแล้วบน base: 3 scenario ใช้เวลาราว 20–40 วินาทีต่อครั้ง สิ่งที่ต้องมีเพื่อให้ผลนิ่ง:
 
@@ -75,12 +77,14 @@
 - viewport 390×664, `setGraphicsQuality('performance')`, อ่านภาพด้วย `canvas.toDataURL()` ใน task เดียวกับ `__step`
 - ตัด class ของ `#hud-toast` ออกก่อน hash (ซ่อนด้วย `setTimeout` จริง)
 
-**กติกาเทียบ:** ภาพ idle ของ base มี 2 แบบสลับกันตามจังหวะโหลด (แสงบนตัวละครต่างกัน เป็นพฤติกรรมเดิม) ให้รัน base ซ้ำจนได้ครบทั้งสองแบบ แล้วเทียบเฉพาะรอบที่ hash ของ `idle` ตรงกัน
+**กติกาเทียบ:** ทุก hash ต้องตรงกับ base ภาพ idle ที่เคยมี 2 แบบเกิดจากลำดับการโหลดโมเดล สคริปต์จึงส่งไฟล์ GLB ทีละไฟล์ และ `ui` เทียบตำแหน่ง/style ที่คำนวณแล้วแทนภาพ
 
-- [ ] **Step 1:** เขียนสคริปต์พร้อม scenario `gun` (3 นัด + time-lapse 10 นาที), `stab`, `slash` — ทดลองแล้วทั้งสามตัว
-- [ ] **Step 2:** เพิ่ม scenario ที่ยังไม่ได้ทดลอง: `swap` (อีก 3 ตัวละคร ยิงตัวละ 1 นัด), `scrub` (progress 0 → 1 → 0.5 → 1), `fps` (เข้า ยิง ออก), `ui` (เปิดทุกแผงที่ 320, 390, 844×390 และ 1280 px)
-- [ ] **Step 3:** รัน base ซ้ำ scenario ละ 4 ครั้ง (พร้อมกันไม่เกิน 3) คาดหวัง: hash ตรงกันทุกค่าภายในกลุ่ม idle เดียวกัน และไม่มี `pageerror`; ถ้า scenario ไหนไม่นิ่ง ให้แก้จนเสถียรก่อนใช้เป็นเกณฑ์
-- [ ] **Step 4:** Commit `chore: add behavior snapshot script for refactor verification`
+**Scenario จริง:** `gun`, `rifle` (กระสุนทะลุท้องและศีรษะ), `stab`, `slash`, `scrub-gun`, `scrub-slash`, `swap`, `fps`, `ui`
+
+- [x] **Step 1:** เขียนสคริปต์พร้อม scenario `gun` (3 นัด + time-lapse 10 นาที), `stab`, `slash` — ทดลองแล้วทั้งสามตัว
+- [x] **Step 2:** เพิ่ม scenario ที่ยังไม่ได้ทดลอง: `swap` (อีก 3 ตัวละคร ยิงตัวละ 1 นัด), `scrub` (progress 0 → 1 → 0.5 → 1), `fps` (เข้า ยิง ออก), `ui` (เปิดทุกแผงที่ 320, 390, 844×390 และ 1280 px)
+- [x] **Step 3:** รัน base ซ้ำ scenario ละ 4 ครั้ง (พร้อมกันไม่เกิน 3) คาดหวัง: hash ตรงกันทุกค่าภายในกลุ่ม idle เดียวกัน และไม่มี `pageerror`; ถ้า scenario ไหนไม่นิ่ง ให้แก้จนเสถียรก่อนใช้เป็นเกณฑ์
+- [x] **Step 4:** Commit `chore: add behavior snapshot script for refactor verification`
 
 ---
 
@@ -90,11 +94,11 @@
 
 ### Task 1: ส่วนที่ไม่เคยถูกส่งถึงผู้ใช้ — เกณฑ์ H
 
-- [ ] **Step 1:** ลบไฟล์ `src/scene/studioEnvironment.ts` (180 บรรทัด ไม่มีใคร import ตั้งแต่ระบบ environment ใหม่เข้ามาแทน)
-- [ ] **Step 2:** ลบ `getMeleeAudioEngine` (`meleeAudioEngine.ts`), `evaluateLubDubPulse` (`organVitalityController.ts`), type `WeaponClass` (`weaponsConfig.ts`), `MeleeReplaySnapshot` (`meleeReplayTypes.ts`), `HudIconId` (`hudIcons.ts`)
-- [ ] **Step 3 (รออนุมัติ):** `environment/ProceduralTextures.ts` 877 → 259 บรรทัด: ลบ `createBeachSandTextures`, `createShoreFoamTexture`, `createCoastalRockTextures`, `createForestFloorTextures`, `createBambooCulmTextures`, `createBambooLeafTexture`, `createWetAsphaltTextures`, `createSidewalkTextures`, `createBuildingFacadeTextures`, `createStudioFloorTextures` และ helper ที่เหลือค้าง `smoothstep`, `clamp01`, `disposeSet`
-- [ ] **Step 4:** build แล้ว `sha256sum dist/assets/*` ต้องตรงกับ base ทั้ง 3 ไฟล์ (ซ้อมแล้ว: ตรง)
-- [ ] **Step 5:** Commit `chore: remove unreachable modules and exports`
+- [x] **Step 1:** ลบไฟล์ `src/scene/studioEnvironment.ts` (180 บรรทัด ไม่มีใคร import ตั้งแต่ระบบ environment ใหม่เข้ามาแทน)
+- [x] **Step 2:** ลบ `getMeleeAudioEngine` (`meleeAudioEngine.ts`), `evaluateLubDubPulse` (`organVitalityController.ts`), type `WeaponClass` (`weaponsConfig.ts`), `MeleeReplaySnapshot` (`meleeReplayTypes.ts`), `HudIconId` (`hudIcons.ts`)
+- [x] **Step 3 (รออนุมัติ):** `environment/ProceduralTextures.ts` 877 → 259 บรรทัด: ลบ `createBeachSandTextures`, `createShoreFoamTexture`, `createCoastalRockTextures`, `createForestFloorTextures`, `createBambooCulmTextures`, `createBambooLeafTexture`, `createWetAsphaltTextures`, `createSidewalkTextures`, `createBuildingFacadeTextures`, `createStudioFloorTextures` และ helper ที่เหลือค้าง `smoothstep`, `clamp01`, `disposeSet`
+- [x] **Step 4:** build แล้ว `sha256sum dist/assets/*` ต้องตรงกับ base ทั้ง 3 ไฟล์ (ซ้อมแล้ว: ตรง)
+- [x] **Step 5:** Commit `chore: remove unreachable modules and exports`
 
 ### Task 2: เมธอดที่ไม่มีใครเรียก — เกณฑ์ S
 
@@ -121,24 +125,24 @@
 
 **ห้ามลบ** แม้เครื่องมือ (knip) จะรายงานว่าไม่ถูกใช้ เพราะถูกเรียกผ่าน interface หรือภายใน class: `apply`, `dispose`, `setSoak`, `onScrub`, `evaluate`, `enableViscoelasticShader`, `readMeshVitalityOffset`, `getBreathWave`
 
-- [ ] **Step 1:** ลบตามตาราง แล้ว `npx tsc --noEmit` ต้องได้ 0 error
-- [ ] **Step 2:** build แล้วรันทุก scenario ต้องตรงกับ base
-- [ ] **Step 3:** Commit `chore: remove unused methods and write-only fields`
+- [x] **Step 1:** ลบตามตาราง แล้ว `npx tsc --noEmit` ต้องได้ 0 error
+- [x] **Step 2:** build แล้วรันทุก scenario ต้องตรงกับ base
+- [x] **Step 3:** Commit `chore: remove unused methods and write-only fields`
 
 ### Task 3 (รออนุมัติ): ระบบไส้ทะลักรุ่นเก่าที่ปิดไว้ — เกณฑ์ S
 
 `visceralPhysicsEngine.ts` 3,892 → 1,999 บรรทัด flag `ENABLE_LEGACY_MELEE_VISCERAL_PROPS = false` ปิดระบบนี้ตั้งแต่ `5ecbfb8` (2026-12-04) และ 4 ทางเข้าไม่มีใครเรียกแล้ว จึงไม่ทำงานในแอปปัจจุบัน แต่การลบหมายถึงถ้าจะเปิดใช้อีกต้องกู้จาก git
 
-- [ ] **Step 1:** ลบ `handleDismemberment`, `handleSlash`, `handleStabPuncture`, `handleStabManualWithdraw` กับ interface trigger ทั้ง 3 ตัว แล้วไล่ลบ private method, ค่าคงที่ และ field ที่ `tsc` แจ้งว่าไม่ใช้จนได้ 0 error (`spawnTorsoBisection` … `buildMesenteryRibbon`)
-- [ ] **Step 2:** ลบ `getStumpInfo`, `isZoneSevered` ใน `dismembermentEngine.ts` ซึ่งเหลือผู้เรียกเป็นศูนย์หลัง Step 1
-- [ ] **Step 3:** คงไว้: `handleFirearmShot`, `onScrub`, `commitLatestToFinal`, `update`, `reset`, `dispose`, `setOrganPhysics`, `setCharacterBounds`, `getForensicFindingsTh`
-- [ ] **Step 4:** รันทุก scenario ต้องตรงกับ base แล้ว commit `chore: remove disabled legacy melee visceral props`
+- [x] **Step 1:** ลบ `handleDismemberment`, `handleSlash`, `handleStabPuncture`, `handleStabManualWithdraw` กับ interface trigger ทั้ง 3 ตัว แล้วไล่ลบ private method, ค่าคงที่ และ field ที่ `tsc` แจ้งว่าไม่ใช้จนได้ 0 error (`spawnTorsoBisection` … `buildMesenteryRibbon`)
+- [x] **Step 2:** ลบ `getStumpInfo`, `isZoneSevered`, `SeveredStumpInfo` ใน `dismembermentEngine.ts` ซึ่งเหลือผู้เรียกเป็นศูนย์หลัง Step 1
+- [x] **Step 3:** คงไว้: `handleFirearmShot`, `onScrub`, `commitLatestToFinal`, `update`, `reset`, `dispose`, `setOrganPhysics`, `setCharacterBounds`, `getForensicFindingsTh`
+- [x] **Step 4:** รันทุก scenario ต้องตรงกับ base แล้ว commit `chore: remove disabled legacy melee visceral props`
 
 ### Task 4: CSS ที่ไม่ใช้
 
-- [ ] **Step 1:** ลบ `.organ-toggle-btn` (`main.css:1060`), `@keyframes hudFade` (`hud.css:81`), ตัวแปร `--bg-deep`, `--accent-emerald`, `--accent-red`
-- [ ] **Step 2:** คงไว้ `.triage-*`, `.triage-banner-*`, `.atls-*`, `.vitals-*`, `.pin-*` เพราะชื่อ class ถูกประกอบตอนรัน (เช่น `hud.ts:2376`) ค้นหาตรงๆ จะไม่เจอ
-- [ ] **Step 3:** scenario `ui` ต้องตรงทุกขนาดจอ แล้ว commit `chore: remove unused css`
+- [x] **Step 1:** ลบ `.organ-toggle-btn` (`main.css:1060`), `@keyframes hudFade` (`hud.css:81`), ตัวแปร `--bg-deep`, `--accent-emerald`, `--accent-red`
+- [x] **Step 2:** คงไว้ `.triage-*`, `.triage-banner-*`, `.atls-*`, `.vitals-*`, `.pin-*` เพราะชื่อ class ถูกประกอบตอนรัน (เช่น `hud.ts:2376`) ค้นหาตรงๆ จะไม่เจอ
+- [x] **Step 3:** scenario `ui` ต้องตรงทุกขนาดจอ แล้ว commit `chore: remove unused css`
 
 ---
 
@@ -219,6 +223,10 @@
 | 19 | `scene/BallisticsSceneManager.ts` | `initialize` 656 | แยก `createStabController()` และ `createSlashController()` (callback ก้อนใหญ่บรรทัด 617–835 และ 863–1159) คงลำดับสร้างและ `await` | โหลดหน้าใหม่ และสลับตัวละครครบ 4 ตัว |
 
 เรียงจากเสี่ยงน้อยไปมาก Task 8 คุ้มที่สุด ส่วน Task 17–19 เสี่ยงสุดและหยุดก่อนถึงได้โดยงานก่อนหน้าไม่เสีย
+
+## การแบ่งงานขนาน
+
+ผู้ใช้อนุญาตให้ใช้ subagent (Opus, effort medium) เมื่องานแยกไฟล์กันได้ ห้ามสองตัวแก้ไฟล์เดียวกัน ในรอบ 2 ให้ Task 5–6 สร้างไฟล์ `utils/` ให้เสร็จก่อน แล้วจึงแบ่งการเปลี่ยน import ตามไฟล์ ส่วนรอบ 3 แต่ละ task แตะคนละไฟล์จึงทำขนานได้ แต่ให้รวมผลและรัน scenario ทีละไฟล์
 
 ## เงื่อนไขปิดแต่ละรอบ
 

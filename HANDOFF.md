@@ -1,7 +1,7 @@
 # Handoff State
 - **Last Updated:** 2026-12-23
 - **Base Commit:** `4c1090d` (`origin/main` — PR #40 blood/fluid VFX merged)
-- **Branch:** `claude/laughing-allen-6uh5l7` (session-assigned; docs only: cleanup plan, no `src/` changes)
+- **Branch:** `claude/laughing-allen-6uh5l7` (session-assigned; cleanup rounds 0–1)
 - **Build Status:** Passing (`npx tsc --noEmit` + `npm run build`). Lint: not configured.
 - **Live URL:** `https://kantrisontikun-coder.github.io/anatomy-sim-v2/` (inferred from Pages workflow)
 
@@ -10,6 +10,14 @@
 drag/pattern, FPS measured range, per-pellet vitals, CNS GCS from t = 0, one blood volume `TOTAL_BLOOD_VOLUME_ML`).
 PR #36: melee blocked during character load, `setCharacter()` → `boolean`, idempotent `teardown()` + AbortController
 listeners, upright Studio floor labels, transient FPS pointer-lock errors, FPS sway starts at 0.
+
+### This branch — behavior-preserving cleanup, rounds 0–1 (plan: `docs/superpowers/plans/2026-12-23-safe-code-cleanup.md`)
+- **`scripts/behavior-snapshot.cjs` (new):** headless before/after check (virtual clock, seeded random; canvas, DOM, layout,
+  report hashes). 9 scenarios; Playwright is not a project dependency. Audio and CSS transitions are not covered.
+- **Removed (−3,300 lines, no behavior change):** `scene/studioEnvironment.ts`, unused texture generators, uncalled
+  getters/setters, unused CSS, and the V1 melee visceral props (disabled since `5ecbfb8`; restore from git if needed).
+- **Left in place:** `visceralPhysicsEngine.ts` still has playback branches and materials for verlet chains, arterial arcs
+  and torso bisection that nothing creates any more (`tsc` cannot see this; removing them is a separate step).
 
 ### PR #37 (merged) — slash cut depth via surface-crossing solve (PR #35 open item "slash far-wall clamp")
 1. **`src/scene/surfaceCrossings.ts` (new, shared):** `collectSurfaceCrossings` returns EVERY triangle crossing of a
@@ -68,7 +76,7 @@ listeners, upright Studio floor labels, transient FPS pointer-lock errors, FPS s
 - Real-device QA still needed: Esc + quick click pointer re-lock in desktop Chrome/Safari; slow-mo slice + viscoelastic
   on `SUIT_TIGHT_*`; frame-time-capped melee animations look very slow under SwiftShader (~1 fps) — expected.
 - Headless tests need the Draco decoder: route `cdn.babylonjs.com` to `node_modules/@babylonjs/core/assets/Draco/`.
-- **Awaiting approval:** 3-round behavior-preserving cleanup, `docs/superpowers/plans/2026-12-23-safe-code-cleanup.md`
-  (decisions: delete disabled legacy visceral props; allow dead-code removal inside `src/environment/`).
-- **Low — idle lighting race:** the same build renders the character with one of two light results depending on load timing.
+- **Next:** cleanup round 2 (shared helpers) and round 3 (core logic/UI, one file at a time) after this PR is merged.
+- **Low — lighting depends on load order:** the character is lit in one of two ways depending on which GLB finishes loading
+  first (seen on `4c1090d` too).
 - **Next Planned Milestone:** Havok Ragdoll physics prototype in an isolated sandbox module.
