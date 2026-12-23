@@ -59,33 +59,6 @@ export type OrificeSyndromeId =
   | 'hemolacria'
   | 'atls_class4_coagulopathy';
 
-export interface OrificeSyndromeSummary {
-  readonly id: OrificeSyndromeId;
-  readonly labelEn: string;
-  readonly labelTh: string;
-  readonly bloodKind: OrificeBloodKind;
-  readonly severity01: number;
-  readonly orifices: readonly FacialOrificeId[];
-}
-
-export interface OrificeChannelState {
-  readonly id: FacialOrificeId;
-  readonly active: boolean;
-  readonly reveal01: number;
-  readonly intensity01: number;
-  readonly bloodKind: OrificeBloodKind;
-}
-
-export interface OrificeBleedingStateSnapshot {
-  readonly bound: boolean;
-  readonly headDetached: boolean;
-  readonly atlsClass4Active: boolean;
-  readonly atlsShockFactor: number;
-  readonly activeEventCount: number;
-  readonly syndromes: readonly OrificeSyndromeSummary[];
-  readonly channels: readonly OrificeChannelState[];
-}
-
 // ============================================================================
 // Constants & Tuning Parameters (1 scene unit = 1 m = 100 cm)
 // ============================================================================
@@ -132,35 +105,6 @@ const BLOOD_KIND_PRIORITY: Readonly<Record<OrificeBloodKind, number>> = {
   venous_gi: 2,
   arterial: 3,
   frothy: 4,
-};
-
-const SYNDROME_LABELS: Readonly<
-  Record<OrificeSyndromeId, { readonly en: string; readonly th: string }>
-> = {
-  hemoptysis: {
-    en: 'Hemoptysis (Frothy Pulmonary Bleed)',
-    th: 'กระอักเลือดเป็นฟอง (Hemoptysis • ปอด/ทางเดินหายใจ)',
-  },
-  hematemesis: {
-    en: 'Hematemesis (Upper GI Bleed)',
-    th: 'อาเจียนเป็นเลือดคล้ำ (Hematemesis • ทางเดินอาหารส่วนต้น)',
-  },
-  epistaxis: {
-    en: 'Epistaxis (Nasal Hemorrhage)',
-    th: 'เลือดกำเดาไหล (Epistaxis)',
-  },
-  otorrhagia: {
-    en: 'Otorrhagia (Basilar Skull / Ear Bleed)',
-    th: 'เลือดออกหู (Otorrhagia • ฐานกะโหลกร้าว/แรงดันสมอง)',
-  },
-  hemolacria: {
-    en: 'Hemolacria (Orbital / Conjunctival Bleed)',
-    th: 'เลือดออกตา (Hemolacria • เบ้าตา/เยื่อบุตา)',
-  },
-  atls_class4_coagulopathy: {
-    en: 'ATLS Class IV Coagulopathic Orifice Oozing',
-    th: 'เลือดซึมจากทวารใบหน้า (ATLS Class IV • ภาวะช็อกรุนแรง/แข็งตัวผิดปกติ)',
-  },
 };
 
 // ============================================================================
@@ -638,7 +582,6 @@ export class OrificeBleedingEngine {
   private settleStableSec = 0;
 
   private currentShockFactor = 0;
-  private atlsClass4Active = false;
   private pulseClockSec = 0;
 
   // Scratch vectors & matrices (ZERO per-frame heap allocations in update loop)
@@ -2674,7 +2617,6 @@ export class OrificeBleedingEngine {
         this.currentShockFactor = class4Target;
       }
     }
-    this.atlsClass4Active = this.currentShockFactor > 0.02;
 
     // 3. Advance live post-impact trickle growth & stab withdrawal surge
     let anyGrowthChanged = Math.abs(this.currentShockFactor - prevShock) > 0.001;
@@ -3651,98 +3593,6 @@ export class OrificeBleedingEngine {
   // Read-Only Clinical State Inspection
   // ==========================================================================
 
-  /**
-   * Returns a read-only clinical snapshot of active facial bleeding syndromes
-   * and per-orifice reveal/intensity states (useful for HUD badges, reports, or debugging).
-   */
-  getStateSnapshot(): OrificeBleedingStateSnapshot {
-    const canRender = this.canRenderFacialBlood();
-    const channels: OrificeChannelState[] = [];
-    for (const id of ALL_ORIFICE_IDS) {
-      const reveal01 = this.channelReveal.get(id) ?? 0;
-      const intensity01 = this.channelIntensity.get(id) ?? 0;
-      const bloodKind = this.channelKind.get(id) ?? 'arterial';
-      channels.push({
-        id,
-        active: reveal01 > 0.012 && canRender,
-        reveal01,
-        intensity01,
-        bloodKind,
-      });
-    }
-
-    const syndromeMap = new Map<
-      OrificeSyndromeId,
-      { severity: number; bloodKind: OrificeBloodKind; orifices: Set<FacialOrificeId> }
-    >();
-
-    if (canRender) {
-      for (const ev of this.events) {
-        const gate = this.getEventReplayGate(ev);
-        if (gate <= 0.01) continue;
-        for (const syn of ev.syndromes) {
-          let entry = syndromeMap.get(syn);
-          if (!entry) {
-            entry = {
-              severity: 0,
-              bloodKind: syn === 'hemoptysis' ? 'frothy' : syn === 'hematemesis' ? 'venous_gi' : 'arterial',
-              orifices: new Set<FacialOrificeId>(),
-            };
-            syndromeMap.set(syn, entry);
-          }
-          for (const [oid, c] of Object.entries(ev.contributions) as [
-            FacialOrificeId,
-            OrificeContribution,
-          ][]) {
-            entry.severity = Math.max(entry.severity, clamp01(c.intensity * gate));
-            entry.orifices.add(oid);
-          }
-        }
-      }
-
-      if (this.atlsClass4Active) {
-        const class4Orifices = new Set<FacialOrificeId>([
-          'mouth_left',
-          'mouth_right',
-          'nostril_left',
-          'nostril_right',
-        ]);
-        if (this.currentShockFactor >= 0.55) class4Orifices.add('mouth_center');
-        if (this.currentShockFactor >= 0.62) {
-          class4Orifices.add('eye_left');
-          class4Orifices.add('eye_right');
-        }
-        syndromeMap.set('atls_class4_coagulopathy', {
-          severity: this.currentShockFactor,
-          bloodKind: 'coagulopathic',
-          orifices: class4Orifices,
-        });
-      }
-    }
-
-    const syndromes: OrificeSyndromeSummary[] = [];
-    for (const [id, data] of syndromeMap.entries()) {
-      syndromes.push({
-        id,
-        labelEn: SYNDROME_LABELS[id].en,
-        labelTh: SYNDROME_LABELS[id].th,
-        bloodKind: data.bloodKind,
-        severity01: data.severity,
-        orifices: Array.from(data.orifices),
-      });
-    }
-
-    return {
-      bound: this.bound,
-      headDetached: this.headDetached,
-      atlsClass4Active: this.atlsClass4Active,
-      atlsShockFactor: this.currentShockFactor,
-      activeEventCount: this.events.length,
-      syndromes,
-      channels,
-    };
-  }
-
   // ==========================================================================
   // Clean Session Reset & Full Disposal
   // ==========================================================================
@@ -3774,7 +3624,6 @@ export class OrificeBleedingEngine {
 
     this.timeLapseMinutes = 0;
     this.currentShockFactor = 0;
-    this.atlsClass4Active = false;
     this.pulseClockSec = 0;
     this.modeReplayState.firearm.progress = 1;
     this.modeReplayState.firearm.playing = false;

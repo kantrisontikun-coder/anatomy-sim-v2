@@ -13,7 +13,6 @@ import {
   getCapsForTier,
   resolveBloodVfxTier,
   type BloodVfxCaps,
-  type BloodVfxMetrics,
   type BloodVfxTier,
   type DismembermentBloodEvent,
   type FirearmEntryBloodEvent,
@@ -912,20 +911,6 @@ export class BloodVfxSystem {
       drive.bloodLossMl,
       this.hasActiveTrauma || hasExternalWounds || this.emitters.getActiveEmitterCount() > 0
     );
-  }
-
-  getMetrics(): BloodVfxMetrics {
-    return {
-      tier: this.tier,
-      activeStreaks: this.particles.getActiveStreakCount(),
-      activeHeavyDrops: this.particles.getActiveHeavyCount(),
-      activeMist: this.particles.getActiveMistCount(),
-      totalDecals: this.decals.getTotalDecalCount(),
-      activeDrips: this.decals.getActiveDripCount(),
-      activePools: this.pools.getActivePoolCount(),
-      activeEmitters: this.emitters.getActiveEmitterCount(),
-      totalFloorVolumeMl: Math.round(this.pools.getTotalFloorVolumeMl()),
-    };
   }
 
   /** Clean session teardown: clears all emitters, particles, splatter decals, drips, and floor pools with zero lingering meshes. */

@@ -1371,11 +1371,6 @@ export class BallisticsSceneManager {
     }
   }
 
-  /** True while a character GLB swap is loading (shots and melee input are ignored meanwhile) */
-  isCharacterSwitchInFlight(): boolean {
-    return this.characterSwitchInFlight;
-  }
-
   private triggerFirearmImpactRecoil(report: ShotReport, rayDir: Vector3): void {
     // Dismemberment Guard: skip post-sever root motion if character is already dismembered
     if (this.dismembermentController?.hasActiveDismemberment()) return;
@@ -1645,14 +1640,6 @@ export class BallisticsSceneManager {
 
   getSlashController(): SlashController | null {
     return this.slashController;
-  }
-
-  getDismembermentController(): DismembermentController | null {
-    return this.dismembermentController;
-  }
-
-  getOrificeBleedingEngine(): OrificeBleedingEngine | null {
-    return this.orificeBleeding;
   }
 
   // --- Weapon, Ammo & Distance ---
@@ -1976,10 +1963,6 @@ export class BallisticsSceneManager {
     this.callbacks.onGraphicsQualityChanged?.(mode);
   }
 
-  getGraphicsQuality(): GraphicsQualityMode {
-    return this.graphicsQuality;
-  }
-
   setSlowMoSpeed(speed: SlowMoSpeed): void {
     if (this.simulatorMode === 'stab' || this.simulatorMode === 'slash') {
       this.meleeSlowMoSpeed = speed;
@@ -2260,10 +2243,6 @@ export class BallisticsSceneManager {
     this.environmentManager.setStudioTheme(preset);
     this.character?.setXRayTheme(preset);
     this.callbacks.onBackgroundChanged?.(preset);
-  }
-
-  getBackgroundPreset(): BackgroundPreset {
-    return this.backgroundPreset;
   }
 
   getMeshLayers(): MeshLayerItem[] {

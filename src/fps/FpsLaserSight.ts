@@ -72,10 +72,6 @@ export class FpsLaserSight {
     if (!visible) for (const m of [this.beam, this.dot, this.halo]) m.setEnabled(false);
   }
 
-  isVisible(): boolean {
-    return this.visible;
-  }
-
   /** `hit` = the beam terminates on a surface (dot shown); otherwise it fades out at max range. */
   update(from: Vector3, to: Vector3, hit: boolean, camDist: number): void {
     if (!this.visible) return;

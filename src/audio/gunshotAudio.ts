@@ -50,10 +50,6 @@ export class GunshotAudioSynth {
     }
   }
 
-  isMuted(): boolean {
-    return this.muted;
-  }
-
   setMuted(muted: boolean): void {
     this.muted = muted;
     meleeAudioEngine.setMuted(muted);

@@ -474,17 +474,9 @@ export class StabController {
     }
   }
 
-  getThrustForceN(): number {
-    return this.thrustForceN;
-  }
-
   setThrustForceN(forceN: number): void {
     if (!Number.isFinite(forceN)) return;
     this.thrustForceN = Math.max(50, Math.min(600, Math.round(forceN)));
-  }
-
-  getRollAngleDeg(): number {
-    return this.rollAngleDeg;
   }
 
   setRollAngleDeg(deg: number): void {
@@ -493,10 +485,6 @@ export class StabController {
     if (this.enabled && this.currentAimTarget && !this.isAnimating) {
       this.updateGhostTransform();
     }
-  }
-
-  getAimDirectionMode(): StabAimDirectionMode {
-    return this.aimDirectionMode;
   }
 
   setAimDirectionMode(mode: StabAimDirectionMode): void {
@@ -556,10 +544,6 @@ export class StabController {
     if (this.enabled && this.currentAimTarget && !this.isAnimating) {
       this.updateGhostTransform();
     }
-  }
-
-  getLatestReport(): StabTraumaReport | null {
-    return this.latestCommitted?.result.report ?? null;
   }
 
   // --- Pure Visual/Kinematic Slow-Motion Replay & Timeline Scrubbing ---
@@ -625,10 +609,6 @@ export class StabController {
   setReplaySpeed(speed: SlowMoSpeed): void {
     this.replaySpeed = speed;
     this.emitReplayState();
-  }
-
-  getReplaySpeed(): SlowMoSpeed {
-    return this.replaySpeed;
   }
 
   setReplayProgress(u01: number): void {

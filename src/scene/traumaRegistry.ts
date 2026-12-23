@@ -42,13 +42,6 @@ export interface CommittedWoundEntry {
   readonly severedZone?: SeverableZoneId;
 }
 
-export interface WoundModeCounts {
-  readonly firearm: number;
-  readonly stab: number;
-  readonly slash: number;
-  readonly total: number;
-}
-
 const DAMAGE_PRIORITY: Record<OrganHitType, number> = {
   shockwave: 1,
   fragment: 2,
@@ -234,28 +227,8 @@ export class TraumaRegistry {
     });
   }
 
-  getEntries(): readonly CommittedWoundEntry[] {
-    return this.entries;
-  }
-
-  getLatestEntry(): CommittedWoundEntry | null {
-    return this.entries.length > 0 ? this.entries[this.entries.length - 1] : null;
-  }
-
   getTotalWoundCount(): number {
     return this.entries.length;
-  }
-
-  getCountsByMode(): WoundModeCounts {
-    let firearm = 0;
-    let stab = 0;
-    let slash = 0;
-    for (const entry of this.entries) {
-      if (entry.mode === 'firearm') firearm += 1;
-      else if (entry.mode === 'stab') stab += 1;
-      else slash += 1;
-    }
-    return { firearm, stab, slash, total: this.entries.length };
   }
 
   /**

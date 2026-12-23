@@ -60,23 +60,6 @@ export interface OrganVitalityOptions {
   postMortemGiDecayDurationSec?: number;
 }
 
-export interface OrganVitalitySnapshot {
-  readonly heartRateBpm: number;
-  readonly respiratoryRate: number;
-  readonly breathWave: number;
-  readonly lubDubPulse: number;
-  readonly leftLungCollapse: number;
-  readonly rightLungCollapse: number;
-  readonly leftLungCompensation: number;
-  readonly rightLungCompensation: number;
-  readonly giPeristalsisAmplitude: number;
-  readonly giPeristalsisSpeed: number;
-  readonly isDead: boolean;
-  readonly isCardiacFlatline: boolean;
-  readonly postMortemElapsedSec: number;
-  readonly trackedOrganCount: number;
-}
-
 interface VitalityEntry {
   readonly mesh: AbstractMesh;
   readonly role: OrganVitalityRole;
@@ -286,13 +269,6 @@ export class OrganVitalityController {
   private postMortemElapsedSec = 0;
   private giPhaseRad = 0;
 
-  // Cached per-frame telemetry snapshot values
-  private lastEffectiveHeartBpm = DEFAULT_RESTING_HEART_BPM;
-  private lastEffectiveBreathBpm = DEFAULT_RESTING_BREATH_BPM;
-  private lastLubDubPulse = 0;
-  private lastGiAmplitude = 1;
-  private lastGiSpeed = 1;
-
   // Pre-allocated scratch math objects (zero allocations during update)
   private readonly tmpWorldCentroid = Vector3.Zero();
   private readonly tmpScaledCentroid = Vector3.Zero();
@@ -340,9 +316,6 @@ export class OrganVitalityController {
       Number.isFinite(options.postMortemGiDecayDurationSec)
         ? clamp(options.postMortemGiDecayDurationSec, 60, 120)
         : DEFAULT_POST_MORTEM_GI_DECAY_SEC;
-
-    this.lastEffectiveHeartBpm = this.restingHeartBpm;
-    this.lastEffectiveBreathBpm = this.restingBreathBpm;
 
     this.refreshLocalUnitsPerCm();
     this.registerOrgans();
@@ -675,9 +648,6 @@ export class OrganVitalityController {
         ? evaluateLubPeak((this.heartPhase01 + 0.89) % 1) * cardiacAmp * hypovolemiaDamp
         : 0;
 
-    this.lastEffectiveHeartBpm = effectiveHeartBpm;
-    this.lastLubDubPulse = lub + dub;
-
     // --- 2. Respiration & Unilateral Pneumothorax Collapse ---
     const targetLeftCollapse = normalizePunctured(this.state.leftLungPunctured);
     const targetRightCollapse = normalizePunctured(this.state.rightLungPunctured);
@@ -742,8 +712,6 @@ export class OrganVitalityController {
       if (this.rightCompSmooth < 0.0005 && targetRightComp === 0) this.rightCompSmooth = 0;
     }
 
-    this.lastEffectiveBreathBpm = effectiveBreathBpm;
-
     // --- 3. GI Peristalsis + Post-Mortem Exponential Decay (60-120s) ---
     const postMortemActive =
       this.state.isDead ||
@@ -775,9 +743,6 @@ export class OrganVitalityController {
     if (!this.state.paused) {
       this.giPhaseRad += clampedDt * giSpeed;
     }
-
-    this.lastGiAmplitude = giAmp;
-    this.lastGiSpeed = giSpeed;
 
     // --- 4. Compute & Apply Local Offsets Per Tracked Organ Mesh ---
     const cm = this.localUnitsPerCm;
@@ -1027,25 +992,6 @@ export class OrganVitalityController {
     return this.breathWaveSmooth;
   }
 
-  public getSnapshot(): OrganVitalitySnapshot {
-    return {
-      heartRateBpm: this.lastEffectiveHeartBpm,
-      respiratoryRate: this.lastEffectiveBreathBpm,
-      breathWave: this.breathWaveSmooth,
-      lubDubPulse: this.lastLubDubPulse,
-      leftLungCollapse: this.leftCollapseSmooth,
-      rightLungCollapse: this.rightCollapseSmooth,
-      leftLungCompensation: this.leftCompSmooth,
-      rightLungCompensation: this.rightCompSmooth,
-      giPeristalsisAmplitude: this.lastGiAmplitude,
-      giPeristalsisSpeed: this.lastGiSpeed,
-      isDead: this.state.isDead || this.state.cardiacArrest || this.cardiacFlatlined,
-      isCardiacFlatline: this.cardiacFlatlined,
-      postMortemElapsedSec: this.postMortemElapsedSec,
-      trackedOrganCount: this.entries.length,
-    };
-  }
-
   /**
    * Pauses/zeroes vitality animations on detached/severed organ halves
    * and restores their exact cached rest transforms.
@@ -1178,12 +1124,6 @@ export class OrganVitalityController {
     this.cardiacFlatlined = false;
     this.postMortemElapsedSec = 0;
     this.giPhaseRad = 0;
-
-    this.lastEffectiveHeartBpm = this.restingHeartBpm;
-    this.lastEffectiveBreathBpm = this.restingBreathBpm;
-    this.lastLubDubPulse = 0;
-    this.lastGiAmplitude = 1;
-    this.lastGiSpeed = 1;
 
     this.restoreRestTransforms();
   }

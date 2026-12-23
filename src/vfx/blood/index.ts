@@ -7,7 +7,6 @@ export {
   resolveBloodVfxTier,
   getCapsForTier,
   type BloodVfxCaps,
-  type BloodVfxMetrics,
   type BloodVfxTier,
   type DismembermentBloodEvent,
   type FirearmEntryBloodEvent,

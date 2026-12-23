@@ -321,21 +321,8 @@ export class MeleeAudioEngine {
     return { ctx, noise: this.noise, dest: this.masterBus.input };
   }
 
-  isMuted(): boolean {
-    return this.muted;
-  }
-
   setMuted(muted: boolean): void {
     this.muted = Boolean(muted);
-    this.syncMasterGain();
-  }
-
-  getVolume(): number {
-    return this.volume;
-  }
-
-  setVolume(volume01: number): void {
-    this.volume = clamp(volume01, 0, 1);
     this.syncMasterGain();
   }
 

@@ -3104,14 +3104,6 @@ export class DismembermentController {
     this.boundOrgansRig = organsRig;
   }
 
-  setFloorY(floorY: number): void {
-    if (Number.isFinite(floorY)) this.floorY = floorY;
-  }
-
-  setOnSeveredPartHitFloor(callback: SeveredPartHitFloorCallback | null): void {
-    this.onSeveredPartHitFloor = callback;
-  }
-
   evaluateEligibility(
     params: Omit<SeverCheckParams, 'modelBounds' | 'alreadySeveredZones'> & {
       readonly modelBounds?: ModelWorldBounds;
@@ -4189,36 +4181,12 @@ export class DismembermentController {
     }
   }
 
-  getSeveredZones(): ReadonlySet<SeverableZoneId> {
-    return this.severedZones;
-  }
-
   isZoneSevered(zone: SeverableZoneId): boolean {
     return this.severedZones.has(zone);
   }
 
   hasActiveDismemberment(): boolean {
     return this.severedZones.size > 0;
-  }
-
-  getActiveSeveredPartCount(): number {
-    return this.severedParts.length;
-  }
-
-  getSeveredStumps(): readonly SeveredStumpInfo[] {
-    return this.activeStumps.map((s) => ({
-      zone: s.zone,
-      subRegion: s.subRegion,
-      stumpWorldPosition: s.stumpWorldPosition.clone(),
-      stumpOutwardNormal: s.stumpOutwardNormal.clone(),
-      arterialSpurtPoints: s.arterialSpurtPoints.map((p) => ({
-        ...p,
-        worldPosition: p.worldPosition.clone(),
-        outwardNormal: p.outwardNormal.clone(),
-      })),
-      stumpCapMesh: s.stumpCapMesh,
-      detachedWithParent: s.detachedWithParent,
-    }));
   }
 
   getStumpInfo(zone: SeverableZoneId): SeveredStumpInfo | null {
