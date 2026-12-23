@@ -7,7 +7,7 @@
  *   node scripts/behavior-snapshot.cjs run <distDir> <outDir> <port> <scenario>
  *   node scripts/behavior-snapshot.cjs compare <baselineDir> <candidateDir>
  *
- * Scenarios: idle, gun, stab, slash, scrub-gun, scrub-slash, swap, fps, ui. Needs `playwright` (not a project dependency) on NODE_PATH.
+ * Scenarios: idle, gun, rifle, stab, slash, scrub-gun, scrub-slash, swap, fps, ui. Needs `playwright` (not a project dependency) on NODE_PATH.
  * Models are served from public/models, so <distDir> only needs index.html + assets/. Audio and CSS transitions are not covered.
  */
 const crypto = require('crypto');
@@ -217,6 +217,26 @@ async function run(distDir, outDir, port, scenario) {
       await snap('after');
       await debug('setTimeLapseMinutes', 10);
       await snap('t10');
+    },
+    // High-velocity exits: abdominal tissue and cranial fragments, forward and rewound
+    async rifle() {
+      await debug('setWeapon', 'm24_762');
+      await settle();
+      for (const [name, y] of [['abdomen', 290], ['head', 128]]) {
+        await fire(name, 195, y);
+        await step(12);
+        await snap(name);
+        for (const [label, u] of [['0', 0], ['70', 0.7], ['100', 1]]) {
+          await debug('setPlaybackProgress', u);
+          await snap(`${name}${label}`);
+        }
+      }
+      await click('btn-report-trigger');
+      await click('btn-report-tab-cumulative');
+      await snap('findings');
+      await click('btn-reset-shots');
+      await step(4);
+      await snap('reset');
     },
     stab: () => melee('stab'),
     slash: () => melee('slash'),
