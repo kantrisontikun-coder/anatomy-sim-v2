@@ -1,6 +1,12 @@
 # Agent Worklog
 > Newest entries at the top. Each entry mirrors its corresponding Pull Request.
 
+## 2026-12-23 | docs: plan for a 3-round behavior-preserving code cleanup
+- New `docs/superpowers/plans/2026-12-23-safe-code-cleanup.md`: round 1 dead code, round 2 helpers, round 3 core logic/UI
+  one file at a time; lists the available checks (typecheck + build only; no lint, no tests). No `src/` changes.
+- Dry run of round 1 outside the repo: `tsc` clean, −3,125 lines, bundle −32 kB; seeded headless gun / stab / slash runs
+  (canvas, HUD, reports) match the base build. Rounds 2–3 are not dry-run.
+
 ## 2026-12-16 | fix: slash cut depth stops at the far skin of the segment actually cut (surface-crossing solve)
 - New `src/scene/surfaceCrossings.ts` (shared by ballistics + slash): `collectSurfaceCrossings` harvests EVERY
   triangle crossing of a line via Babylon's `mesh.intersects` triangle predicate (`multiPickWithRay` keeps one hit per

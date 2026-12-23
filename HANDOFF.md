@@ -1,17 +1,17 @@
 # Handoff State
-- **Last Updated:** 2026-12-16
-- **Base Commit:** `efd5371` (`origin/main` — post PR #36 follow-up fixes; PR #34 + #35 merged before it)
-- **Branch:** `claude/modest-clarke-ykq722` (session-assigned branch name; PR #37 into `main`)
+- **Last Updated:** 2026-12-23
+- **Base Commit:** `4c1090d` (`origin/main` — PR #40 blood/fluid VFX merged)
+- **Branch:** `claude/laughing-allen-6uh5l7` (session-assigned; docs only: cleanup plan, no `src/` changes)
 - **Build Status:** Passing (`npx tsc --noEmit` + `npm run build`). Lint: not configured.
 - **Live URL:** `https://kantrisontikun-coder.github.io/anatomy-sim-v2/` (inferred from Pages workflow)
 
 ## Current State
-`main` has PR #23–#36. PR #34: 6 runtime/UI bug fixes. PR #35: scientific realism audit (per-projectile energy, shotgun
+`main` has PR #23–#40. PR #34: 6 runtime/UI bug fixes. PR #35: scientific realism audit (per-projectile energy, shotgun
 drag/pattern, FPS measured range, per-pellet vitals, CNS GCS from t = 0, one blood volume `TOTAL_BLOOD_VOLUME_ML`).
 PR #36: melee blocked during character load, `setCharacter()` → `boolean`, idempotent `teardown()` + AbortController
 listeners, upright Studio floor labels, transient FPS pointer-lock errors, FPS sway starts at 0.
 
-### This branch (PR #37) — slash cut depth via surface-crossing solve (PR #35 open item "slash far-wall clamp")
+### PR #37 (merged) — slash cut depth via surface-crossing solve (PR #35 open item "slash far-wall clamp")
 1. **`src/scene/surfaceCrossings.ts` (new, shared):** `collectSurfaceCrossings` returns EVERY triangle crossing of a
    world line (`mesh.intersects` + triangle predicate; `multiPickWithRay` keeps one hit per mesh). `walkContiguousExit`
    + `dedupeExitCrossings` = the ballistics inside-out exit walk; `isExitShellMesh` / `isOuterShellMesh` moved here.
@@ -68,4 +68,7 @@ listeners, upright Studio floor labels, transient FPS pointer-lock errors, FPS s
 - Real-device QA still needed: Esc + quick click pointer re-lock in desktop Chrome/Safari; slow-mo slice + viscoelastic
   on `SUIT_TIGHT_*`; frame-time-capped melee animations look very slow under SwiftShader (~1 fps) — expected.
 - Headless tests need the Draco decoder: route `cdn.babylonjs.com` to `node_modules/@babylonjs/core/assets/Draco/`.
+- **Awaiting approval:** 3-round behavior-preserving cleanup, `docs/superpowers/plans/2026-12-23-safe-code-cleanup.md`
+  (decisions: delete disabled legacy visceral props; allow dead-code removal inside `src/environment/`).
+- **Low — idle lighting race:** the same build renders the character with one of two light results depending on load timing.
 - **Next Planned Milestone:** Havok Ragdoll physics prototype in an isolated sandbox module.
