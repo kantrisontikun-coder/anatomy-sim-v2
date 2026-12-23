@@ -98,9 +98,13 @@ function installDeterminism() {
       window.__snap.frame(16);
       return document.getElementById('render-canvas').toDataURL('image/png');
     },
-    // Toast visibility runs on a real setTimeout, so only its text is compared
+    // Toasts and hit labels hide on a real setTimeout, so only their text is compared, not their visibility
     dom: () =>
-      document.getElementById('app').innerHTML.replace(/\s+/g, ' ').replace(/(id="hud-toast" class=")[^"]*/, '$1'),
+      document
+        .getElementById('app')
+        .innerHTML.replace(/\s+/g, ' ')
+        .replace(/(id="hud-toast" class=")[^"]*/, '$1')
+        .replace(/ fps-show\b/g, ''),
     // Box, stacking and paint styles of every element: exact, unlike anti-aliased page screenshots
     layout: () => {
       const props = (
@@ -109,7 +113,7 @@ function installDeterminism() {
         'font-family font-size font-weight line-height letter-spacing text-align cursor pointer-events content'
       ).split(' ');
       const lines = [];
-      for (const el of document.querySelectorAll('body, #app, #app *')) {
+      for (const el of document.querySelectorAll('body, #app, #app *:not(#hud-toast)')) {
         const r = el.getBoundingClientRect();
         lines.push(`${el.tagName}.${el.getAttribute('class')} ${[r.x, r.y, r.width, r.height].map((n) => n.toFixed(2))}`);
         for (const pseudo of [null, '::before', '::after']) {
@@ -137,6 +141,8 @@ function installDeterminism() {
 async function run(distDir, outDir, port, scenario) {
   const { chromium } = require('playwright');
   fs.mkdirSync(outDir, { recursive: true });
+  // A run that dies must not leave an older result behind for `compare` to read
+  fs.rmSync(path.join(outDir, `${scenario}.json`), { force: true });
   const server = serve(path.resolve(distDir), port);
   const browser = await chromium.launch({
     args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
@@ -182,7 +188,8 @@ async function run(distDir, outDir, port, scenario) {
     result[`${name}.layout`] = sha(layout);
   };
   const fire = async (name, x, y) => {
-    const report = (await page.evaluate(([px, py]) => window.__snap.fire(px, py), [x, y])) || 'null';
+    const report = await page.evaluate(([px, py]) => window.__snap.fire(px, py), [x, y]);
+    if (!report || report === 'null') throw new Error(`Shot "${name}" at ${x},${y} missed: nothing to compare`);
     save(name, 'report.json', report);
     result[`${name}.report`] = sha(report);
   };
@@ -193,6 +200,9 @@ async function run(distDir, outDir, port, scenario) {
     await page.mouse.click(195, 270);
     await step(2);
     await snap('aim');
+    if (await page.evaluate((id) => document.getElementById(id).disabled, `btn-${mode}-execute`)) {
+      throw new Error(`${mode}: no target was picked, the execute button is disabled`);
+    }
     await click(`btn-${mode}-execute`);
     for (let i = 0; i < 5; i++) await step(8);
     await snap('after');
@@ -346,17 +356,19 @@ async function run(distDir, outDir, port, scenario) {
 }
 
 function compare(baseDir, candDir) {
-  const names = fs.readdirSync(baseDir).filter((f) => f.endsWith('.json') && !f.endsWith('.report.json'));
-  let failed = 0;
+  const results = (dir) => fs.readdirSync(dir).filter((f) => f.endsWith('.json') && !f.endsWith('.report.json'));
+  const names = [...new Set([...results(baseDir), ...results(candDir)])].sort();
+  let failed = names.length ? 0 : 1;
+  if (!names.length) console.log('NOTHING TO COMPARE');
   for (const file of names) {
-    const base = JSON.parse(fs.readFileSync(path.join(baseDir, file), 'utf8'));
-    const candFile = path.join(candDir, file);
-    if (!fs.existsSync(candFile)) {
-      console.log(`MISSING ${file}`);
+    const missing = [baseDir, candDir].filter((dir) => !fs.existsSync(path.join(dir, file)));
+    if (missing.length) {
+      console.log(`MISSING ${file} in ${missing.join(', ')}`);
       failed++;
       continue;
     }
-    const cand = JSON.parse(fs.readFileSync(candFile, 'utf8'));
+    const base = JSON.parse(fs.readFileSync(path.join(baseDir, file), 'utf8'));
+    const cand = JSON.parse(fs.readFileSync(path.join(candDir, file), 'utf8'));
     const keys = [...new Set([...Object.keys(base), ...Object.keys(cand)])];
     const diff = keys.filter((k) => JSON.stringify(base[k]) !== JSON.stringify(cand[k]));
     if (diff.length) failed++;
