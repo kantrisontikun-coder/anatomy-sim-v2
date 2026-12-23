@@ -1579,7 +1579,3 @@ export class MeleeAudioEngine {
 }
 
 export const meleeAudioEngine = new MeleeAudioEngine();
-
-export function getMeleeAudioEngine(): MeleeAudioEngine {
-  return meleeAudioEngine;
-}

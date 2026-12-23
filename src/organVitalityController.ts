@@ -181,13 +181,6 @@ export function evaluateDubPeak(phase01: number): number {
 }
 
 /**
- * Combined dual-peak systolic/diastolic cardiac pulse (`lub-dub`).
- */
-export function evaluateLubDubPulse(phase01: number): number {
-  return evaluateLubPeak(phase01) + evaluateDubPeak(phase01);
-}
-
-/**
  * Smooth shifted exponential post-mortem GI peristalsis amplitude decay over `[60, 120]` seconds.
  * Exact `1` at `t <= 0` and exact `0` at `t >= durationSec` (no abrupt snap-freeze at death).
  */

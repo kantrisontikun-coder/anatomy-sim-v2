@@ -115,8 +115,6 @@ export interface SlashReplaySnapshot {
   readonly phases: MeleeReplayPhaseLabels;
 }
 
-export type MeleeReplaySnapshot = StabReplaySnapshot | SlashReplaySnapshot;
-
 export function getMeleePhaseLabel(
   phases: MeleeReplayPhaseLabels,
   progress01: number,
