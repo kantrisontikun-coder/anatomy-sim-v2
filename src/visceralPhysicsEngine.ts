@@ -672,7 +672,7 @@ function createMaterialCache(scene: Scene): MaterialCache {
   });
   matTendonVessel.backFaceCulling = false;
 
-  // 6. Glossy crimson lung lobe (Case 5 chest slash)
+  // 6. Glossy crimson lung lobe
   const matLungLobe = new PBRMaterial('visceral_mat_lung_lobe', scene);
   applyWetSurfaceOptics(matLungLobe, scene, {
     hexColor: '#9E2A32',
@@ -681,7 +681,7 @@ function createMaterialCache(scene: Scene): MaterialCache {
     clearCoatRoughness: 0.06,
   });
 
-  // 7. Pale pinkish-grey bloody brain parenchyma (Case 8 cranial exit/slash)
+  // 7. Pale pinkish-grey bloody brain parenchyma (cranial exit)
   const matBrainTissue = new PBRMaterial('visceral_mat_brain_tissue', scene);
   applyWetSurfaceOptics(matBrainTissue, scene, {
     hexColor: '#C49490',
@@ -794,7 +794,7 @@ export class VisceralPhysicsEngine {
     this.rebuildAnalyticCapsules();
   }
 
-  /** Updates 3-part elliptical pelvis + left/right leg + torso colliders when the character model swaps. */
+  /** Updates the elliptical pelvis + left/right leg colliders when the character model swaps. */
   public setCharacterBounds(bounds: ModelWorldBounds): void {
     this.characterBounds = {
       min: bounds.min.clone(),
@@ -1040,9 +1040,8 @@ export class VisceralPhysicsEngine {
   }
 
   /**
-   * Advances standalone live animations (e.g., real-time spill, manual stab withdraw `0 -> 1` over `0.7s`)
-   * and pulses revealed chest-slash lung lobes in sync with `organPhysics` respiration wave.
-   * Once all animations rest at `u = 1.0` (and no chest lung lobe is active), idle CPU cost is 0%.
+   * Advances standalone live animations (real-time spill) and pulses lung props in sync with the `organPhysics`
+   * respiration wave. Once all animations rest at `u = 1.0`, idle CPU cost is 0%.
    */
   public update(dt: number): void {
     if (this.disposed) return;
@@ -1243,10 +1242,10 @@ export class VisceralPhysicsEngine {
   }
 
   // ==========================================================================
-  // Case Implementations (1 through 8)
+  // Exit Fragment Spawners
   // ==========================================================================
 
-  /** Case 4: High-Velocity Abdominal Gunshot Exit — 3-5 tissue chunks + mucosal rim peek */
+  /** High-velocity abdominal Gunshot Exit — 3-5 tissue chunks + mucosal rim peek */
   private spawnAbdominalGunshotExit(
     exitPos: Vector3,
     exitNorm: Vector3,
@@ -1329,7 +1328,7 @@ export class VisceralPhysicsEngine {
     this.activateNewLatestGroup(group);
   }
 
-  /** Case 8: High-Velocity Headshot Exit or Deep Cranial Slash — 3–4 skull/brain fragments */
+  /** High-velocity headshot exit — 3–4 skull/brain fragments */
   private spawnCranialFragments(
     origin: Vector3,
     outNormal: Vector3,
@@ -1673,7 +1672,7 @@ export class VisceralPhysicsEngine {
   }
 
   // ==========================================================================
-  // Sculpted Recognizable Procedural Organs (Scaled to Waist/Foot — NO Jellybeans!)
+  // Tissue Chunk & Floor Stain Meshes
   // ==========================================================================
 
   private createTissueChunkMesh(
@@ -1726,7 +1725,7 @@ export class VisceralPhysicsEngine {
   }
 
   // ==========================================================================
-  // Body Attachment & Stump Measurement Helpers
+  // Body Attachment
   // ==========================================================================
 
   /**
