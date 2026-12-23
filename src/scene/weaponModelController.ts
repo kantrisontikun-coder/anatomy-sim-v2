@@ -828,18 +828,8 @@ export class WeaponModelController {
     }
   }
 
-  /** Active blade metrics in world units (grip→tip reach and BladeBase→BladeTip edge length). */
-  getBladeMetrics(): { gripToTipWorld: number; edgeLengthWorld: number } | null {
-    if (!this.katana || !this.katanaLoaded) return null;
-    return { gripToTipWorld: this.katanaGripToTipWorld, edgeLengthWorld: this.katanaMaxEmbedWorld };
-  }
-
   isPistolReady(): boolean {
     return !this.disposed && this.pistolLoaded && this.pistol !== null;
-  }
-
-  isKatanaReady(): boolean {
-    return !this.disposed && this.katanaLoaded && this.katana !== null;
   }
 
   setSimulatorMode(mode: WeaponSimMode): void {
@@ -1018,15 +1008,6 @@ export class WeaponModelController {
     if (!wasEnabled) this.pistol.root.setEnabled(false);
 
     return muzzleWorld;
-  }
-
-  getMuzzleWorldPosition(): Vector3 | null {
-    if (!this.pistol || !this.pistolLoaded || this.disposed) return null;
-    this.refreshRigWorldMatrices(this.pistol);
-    if (this.pistol.markerNode) {
-      return this.pistol.markerNode.getAbsolutePosition().clone();
-    }
-    return this.pistol.root.getAbsolutePosition().clone();
   }
 
   triggerPistolFire(targetWorldPoint: Vector3, slowMoFactor = 1): void {

@@ -15,8 +15,6 @@ import type { AmmoTypeId, WeaponId, WeaponSpec } from '../types';
 import type { BladePreset } from '../scene/bladePresets';
 import type { SlashWeaponPreset } from '../scene/slashWeapons';
 
-export type WeaponClass = 'firearm' | 'melee';
-
 export type BladePresetId =
   | 'pocket_knife'
   | 'chef_knife'

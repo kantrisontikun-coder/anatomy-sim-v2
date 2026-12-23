@@ -112,10 +112,6 @@ export class EnvTracker {
     }
   }
 
-  allMeshes(): readonly AbstractMesh[] {
-    return this.meshes;
-  }
-
   disposeAll(): void {
     if (this.disposed) return;
     this.disposed = true;

@@ -102,16 +102,6 @@ export interface ArterialSpurtPoint {
   readonly pulseBpmScale: number;
 }
 
-export interface SeveredStumpInfo {
-  readonly zone: SeverableZoneId;
-  readonly subRegion: SeverSubRegion;
-  readonly stumpWorldPosition: Vector3;
-  readonly stumpOutwardNormal: Vector3;
-  readonly arterialSpurtPoints: readonly ArterialSpurtPoint[];
-  readonly stumpCapMesh: Mesh | null;
-  readonly detachedWithParent: boolean;
-}
-
 export type SeveredPartHitFloorCallback = (worldPos: Vector3, zone: SeverableZoneId) => void;
 
 export interface DismembermentControllerOptions {
@@ -3104,14 +3094,6 @@ export class DismembermentController {
     this.boundOrgansRig = organsRig;
   }
 
-  setFloorY(floorY: number): void {
-    if (Number.isFinite(floorY)) this.floorY = floorY;
-  }
-
-  setOnSeveredPartHitFloor(callback: SeveredPartHitFloorCallback | null): void {
-    this.onSeveredPartHitFloor = callback;
-  }
-
   evaluateEligibility(
     params: Omit<SeverCheckParams, 'modelBounds' | 'alreadySeveredZones'> & {
       readonly modelBounds?: ModelWorldBounds;
@@ -4189,54 +4171,8 @@ export class DismembermentController {
     }
   }
 
-  getSeveredZones(): ReadonlySet<SeverableZoneId> {
-    return this.severedZones;
-  }
-
-  isZoneSevered(zone: SeverableZoneId): boolean {
-    return this.severedZones.has(zone);
-  }
-
   hasActiveDismemberment(): boolean {
     return this.severedZones.size > 0;
-  }
-
-  getActiveSeveredPartCount(): number {
-    return this.severedParts.length;
-  }
-
-  getSeveredStumps(): readonly SeveredStumpInfo[] {
-    return this.activeStumps.map((s) => ({
-      zone: s.zone,
-      subRegion: s.subRegion,
-      stumpWorldPosition: s.stumpWorldPosition.clone(),
-      stumpOutwardNormal: s.stumpOutwardNormal.clone(),
-      arterialSpurtPoints: s.arterialSpurtPoints.map((p) => ({
-        ...p,
-        worldPosition: p.worldPosition.clone(),
-        outwardNormal: p.outwardNormal.clone(),
-      })),
-      stumpCapMesh: s.stumpCapMesh,
-      detachedWithParent: s.detachedWithParent,
-    }));
-  }
-
-  getStumpInfo(zone: SeverableZoneId): SeveredStumpInfo | null {
-    const found = this.activeStumps.find((s) => s.zone === zone);
-    if (!found) return null;
-    return {
-      zone: found.zone,
-      subRegion: found.subRegion,
-      stumpWorldPosition: found.stumpWorldPosition.clone(),
-      stumpOutwardNormal: found.stumpOutwardNormal.clone(),
-      arterialSpurtPoints: found.arterialSpurtPoints.map((p) => ({
-        ...p,
-        worldPosition: p.worldPosition.clone(),
-        outwardNormal: p.outwardNormal.clone(),
-      })),
-      stumpCapMesh: found.stumpCapMesh,
-      detachedWithParent: found.detachedWithParent,
-    };
   }
 
   /**

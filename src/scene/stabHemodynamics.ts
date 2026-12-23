@@ -319,10 +319,6 @@ export class StabHemodynamics {
     return this.tracks.get(woundId)?.severity ?? 0;
   }
 
-  isPulsatile(woundId: string): boolean {
-    return this.tracks.get(woundId)?.pulsatile ?? false;
-  }
-
   /**
    * Pure timeline sync. Fires every pre-baked event in (lastT, t]; rewinds / scrub jumps clear this wound's
    * airborne droplets without re-firing skipped events, so any `t` always renders the same blood state.
