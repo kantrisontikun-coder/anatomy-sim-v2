@@ -1841,15 +1841,4 @@ export class FirearmWoundVisuals {
     this.matTissue.dispose();
     this.matBullet.dispose();
   }
-
-  /** Diagnostics: number of live spawned meshes (decals, fragments, bulges, retained bullets). */
-  getSpawnedMeshCount(): number {
-    let n = 0;
-    for (const g of this.groups) {
-      n += (g.entryFouling ? 1 : 0) + (g.exitDecal ? 1 : 0) + (g.contusion ? 1 : 0);
-      n += (g.entryDecal ? 1 : 0) + (g.entryHalo ? 1 : 0) + (g.exitHalo ? 1 : 0);
-      n += (g.bulge ? 1 : 0) + (g.retainedBullet ? 1 : 0) + g.fragments.length;
-    }
-    return n;
-  }
 }

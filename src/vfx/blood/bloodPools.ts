@@ -353,18 +353,6 @@ export class DynamicBloodPoolManager {
     }
   }
 
-  getActivePoolCount(): number {
-    let n = 0;
-    for (let i = 0; i < this.slots.length; i++) {
-      if (this.slots[i].active && this.slots[i].mesh.isEnabled()) n++;
-    }
-    return n;
-  }
-
-  getTotalFloorVolumeMl(): number {
-    return this.totalFloorVolumeMl;
-  }
-
   clear(): void {
     this.totalFloorVolumeMl = 0;
     this.writeCursor = 0;

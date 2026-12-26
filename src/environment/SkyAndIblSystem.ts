@@ -1011,10 +1011,6 @@ export class SkyAndIblSystem {
     }
   }
 
-  getIblTexture(): RenderTargetTexture {
-    return this.probe.cubeTexture;
-  }
-
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;

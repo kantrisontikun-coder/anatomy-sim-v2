@@ -31,7 +31,6 @@ import { BLOOD_PRESETS, bloodColor4 } from './bloodPalette';
 import { rivuletPreset, SurfaceBloodFlow } from './clothBloodFlow';
 import {
   BloodVfxSystem,
-  type BloodVfxMetrics,
   type FirearmEntryBloodEvent,
   type FirearmExitBloodEvent,
   type WeaponBladeEmissionState,
@@ -511,21 +510,12 @@ export class BloodSimulationSystem {
     this.groundPoolMesh.parent = this.worldBloodRoot;
   }
 
-  /** Returns shared dark glossy clearcoat floor blood pool material */
-  getBloodPoolMaterial(): PBRMaterial {
-    return this.matBloodPool;
-  }
-
   notifyEnvironmentChanged(): void {
     this.vfx.notifyEnvironmentChanged();
   }
 
   setWeaponBladeState(state: WeaponBladeEmissionState | null): void {
     this.vfx.setWeaponBladeState(state);
-  }
-
-  getVfxMetrics(): BloodVfxMetrics {
-    return this.vfx.getMetrics();
   }
 
   /**
@@ -834,10 +824,6 @@ export class BloodSimulationSystem {
   setTimeLapseMinutes(minutes: number): void {
     this.timeLapseMinutes = Math.max(0, Math.min(30, minutes));
     this.applyTimeLapseToWoundSites();
-  }
-
-  getTimeLapseMinutes(): number {
-    return this.timeLapseMinutes;
   }
 
   /**

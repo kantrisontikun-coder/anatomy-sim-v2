@@ -348,8 +348,4 @@ export class BloodSurfaceCollider {
 
     return null;
   }
-
-  getEnvironmentColliderCount(): number {
-    return this.envColliders.length;
-  }
 }

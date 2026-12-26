@@ -99,7 +99,6 @@ export class BloodParticlePhysicsEngine {
   private readonly streakMatrices: Float32Array;
   private readonly streakColors: Float32Array;
   private streakCursor = 0;
-  private activeStreakCount = 0;
 
   // Layer 3: Heavy gravity drops
   private readonly heavyMesh: Mesh;
@@ -110,7 +109,6 @@ export class BloodParticlePhysicsEngine {
   private readonly heavyMatrices: Float32Array;
   private readonly heavyColors: Float32Array;
   private heavyCursor = 0;
-  private activeHeavyCount = 0;
 
   // Layer 1: High-velocity crimson aerosol mist billboards
   private readonly mistMesh: Mesh;
@@ -121,7 +119,6 @@ export class BloodParticlePhysicsEngine {
   private readonly mistMatrices: Float32Array;
   private readonly mistColors: Float32Array;
   private mistCursor = 0;
-  private activeMistCount = 0;
 
   // Zero-alloc scratch vectors & matrices
   private readonly scratchPrev = Vector3.Zero();
@@ -541,7 +538,7 @@ export class BloodParticlePhysicsEngine {
     this.clockSec += safeDt;
     this.collider.beginFrame();
 
-    this.activeStreakCount = this.stepFluidLayer(
+    this.stepFluidLayer(
       this.streakSlots,
       this.streakActiveCap,
       this.streakMatrices,
@@ -550,7 +547,7 @@ export class BloodParticlePhysicsEngine {
       safeDt,
       false
     );
-    this.activeHeavyCount = this.stepFluidLayer(
+    this.stepFluidLayer(
       this.heavySlots,
       this.heavyActiveCap,
       this.heavyMatrices,
@@ -559,7 +556,7 @@ export class BloodParticlePhysicsEngine {
       safeDt,
       true
     );
-    this.activeMistCount = this.stepMistLayer(safeDt);
+    this.stepMistLayer(safeDt);
   }
 
   private stepFluidLayer(
@@ -797,18 +794,6 @@ export class BloodParticlePhysicsEngine {
     return writeCount;
   }
 
-  getActiveStreakCount(): number {
-    return this.activeStreakCount;
-  }
-
-  getActiveHeavyCount(): number {
-    return this.activeHeavyCount;
-  }
-
-  getActiveMistCount(): number {
-    return this.activeMistCount;
-  }
-
   clear(): void {
     for (let i = 0; i < this.streakSlots.length; i++) this.streakSlots[i].active = false;
     for (let i = 0; i < this.heavySlots.length; i++) this.heavySlots[i].active = false;
@@ -816,9 +801,6 @@ export class BloodParticlePhysicsEngine {
     this.streakCursor = 0;
     this.heavyCursor = 0;
     this.mistCursor = 0;
-    this.activeStreakCount = 0;
-    this.activeHeavyCount = 0;
-    this.activeMistCount = 0;
     this.streakMesh.thinInstanceCount = 0;
     this.streakMesh.isVisible = false;
     this.heavyMesh.thinInstanceCount = 0;

@@ -1,13 +1,10 @@
-import { FIREARMS, FIREARM_MENU } from '../config/weaponsConfig';
+import { FIREARMS } from '../config/weaponsConfig';
 import type { DistanceBallistics, WeaponId, WeaponSpec } from '../types';
 
 /** Derived from `config/weaponsConfig.ts` (single source of truth). */
 export const WEAPONS: Record<WeaponId, WeaponSpec> = Object.fromEntries(
   FIREARMS.map((f) => [f.id, f.ballistics])
 ) as Record<WeaponId, WeaponSpec>;
-
-/** Firearms shown in the weapon menu. */
-export const WEAPON_LIST: WeaponSpec[] = FIREARM_MENU.map((f) => f.ballistics);
 
 /** Radius (m) of the shot column leaving a 12-gauge bore (18.5 mm) before the pellets disperse. */
 const SHOT_COLUMN_RADIUS_M = 0.0093;

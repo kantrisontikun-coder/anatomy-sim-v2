@@ -1,6 +1,15 @@
 # Agent Worklog
 > Newest entries at the top. Each entry mirrors its corresponding Pull Request.
 
+## 2026-12-23 | chore: behavior-preserving cleanup, rounds 0-1 (snapshot script + dead code)
+- Plan: `docs/superpowers/plans/2026-12-23-safe-code-cleanup.md` (round 2 helpers, round 3 core logic/UI still to do).
+- New `scripts/behavior-snapshot.cjs`: runs a build in headless Chromium with a virtual clock and seeded random, hashes
+  canvas, DOM, layout and reports over 9 scenarios (guns, rifle exits, stab, slash, replay scrub, character swap, FPS, UI).
+- Removed `scene/studioEnvironment.ts`, ten unused generators in `environment/ProceduralTextures.ts`, uncalled methods and
+  write-only fields across the engines, unused CSS, and the disabled V1 melee visceral props (`visceralPhysicsEngine.ts`
+  3,892 -> 1,982 lines). `src/**/*.ts` 81,502 -> 78,204 lines, app bundle 1,496 -> 1,462 kB.
+- Verified `tsc` + `vite build`; task 1 bundle byte-identical; all scenarios match base `4c1090d`. No asset/config changes.
+
 ## 2026-12-16 | fix: slash cut depth stops at the far skin of the segment actually cut (surface-crossing solve)
 - New `src/scene/surfaceCrossings.ts` (shared by ballistics + slash): `collectSurfaceCrossings` harvests EVERY
   triangle crossing of a line via Babylon's `mesh.intersects` triangle predicate (`multiPickWithRay` keeps one hit per

@@ -895,11 +895,6 @@ export class SlashController {
 
   // --- Pure Visual/Kinematic Slow-Motion Replay & Timeline Scrubbing ---
 
-  /** Read-only hook for PR 2 GPU vertex-shader skin indentation plugins. */
-  getSliceFrameState(): Readonly<SliceFrameState> {
-    return this.sliceFrameState;
-  }
-
   private clearSliceFrameState(): void {
     if (this.sliceFrameState.isActive) {
       this.sliceFrameState.isActive = false;
@@ -937,10 +932,6 @@ export class SlashController {
   setReplaySpeed(speed: SlowMoSpeed): void {
     this.replaySpeed = speed;
     this.emitReplayState();
-  }
-
-  getReplaySpeed(): SlowMoSpeed {
-    return this.replaySpeed;
   }
 
   setReplayProgress(u01: number): void {
@@ -1528,10 +1519,6 @@ export class SlashController {
   isEnabled(): boolean { return this.enabled; }
   isDrawMode(): boolean { return this.drawMode; }
   getPresetId(): SlashWeaponId { return this.presetId; }
-  getSwingForceN(): number { return this.swingForceN; }
-  getBladePitchDeg(): number { return this.bladePitchDeg; }
-  getActiveQuickArc(): QuickArcOrientation { return this.activeQuickArc; }
-  getLatestReport(): SlashTraumaReport | null { return this.latestCommitted?.result.report ?? null; }
   hasValidArc(): boolean { return this.resampledArc !== null && this.resampledArc.points.length >= 2; }
   getIsAnimating(): boolean { return this.isAnimating; }
   setOrgansRig(rig: BuiltOrgansRig | null): void { this.organsRig = rig; }

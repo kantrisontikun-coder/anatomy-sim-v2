@@ -65,18 +65,6 @@ export interface OrganPhysiologyState {
 }
 
 /**
- * Resolved real-time physiological telemetry exposed for inspection or HUD sync.
- */
-export interface ResolvedPhysiologySnapshot {
-  readonly effectiveBloodLossPct: number;
-  readonly effectiveHeartRateBpm: number;
-  readonly effectiveRespiratoryRate: number;
-  readonly cardiacMode: 'sinus' | 'tachycardia' | 'fibrillation' | 'arrest';
-  readonly leftLungCollapse: number;
-  readonly rightLungCollapse: number;
-}
-
-/**
  * External procedural vitality offset source (e.g. {@link OrganVitalityController})
  * that owns physiological rhythms so {@link OrganPhysicsController} layers recoil springs cleanly on top.
  */
@@ -835,20 +823,6 @@ export class OrganPhysicsController {
     }
   }
 
-  /** Returns total number of discovered and tracked soft-body organ meshes. */
-  public getOrganCount(): number {
-    return this.entries.length;
-  }
-
-  /** Returns the unique set of anatomical categories discovered in the target rig. */
-  public getDiscoveredCategories(): OrganPhysicsCategory[] {
-    const set = new Set<OrganPhysicsCategory>();
-    for (let i = 0; i < this.entries.length; i++) {
-      set.add(this.entries[i].category);
-    }
-    return Array.from(set);
-  }
-
   /**
    * Updates the physiological state driving cardiac rate, arrhythmia/arrest,
    * lung pneumothorax collapse, and GI peristalsis.
@@ -900,21 +874,6 @@ export class OrganPhysicsController {
     if (patch.paused !== undefined) {
       this.state.paused = patch.paused;
     }
-  }
-
-  /** Returns the current resolved heart rate, respiratory rate, cardiac rhythm mode, and lung collapse state. */
-  public getPhysiologyState(): ResolvedPhysiologySnapshot {
-    const bloodLossPct = this.computeEffectiveBloodLossPct();
-    const { bpm, mode } = this.computeCardiacMetrics(bloodLossPct);
-    const rr = this.computeRespiratoryRate(bloodLossPct, mode);
-    return {
-      effectiveBloodLossPct: bloodLossPct,
-      effectiveHeartRateBpm: bpm,
-      effectiveRespiratoryRate: rr,
-      cardiacMode: mode,
-      leftLungCollapse: this.leftCollapseSmooth,
-      rightLungCollapse: this.rightCollapseSmooth,
-    };
   }
 
   private computeEffectiveBloodLossPct(): number {

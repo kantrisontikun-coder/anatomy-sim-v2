@@ -669,14 +669,6 @@ export class BloodDecalAndDripSystem {
     }
   }
 
-  getTotalDecalCount(): number {
-    return this.radialPool.count + this.streakPool.count + this.blotchPool.count;
-  }
-
-  getActiveDripCount(): number {
-    return this.dripCount;
-  }
-
   clear(): void {
     this.floorLayerCounter = 0;
     for (const pool of [this.radialPool, this.streakPool, this.blotchPool]) {

@@ -465,10 +465,6 @@ export class BallisticsEngine {
     return this.pinsVisible;
   }
 
-  getShotCount(): number {
-    return this.shotHistory.length;
-  }
-
   getLatestReport(): ShotReport | null {
     return this.shotHistory.length > 0 ? this.shotHistory[this.shotHistory.length - 1] : null;
   }

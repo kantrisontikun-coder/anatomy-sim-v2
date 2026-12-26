@@ -150,18 +150,6 @@ export interface WeaponBladeEmissionState {
   readonly isSwinging: boolean;
 }
 
-export interface BloodVfxMetrics {
-  readonly tier: BloodVfxTier;
-  readonly activeStreaks: number;
-  readonly activeHeavyDrops: number;
-  readonly activeMist: number;
-  readonly totalDecals: number;
-  readonly activeDrips: number;
-  readonly activePools: number;
-  readonly activeEmitters: number;
-  readonly totalFloorVolumeMl: number;
-}
-
 export interface HemodynamicDrive {
   readonly heartRateBpm: number;
   readonly bpFactor: number;

@@ -274,7 +274,6 @@ export class ImpactRecoilController {
   private dismembered = false;
   private hasActiveDisplacement = false;
   private realtimeClock = 0;
-  private lastEvaluatedT = 0;
 
   constructor(root?: TransformNode | null) {
     this.slots = new Array<ImpactSlot>(MAX_IMPULSE_SLOTS);
@@ -304,7 +303,6 @@ export class ImpactRecoilController {
     this.dismembered = false;
     this.hasActiveDisplacement = false;
     this.realtimeClock = 0;
-    this.lastEvaluatedT = 0;
     this.poseRevision++;
   }
 
@@ -319,10 +317,6 @@ export class ImpactRecoilController {
       this.clearImpulses();
       this.snapToExactRestPose();
     }
-  }
-
-  isDismembered(): boolean {
-    return this.dismembered;
   }
 
   /**
@@ -458,18 +452,10 @@ export class ImpactRecoilController {
   }
 
   /**
-   * Convenience helper for wall-clock realtime impulses (future modes that don't use [0, 1] scrubbers).
-   */
-  getRealtimeClock(): number {
-    return this.realtimeClock;
-  }
-
-  /**
    * Deterministically evaluates all active timeline impulses at `t` (typically `t in [0, 1]`)
    * and applies `restPose + clampedDelta` to the bound root transform (ZERO allocations).
    */
   evaluate(t: number): void {
-    this.lastEvaluatedT = t;
     this.evaluateDomain(t, 'timeline');
   }
 
@@ -479,7 +465,6 @@ export class ImpactRecoilController {
    */
   onScrub(t: number): void {
     const clampedT = Number.isFinite(t) ? clamp(t, 0, 1) : 0;
-    this.lastEvaluatedT = clampedT;
     this.evaluateDomain(clampedT, 'timeline');
   }
 
@@ -585,7 +570,6 @@ export class ImpactRecoilController {
    */
   commitLatestToFinal(): void {
     this.clearImpulses('realtime');
-    this.lastEvaluatedT = 1;
     this.snapToExactRestPose();
   }
 
@@ -597,17 +581,12 @@ export class ImpactRecoilController {
     this.clearImpulses();
     this.dismembered = false;
     this.realtimeClock = 0;
-    this.lastEvaluatedT = 0;
     this.snapToExactRestPose();
   }
 
   dispose(): void {
     this.reset();
     this.root = null;
-  }
-
-  getLastEvaluatedT(): number {
-    return this.lastEvaluatedT;
   }
 
   private evaluateDomain(t: number, domain: ImpactClockDomain): void {
